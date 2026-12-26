@@ -113,6 +113,10 @@ for (const crate of crates) {
   out.push(`${name}  (${crate.license ?? 'see text'})${crate.authors.length ? `  ${crate.authors.join(', ')}` : ''}`);
   const files = new Set(licenceFiles(folder));
   if (crate.license_file) files.add(crate.license_file);
+  // The MPL asks that whoever gets the program is told where the source of those parts is.
+  if (crate.license?.includes('MPL-2.0')) {
+    out.push(`    source: https://crates.io/api/v1/crates/${crate.name}/${crate.version}/download`);
+  }
   for (const file of [...files].sort()) crateTexts.push([name, read(join(folder, file))]);
   if (files.size === 0) {
     // No text in the crate: the standard text of one of the licences it offers.

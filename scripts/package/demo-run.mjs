@@ -53,6 +53,14 @@ try {
     if (!reply.ok) throw new Error(`${path}: ${reply.status} ${await reply.text()}`);
     return reply.json();
   };
+  // What the factory may add to the person's project: nothing until approval, then one branch.
+  const lines = (...args) => git(...args).toString().split('\n').filter(Boolean);
+  const refs = () => lines('for-each-ref', '--format=%(refname) %(objectname)');
+  const worktrees = () => lines('worktree', 'list', '--porcelain');
+  const same = (what, found, expected) => {
+    if (found.join('\n') !== expected.join('\n')) throw new Error(`${what} in the project: ${found.join(', ')}; expected: ${expected.join(', ')}`);
+  };
+  const before = { refs: refs(), worktrees: worktrees() };
   const { run } = await api('/api/runs', { title: 'Check the installer', description: '' });
   const until = async (state) => {
     for (;;) {
@@ -63,10 +71,14 @@ try {
     }
   };
   const waiting = await until('AWAITING_APPROVAL');
-  console.log('demo run: AWAITING_APPROVAL');
+  same('before approval, refs', refs(), before.refs);
+  same('before approval, worktrees', worktrees(), before.worktrees);
+  console.log('demo run: AWAITING_APPROVAL, the project has no new branch or worktree');
   await api(`/api/runs/${run.id}/actions`, { type: 'approve', sha: waiting.headSha });
   await until('DONE');
-  console.log('demo run: approved and DONE');
+  same('after approval, refs', refs(), [...before.refs, `refs/heads/factory/${run.id} ${waiting.headSha}`].sort());
+  same('after approval, worktrees', worktrees(), before.worktrees);
+  console.log(`demo run: approved and DONE, the project has the new branch factory/${run.id} and nothing else`);
 } finally {
   service.stdin.end(); // the window's way of stopping it
   const code = await Promise.race([exited, sleep(10_000, 'still running')]);

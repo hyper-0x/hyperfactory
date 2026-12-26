@@ -23,8 +23,11 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$SRC" "$WORK/download" "$WORK/node" "$WORK/image"
 [ "$(df -k "$WORK" | awk 'NR==2 {print $4}')" -ge $((15 * 1024 * 1024)) ] || { echo "mac.sh: less than 15 GB free" >&2; exit 1; }
 
-# The committed state only; -m so that cargo sees the files as new.
-git -C "$ROOT" archive HEAD | tar -x -m -C "$SRC"
+# The committed state only, so uncommitted changes would silently be left out. -m: cargo sees the files as new.
+changed=$(git -C "$ROOT" status --porcelain --untracked-files=no)
+[ -z "$changed" ] || { printf 'mac.sh: commit or undo these first, only HEAD is built:\n%s\n' "$changed" >&2; exit 1; }
+COMMIT=$(git -C "$ROOT" rev-parse HEAD)
+git -C "$ROOT" archive "$COMMIT" | tar -x -m -C "$SRC"
 
 NODE_NAME=node-v$NODE_VERSION-darwin-arm64
 curl -fsS --proto '=https' -o "$WORK/download/$NODE_NAME.tar.gz" "https://nodejs.org/dist/v$NODE_VERSION/$NODE_NAME.tar.gz"
@@ -76,6 +79,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>HFSourceCommit</key><string>$COMMIT</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -90,7 +94,7 @@ codesign --verify --strict --deep "$APP"
 ln -s /Applications "$WORK/image/Applications"
 DMG=$NAME-$VERSION-arm64.dmg
 hdiutil create -quiet -volname "$NAME" -srcfolder "$WORK/image" -fs HFS+ -format ULMO "$WORK/$DMG"
-"$ROOT/scripts/package/check-mac.sh" "$WORK/$DMG"
+"$ROOT/scripts/package/check-mac.sh" "$WORK/$DMG" "$COMMIT"
 
 mkdir -p "$OUT"
 mv "$WORK/$DMG" "$OUT/$DMG"

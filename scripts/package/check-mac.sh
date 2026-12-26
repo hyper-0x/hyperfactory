@@ -1,7 +1,7 @@
 #!/bin/bash
-# Checks an installer image made by mac.sh: scripts/package/check-mac.sh <dmg>
+# Checks an installer image made by mac.sh: scripts/package/check-mac.sh <dmg> [commit it must be built from]
 set -euo pipefail
-[ $# = 1 ] && [ -f "$1" ] || { echo "usage: check-mac.sh <dmg>" >&2; exit 2; }
+[ $# -ge 1 ] && [ $# -le 2 ] && [ -f "$1" ] || { echo "usage: check-mac.sh <dmg> [commit]" >&2; exit 2; }
 DMG=$1
 export LC_ALL=C # search bytes, not characters: far faster through Node
 ROOT=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -64,6 +64,9 @@ iconutil -c iconset "$RES/$(plist CFBundleIconFile).icns" -o "$T/work/icon.icons
 [ -f "$T/work/icon.iconset/icon_512x512@2x.png" ] || fail "icon has no 1024 pixel size"
 ! grep -qE 'UsageDescription|SUFeedURL' "$C/Info.plist" || fail "Info.plist asks for more than it needs"
 ok "Info.plist and icon"
+BUILT=$(plist HFSourceCommit) || fail "Info.plist does not say which commit the app was built from"
+[[ $BUILT == "${2:-}"* ]] || fail "built from $BUILT, not from $2"
+ok "built from commit $BUILT"
 
 NOTICES=$RES/licenses/THIRD-PARTY-NOTICES.txt
 for heading in 'Code and files taken from other projects' 'Node.js (' 'npm and the packages' 'Rust standard library' 'Rust crates built' 'SIL OPEN FONT LICENSE' 'Lucide'; do
