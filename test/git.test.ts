@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { addCopy, deleteFolder, forgetLostCopies, removeCopy } from '../src/engine/git.ts';
+import { addCopy, forgetLostCopies, removeCopy } from '../src/engine/git.ts';
 import { cleanup, git, initRepo, node, tempDir } from './helpers.ts';
 
 test('after a crash, copies of ours that are gone are unregistered; live ones and the user\'s own stay', async (t) => {
@@ -49,13 +49,16 @@ echo start >> '${log}'; sleep 0.1; '${real}' "$@"; code=$?; echo end >> '${log}'
 
 test('folders nested deeper than the longest path are deleted, and links in them are not followed', async (t) => {
   const root = tempDir(t);
-  const [users, deep] = [join(root, 'users'), join(root, 'deep')];
-  for (const path of [users, deep]) mkdirSync(path);
+  const users = join(root, 'users');
+  mkdirSync(users);
+  const repo = initRepo(join(root, 'repo'));
+  const deep = await addCopy(repo, join(root, 'copies'), { sha: String(git(repo, 'rev-parse', 'HEAD')).trim() });
   writeFileSync(join(users, 'file'), 'x');
   symlinkSync(users, join(deep, 'link'));
   cleanup(t, () => { execFileSync('/bin/rm', ['-rf', deep]); });
   execFileSync(node, ['-e', `const fs = require('node:fs'); for (let i = 0; i < 25; i++) { fs.mkdirSync('d'.repeat(200)); process.chdir('d'.repeat(200)); fs.symlinkSync(process.argv[1], 'link'); }`, users], { cwd: deep });
-  await deleteFolder(deep);
+  await removeCopy(repo, deep);
   assert.equal(existsSync(deep), false);
   assert.deepEqual(readdirSync(users), ['file']);
+  assert.equal(String(git(repo, 'worktree', 'list')).trim().split('\n').length, 1);
 });

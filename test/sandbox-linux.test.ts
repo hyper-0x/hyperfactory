@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -131,6 +131,50 @@ describe('the home folder', only, () => {
     assert.match(look(home).stdout, /^commit\n/);
   });
 
+  test('a hostile list of borrowed objects opens no other folder behind a link, and does not hold up the service', async (t) => {
+    const root = tempDir(t);
+    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
+    setEnv(t, { HOME: home });
+    const gitFolder = join(initRepo(join(home, 'repo')), '.git');
+    put(home, { 'Documents/letter': 'LETTER', 'repo/.git/objects/info/alternates': '../t/objects\na/objects\nb/objects\n' });
+    folder(join(gitFolder, 't'));
+    symlinkSync(join(home, 'Documents'), join(gitFolder, 't/objects'));
+    // Each of these leads back to the list itself, so the paths double at every step.
+    for (const name of ['a', 'b']) symlinkSync(join(gitFolder, 'objects'), join(folder(join(gitFolder, 'objects', name)), 'objects'));
+    const code = `import { sandboxed } from ${JSON.stringify(new URL('../src/engine/sandbox.ts', import.meta.url).href)}; sandboxed(['true'], ${JSON.stringify({ writable: [work], gitFolder })});`;
+    assert.equal(spawnSync(node, ['--input-type=module', '-e', code], { timeout: 10_000, stdio: 'inherit' }).status, 0);
+    assert.equal(inside(work, ['/bin/sh', '-c', 'ls -A "$HOME"; cat "$HOME/Documents/letter" "$HOME/repo/.git/t/objects/letter"; echo OVER'], { gitFolder }).stdout, 'repo\nOVER\n');
+    // A pipe never answers.
+    rmSync(join(gitFolder, 'objects/info/alternates'));
+    execFileSync('mkfifo', [join(gitFolder, 'objects/info/alternates')]);
+    assert.equal(spawnSync(node, ['--input-type=module', '-e', code], { timeout: 10_000, stdio: 'inherit' }).status, 0);
+  });
+
+  test('objects are borrowed through as many repositories as git itself follows', (t) => {
+    const root = tempDir(t);
+    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
+    setEnv(t, { HOME: home });
+    initRepo(join(home, '0'));
+    for (let i = 1; i <= 6; i++) execFileSync('git', ['clone', '-q', '--shared', '--no-checkout', join(home, `${i - 1}`), join(home, `${i}`)]);
+    const gitFolder = join(home, '6/.git');
+    assert.equal(inside(work, ['git', `--git-dir=${gitFolder}`, 'cat-file', '-t', 'HEAD'], { gitFolder }).stdout, 'commit\n');
+  });
+
+  test('a sign-in file linked to /dev/null changes nothing; one that lies beside needed programs is said to be so', (t) => {
+    const root = tempDir(t);
+    const [home, work, store] = [folder(join(root, 'home')), folder(join(root, 'work')), folder(join(realpathSync(root), 'store'))];
+    setEnv(t, { HOME: home });
+    symlinkSync('/dev/null', join(home, '.netrc'));
+    assert.equal(inside(work, ['/bin/sh', '-c', 'echo x > /dev/null && cat /dev/null && echo OVER']).stdout, 'OVER\n');
+    put(store, { npmrc: 'FAKE', 'node/bin/node': '' });
+    symlinkSync(join(store, 'npmrc'), join(home, '.npmrc'));
+    assert.equal(inside(work, ['echo', 'OVER']).stdout, 'OVER\n');
+    const before = process.execPath;
+    cleanup(t, () => { process.execPath = before; });
+    process.execPath = join(store, 'node/bin/node');
+    assert.throws(() => inside(work, ['true']), /^Error: a sign-in file leads to .*store\/npmrc, and the programs that checks need are in .*store too/);
+  });
+
   test('the limit on crash files cannot be changed, up or down; other limits can', (t) => {
     const work = tempDir(t);
     const { stdout } = inside(work, ['/bin/bash', '-c', 'show() { grep -E "core file|open files" /proc/self/limits | tr -s " "; }; show; ulimit -c 0; echo $?; prlimit --core=0:0 --pid $$; echo $?; prlimit --core=unlimited:unlimited --pid $$; ulimit -n 100; show; prlimit --core --pid $$ --noheadings -o SOFT,HARD | tr -s " "']);
@@ -244,17 +288,21 @@ test('files and folders that whoever started the service left open do not reach 
   const root = tempDir(t);
   put(root, { 'kept/secret.txt': 'FAKE-OPEN', 'log.txt': '' });
   const code = `const fs = require('node:fs'); const got = [];
-    for (let n = 3; n < 100; n++) { try { const s = fs.fstatSync(n); if (!s.isFile() && !s.isDirectory()) continue; } catch { continue; } // node's own pipes would block
+    for (let n = 3; n < 100; n++) { try { const s = fs.fstatSync(n); if (n !== 51 && !s.isFile() && !s.isDirectory()) continue; } catch { continue; } // node's own pipes would block
       for (const name of ['', '/secret.txt']) try { if (fs.readFileSync('/proc/self/fd/' + n + name, 'utf8').includes('FAKE-OPEN')) got.push('read ' + n + name); } catch {}
       try { fs.writeSync(n, 'WRITTEN'); got.push('wrote ' + n); } catch {} }
     console.log(got.join(', ') + ' OVER');`;
   put(root, { 'config.json': JSON.stringify(makeConfig(initRepo(join(root, 'repo')), { checks: [js('look', code)] })), 'data/connections.json': '{"tool":"demo","auth":"none","provider":null,"model":null}' });
-  // Descriptors 5, 40 and 63, with gaps between them.
-  const leaking = (...command: string[]) => ['-c', 'exec 5<"$0/kept/secret.txt" 40>>"$0/log.txt" 63<"$0/kept"; exec "$@"', root, ...command];
-  assert.match(execFileSync('bash', leaking(node, '-e', code), { encoding: 'utf8' }), /read 5.*wrote 40.*read 63\/secret\.txt/);
+  // Descriptors 5, 40, 51 and 63, with gaps between them.
+  const leaking = (...command: string[]) => ['-c', 'exec 5<"$0/kept/secret.txt" 40>>"$0/log.txt" 51>&3 3>&- 63<"$0/kept"; exec "$@"', root, ...command];
+  const control = spawnSync('bash', leaking(node, '-e', code), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit', 'pipe'] });
+  assert.match(control.stdout, /read 5.*wrote 40.*wrote 51.*read 63\/secret\.txt/);
+  assert.equal(control.output[3], 'WRITTEN');
   writeFileSync(join(root, 'log.txt'), '');
 
-  const service = spawn('bash', leaking(node, join(import.meta.dirname, '../src/main.ts')), { env: { ...process.env, PORT: '0', FACTORY_CONFIG: join(root, 'config.json'), FACTORY_DATA: join(root, 'data') }, stdio: ['ignore', 'pipe', 'inherit'] });
+  const service = spawn('bash', leaking(node, join(import.meta.dirname, '../src/main.ts')), { env: { ...process.env, PORT: '0', FACTORY_CONFIG: join(root, 'config.json'), FACTORY_DATA: join(root, 'data') }, stdio: ['ignore', 'pipe', 'inherit', 'pipe'] });
+  let heard = '';
+  service.stdio[3]!.on('data', (text) => { heard += text; });
   const ended = once(service, 'exit');
   cleanup(t, async () => { service.kill('SIGTERM'); await ended; });
   const { url, token } = JSON.parse(String((await once(service.stdout!, 'data'))[0]));
@@ -263,8 +311,8 @@ test('files and folders that whoever started the service left open do not reach 
   const events = await eventually('checked', 60_000, async () => { const reply = await call(`/api/runs/${run.id}`); return reply.run.state === 'AWAITING_APPROVAL' && reply.events; });
   const log = events.map((e: any) => e.event).find((e: any) => e.type === 'checks_done').results[0].log;
   assert.match(log, /OVER/);
-  assert.doesNotMatch(log, /read|wrote (40|63)/);
-  assert.equal(readFileSync(join(root, 'log.txt'), 'utf8'), '');
+  assert.doesNotMatch(log, /read|wrote/);
+  assert.deepEqual([readFileSync(join(root, 'log.txt'), 'utf8'), heard], ['', '']);
 });
 
 test('node itself opens nothing that the service would close at its start', only, () => {
@@ -310,7 +358,7 @@ describe('nothing outlives a check', only, () => {
     const running = withMarker(word).filter((pid) => pid !== service.pid); // it has the word in its settings
     assert.ok(running.length >= 4);
     process.kill(pick(service.pid!), 'SIGKILL');
-    await eventually('all of them are gone', 6000, () => running.every((pid) => !withMarker(word).includes(pid)));
+    await eventually('all of them are gone', 4000, () => running.every((pid) => !withMarker(word).includes(pid)));
   });
 });
 
