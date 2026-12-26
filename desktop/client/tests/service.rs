@@ -38,6 +38,19 @@ fn no_token(text: impl std::fmt::Display) {
 }
 
 #[test]
+fn why_runs_wait_is_read_and_may_be_left_out() {
+    let waiting = |mode| {
+        let service = Service::start(options(mode)).unwrap();
+        service.client().state().unwrap().waiting
+    };
+    assert_eq!(
+        waiting("waiting").as_deref(),
+        Some("The project folder is away.")
+    );
+    assert_eq!(waiting("older"), None);
+}
+
+#[test]
 fn happy_path() {
     let options = options("ok");
     let service = Service::start(options.clone()).unwrap();
@@ -45,6 +58,7 @@ fn happy_path() {
     assert_eq!(service.exited(), None);
 
     let state = client.state().unwrap();
+    assert_eq!(state.waiting, None);
     assert_eq!(state.runs[0].state, RunState::AwaitingApproval);
     assert_eq!(state.runs[1].state, RunState::Other);
     assert_eq!(state.runs[0].source, None);

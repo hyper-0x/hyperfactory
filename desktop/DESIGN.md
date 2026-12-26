@@ -35,7 +35,7 @@ Button (primary, plain, quiet, danger; sizes; busy, disabled), IconButton, Input
 
 ## First window
 Sidebar (brand, Runs, Connections, Settings) and content.
-- **Runs:** list from `GET /api/state`, kept current through `GET /api/events`; new request dialog (title, description).
+- **Runs:** list from `GET /api/state`, kept current through `GET /api/events`; new request dialog (title, description). While a run is queued, the service's reason for not starting it (`waiting`) is above the list.
 - **Run:** state and reason, stages, check results with their logs, review, changed files and diff, event list; the actions the service allows in that state. Approve shows the exact commit and asks to confirm.
 - **Connections:** the tools with path, version, sign-in, billing and notes; choose a tool; save or delete a key (never shown again); install (asks first) and sign in.
 - **Settings:** the project (another one, its checks); theme; About with licences.

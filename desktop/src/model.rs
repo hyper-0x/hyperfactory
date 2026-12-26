@@ -4,7 +4,7 @@
 use chrono::{DateTime, Local, TimeZone};
 use factory_client::{
     Auth, Billing, CheckResult, PaperclipState, ProviderId, Review, Run, RunDetail, RunEvent,
-    RunState, Selection, Severity, SourceKind, StoredEvent, ToolId, ToolUse,
+    RunState, Selection, Severity, SourceKind, State, StoredEvent, ToolId, ToolUse,
 };
 use factory_ui::{Status, brand};
 
@@ -117,6 +117,12 @@ pub fn stopped(why: &str) -> (String, Option<&str>) {
         return (said, None);
     }
     ("The service is not running.".to_owned(), Some(why))
+}
+
+/// Why queued runs are not starting, while there is one.
+pub fn waiting(state: &State) -> Option<&str> {
+    let queued = state.runs.iter().any(|r| r.state == RunState::Queued);
+    state.waiting.as_deref().filter(|_| queued)
 }
 
 /// The actions that make sense in a state. The service still decides.
@@ -436,6 +442,25 @@ mod tests {
         assert_eq!(of(RunState::Building), (false, false, true));
         assert_eq!(of(RunState::Done), (false, false, false));
         assert_eq!(of(RunState::Cancelled), (false, false, false));
+    }
+
+    #[test]
+    fn why_runs_wait_is_said_only_while_one_is_queued() {
+        let config = serde_json::json!({
+            "repoPath": "/r", "baseBranch": "main", "checks": [], "protectedPaths": [],
+            "maxAttempts": 1, "maxActiveRuns": 1, "stageTimeoutMs": 1000,
+        });
+        let mut state: State = serde_json::from_value(
+            serde_json::json!({ "config": config, "runs": [], "waiting": "Away." }),
+        )
+        .unwrap();
+        assert_eq!(waiting(&state), None);
+        state.runs.push(detail(1, serde_json::json!([])).run);
+        assert_eq!(waiting(&state), None);
+        state.runs[0].state = RunState::Queued;
+        assert_eq!(waiting(&state), Some("Away."));
+        state.waiting = None;
+        assert_eq!(waiting(&state), None);
     }
 
     #[test]

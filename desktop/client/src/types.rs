@@ -259,6 +259,9 @@ pub struct StoredEvent {
 pub struct State {
     pub config: FactoryConfig,
     pub runs: Vec<Run>,
+    /// Why queued runs are not starting, in a sentence.
+    #[serde(default)]
+    pub waiting: Option<String>,
 }
 
 /// GET /api/runs/:id

@@ -55,6 +55,9 @@ impl App {
                     .into_any_element(),
             );
         }
+        if let Some(why) = model::waiting(state) {
+            body.push(ErrorNote::new(why.to_owned()).into_any_element());
+        }
         if state.runs.is_empty() {
             if body.is_empty() {
                 return whole(

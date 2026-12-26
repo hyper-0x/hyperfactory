@@ -30,6 +30,9 @@ const server = http.createServer((req, res) => {
     const path = `${req.method} ${req.url}`;
     if (path === 'GET /api/state') {
       return send(200, {
+        // Left out by a service that has nothing to say, or an older one.
+        ...(mode === 'waiting' && { waiting: 'The project folder is away.' }),
+        ...(mode === 'ok' && { waiting: null }),
         config: { repoPath: '/r', baseBranch: 'main', checks: [{ name: 'Tests', command: ['node'] }], protectedPaths: [], maxAttempts: 3, maxActiveRuns: 2, stageTimeoutMs: 1000, extra: 1 },
         runs: [run, { ...run, id: 'r2', state: 'SOMETHING_NEW',
           // Half of a pair, which JSON.stringify sends as the escape it is.
