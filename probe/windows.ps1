@@ -28,23 +28,16 @@ function L($mode,$more=''){ wsl -d $D --cd / --exec env SERVICE=/opt/service nod
 Step 'self-test of our Linux version' { L 'self-test' }
 Step 'getting out' { L 'acts' $at }
 Step 'normal work' { L 'work' }
-Step 'our own Linux sandbox tests' { wsl -d $D --cd /opt/service --exec sh -c 'node --test test/sandbox-linux.test.ts test/hostile-check.test.ts 2>&1 | grep -vE "^ℹ (suites|todo|cancelled|duration)" | tail -70' }
-foreach($m in 'long','long-stdin'){ Step "ends when the Windows side is killed ($m)" {
-  $psi=[Diagnostics.ProcessStartInfo]::new('wsl.exe',"-d $D --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts $m"); $psi.RedirectStandardInput=$true; $p=[Diagnostics.Process]::Start($psi); Start-Sleep 6; L 'left'; Stop-Process -Id $p.Id -Force
-  foreach($s in 1,4,10){ Start-Sleep $s; "   $s s later:"; L 'left' } }
-  wsl --terminate $D }
-Step 'the window reaches a service inside by 127.0.0.1' { $j=Start-Job { wsl -d hf-trial --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts serve }; Start-Sleep 6; curl.exe -s -m 5 http://127.0.0.1:4600; "curl $LASTEXITCODE" }
-Step 'after ending the system' { wsl --terminate $D; wsl --list --running; Get-Process vmmem* | ForEach-Object { "$($_.Name) $([int]($_.WorkingSet64/1MB)) MB" } }
-Step 'without administrator rights' {
- $pw=[Guid]::NewGuid().ToString('N')+'aA1!'; $sp=ConvertTo-SecureString $pw -AsPlainText -Force; New-LocalUser plain -Password $sp | Out-Null; Add-LocalGroupMember Users plain -ErrorAction SilentlyContinue
- mkdir C:\plain | Out-Null; icacls C:\plain /grant 'plain:(OI)(CI)F' /q | Out-Null; Copy-Item "$dir\ubuntu.tar.gz" C:\plain\
- 'set WSL_UTF8=1
-whoami /groups | findstr /i "S-1-5-32-544 Mandatory"
-wsl --import mine C:\plain\disk C:\plain\ubuntu.tar.gz --version 2
-echo import %errorlevel%
-wsl -d mine --exec uname -r
-echo run %errorlevel%
-wsl --unregister mine' | Set-Content C:\plain\t.cmd
- $p=Start-Process cmd.exe '/c C:\plain\t.cmd > C:\plain\out.txt 2>&1' -Credential ([pscredential]::new('plain',$sp)) -LoadUserProfile -WorkingDirectory C:\plain -PassThru; if(!$p.WaitForExit(90000)){ 'timeout'; $p.Kill() }; Get-Content C:\plain\out.txt }
+Step 'our own Linux sandbox tests' { wsl -d $D -u root --exec sh -c 'apt-get install -y -qq --no-install-recommends gcc libc6-dev >/dev/null 2>&1; mkdir -p /srv/factory-tests; chown factory /srv/factory-tests'
+ wsl -d $D --cd /opt/service --exec sh -c 'TMPDIR=/srv/factory-tests node --test test/sandbox-linux.test.ts test/hostile-check.test.ts test/sandbox.test.ts > ~/tests.log 2>&1; grep -E "^ *(✖|ℹ (tests|pass|fail|skipped))|actual:|expected:" ~/tests.log | head -40' }
+Step 'ends when the Windows side is killed' {
+  $psi=[Diagnostics.ProcessStartInfo]::new('wsl.exe',"-d $D --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts long"); $psi.RedirectStandardInput=$true; $p=[Diagnostics.Process]::Start($psi); Start-Sleep 5; L 'left'; Stop-Process -Id $p.Id -Force; Start-Sleep 1; '   1 s later:'; L 'left' }
+Step 'the window reaches a service inside by 127.0.0.1' { $j=Start-Job { wsl -d hf-trial --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts serve 2>&1 }; Start-Sleep 5; curl.exe -s -m 5 http://127.0.0.1:4600; "curl $LASTEXITCODE"; Receive-Job $j | Select-Object -First 3; Stop-Job $j }
+function Again($name,$off){ Step "off and on again, 8 times: $name" { foreach($i in 1..8){ & $off; $w=[Diagnostics.Stopwatch]::StartNew(); $o=(wsl -d $D --exec echo on 2>&1 | Out-String).Trim(); $ms=[int]$w.Elapsed.TotalMilliseconds
+   if($o -eq 'on'){ "   $i on after $ms ms" } else { "   $i FAILED after $ms ms: $($o -replace '\s+',' ')"; foreach($t in 1..5){ Start-Sleep 3; $o=(wsl -d $D --exec echo on 2>&1 | Out-String).Trim(); if($o -eq 'on'){ "     came back at try $t"; break } }
+     if($o -ne 'on'){ '     not back after 15 s; the other system:'; (wsl -d ordinary --exec echo other-on 2>&1 | Out-String).Trim(); wsl --shutdown; '     after ending all of WSL:'; (wsl -d $D --exec echo on 2>&1 | Out-String).Trim() } } } } }
+Again 'ended while idle' { wsl --terminate $D | Out-Null }
+Again 'ended while a check runs' { $p=Start-Process wsl.exe "-d $D --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts long" -PassThru -WindowStyle Hidden; Start-Sleep 3; wsl --terminate $D | Out-Null; Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+Again 'the check killed first, then ended' { $p=Start-Process wsl.exe "-d $D --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts long" -PassThru -WindowStyle Hidden; Start-Sleep 3; Stop-Process -Id $p.Id -Force; wsl --terminate $D | Out-Null }
 Step 'removing it' { wsl --unregister $D; wsl --unregister ordinary; Test-Path "$dir\disk\ext4.vhdx" }
 exit 0
