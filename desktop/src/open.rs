@@ -192,7 +192,7 @@ impl App {
     }
 
     /// A run is working, and would be marked as failed by a restart.
-    fn run_working(&self) -> bool {
+    pub(crate) fn run_working(&self) -> bool {
         matches!(self.link, Link::Up(_))
             && matches!(&self.state, Some(Ok(state)) if state.runs.iter().any(|r| matches!(
                 r.state,

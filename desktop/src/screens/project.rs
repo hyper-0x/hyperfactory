@@ -18,7 +18,7 @@ use crate::{
 
 impl App {
     /// The reason a folder was not taken.
-    fn refusal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn refusal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let refused = self.refused.as_ref()?;
         let mut note = ErrorNote::new(refused.why.clone());
         if let Some(top) = refused.top.clone() {
@@ -55,9 +55,10 @@ impl App {
                     name.to_owned(),
                 )
                 .note(visible_line(&p.folder))
-                .on_click(move |_, cx| {
-                    let found = found.clone();
-                    me.update(cx, |app, cx| app.switch_or_ask(Then::Open(found), cx))
+                // Looked at first: its folder or branch may be gone.
+                .on_click(move |window, cx| {
+                    let folder = found.folder.clone();
+                    me.update(cx, |app, cx| app.look(folder, false, window, cx))
                 })
                 .into_any_element()
             })

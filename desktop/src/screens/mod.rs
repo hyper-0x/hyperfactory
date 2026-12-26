@@ -94,11 +94,19 @@ impl App {
                 let (said, why) = model::stopped(why);
                 let again = Button::new("start-again", "Start again")
                     .kind(ButtonKind::Primary)
-                    .on_click(on(&cx.entity(), |app, _, cx| app.start(cx)));
+                    .on_click(on(&cx.entity(), |app, window, cx| {
+                        // A project is looked at first, for a way on if it no
+                        // longer fits its setup.
+                        match app.project.as_ref().map(|p| p.folder.clone()) {
+                            Some(folder) => app.look(folder, false, window, cx),
+                            None => app.start(cx),
+                        }
+                    }));
                 let mut body = vec![ErrorNote::new(said).action(again).into_any_element()];
                 body.extend(why.map(|why| {
                     factory_ui::CodeBlock::new("why", why.to_owned()).into_any_element()
                 }));
+                body.extend(self.refusal(cx));
                 Some(page("stopped", header, body))
             }
         }

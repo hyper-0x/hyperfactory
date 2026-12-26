@@ -36,6 +36,11 @@ impl App {
                 "Switch",
                 ButtonKind::Danger,
             ),
+            Ask::Quit => (
+                "Quit while a run is working?".to_owned(),
+                "Quit",
+                ButtonKind::Danger,
+            ),
             Ask::DeleteKey(provider) => (
                 format!("Delete the {} key?", model::provider_name(*provider)),
                 "Delete key",
@@ -93,7 +98,7 @@ impl App {
                         .child(KeyValue::new("Folder", install.folder.clone()).mono());
                 }
             }
-            Ask::Switch(_) => {
+            Ask::Switch(_) | Ask::Quit => {
                 dialog = dialog.child(
                     "The service stops, and runs that are working now are marked as failed.",
                 );
@@ -107,7 +112,7 @@ impl App {
         }
         let no = match ask {
             Ask::Cancel(_) => "Keep it",
-            Ask::Switch(_) => "Stay",
+            Ask::Switch(_) | Ask::Quit => "Stay",
             _ => "Cancel",
         };
         Some(
@@ -116,7 +121,7 @@ impl App {
                 .action(
                     Button::new("ask-yes", yes)
                         .kind(kind)
-                        .busy(self.busy)
+                        .busy(self.busy && !matches!(ask, Ask::Quit))
                         .disabled(!self.ready(cx))
                         .on_click(on(&me, |app, _, cx| app.confirm(cx))),
                 )

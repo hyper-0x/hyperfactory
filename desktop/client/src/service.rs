@@ -305,11 +305,20 @@ fn node_command(node: &Path, service_dir: &Path, script: &str) -> Command {
     command
 }
 
-/// The given PATH, then the usual folders, then our Node's own.
+/// The given PATH with Homebrew's folders before the system's, as in a terminal
+/// (a newer git than Apple's is found there), then the person's own, then our
+/// Node's folder.
 fn service_path(given: OsString, home: Option<OsString>, node: &Path) -> OsString {
     let home = home.map(PathBuf::from);
-    let folders = std::env::split_paths(&given)
+    let mut own: Vec<PathBuf> = std::env::split_paths(&given).collect();
+    let at = own
+        .iter()
+        .position(|folder| folder == Path::new("/usr/bin"));
+    let system = own.split_off(at.unwrap_or(own.len()));
+    let folders = own
+        .into_iter()
         .chain(MORE_PATH.map(PathBuf::from))
+        .chain(system)
         .chain(
             home.iter()
                 .flat_map(|home| HOME_PATH.map(|folder| home.join(folder))),
@@ -536,16 +545,23 @@ mod tests {
     }
 
     #[test]
-    fn path_is_the_given_one_then_the_usual_folders_then_our_node() {
-        let path = service_path(
-            "/usr/bin:/bin:/usr/local/bin".into(),
-            Some("/Users/a b".into()),
-            Path::new("/H.app/Contents/Resources/node/bin/node"),
-        );
+    fn homebrew_comes_before_the_systems_folders_and_our_node_last() {
+        let node = Path::new("/H.app/Contents/Resources/node/bin/node");
+        let path = |given: &str| {
+            let path = service_path(given.into(), Some("/Users/a b".into()), node);
+            path.into_string().unwrap()
+        };
+        let home = "/Users/a b/.local/bin:/Users/a b/.cargo/bin";
+        let own = "/H.app/Contents/Resources/node/bin";
+        // As Finder gives it.
         assert_eq!(
-            path.to_str().unwrap(),
-            "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/Users/a b/.local/bin:\
-             /Users/a b/.cargo/bin:/H.app/Contents/Resources/node/bin"
+            path("/usr/bin:/bin:/usr/sbin:/sbin"),
+            format!("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:{home}:{own}")
+        );
+        // What a person put first stays first.
+        assert_eq!(
+            path("/mine:/usr/bin:/bin:/usr/local/bin"),
+            format!("/mine:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:{home}:{own}")
         );
         let bare = service_path("".into(), None, Path::new("node"));
         assert_eq!(bare.to_str().unwrap(), "/opt/homebrew/bin:/usr/local/bin");

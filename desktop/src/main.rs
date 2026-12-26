@@ -21,22 +21,36 @@ use gpui::{
 
 actions!(factory, [About, Quit]);
 
+/// As the window's close button does, which ends the service first.
+fn close_windows(cx: &mut gpui::App) {
+    let windows = cx.windows();
+    if windows.is_empty() {
+        cx.quit();
+    }
+    for window in windows {
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
 /// The menu bar: About and Quit, and what a text field needs.
 fn menus(app: gpui::Entity<app::App>, cx: &mut gpui::App) {
     let about = app.clone();
     cx.on_action(move |_: &About, cx| {
         about.update(cx, |app, cx| app.go(app::Screen::Settings, cx));
     });
-    // As the window's close button does, which ends the service first. Later:
-    // the window that sent this is busy now.
-    cx.on_action(|_: &Quit, cx| {
-        cx.defer(|cx| {
-            let windows = cx.windows();
-            if windows.is_empty() {
-                cx.quit();
-            }
-            for window in windows {
-                let _ = window.update(cx, |_, window, _| window.remove_window());
+    // Later: the window that sent this is busy now.
+    let quit = app.clone();
+    cx.on_action(move |_: &Quit, cx| {
+        let app = quit.clone();
+        cx.defer(move |cx| {
+            if app.update(cx, |app, cx| app.may_quit(cx)) {
+                close_windows(cx);
+            } else {
+                // The question must be seen.
+                for window in cx.windows() {
+                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                }
+                cx.activate(true);
             }
         })
     });
@@ -94,6 +108,10 @@ fn main() {
                 #[cfg(feature = "shots")]
                 drive::start(view.clone(), window, cx);
                 app = Some(view.clone());
+                let asked = view.clone();
+                window.on_window_should_close(cx, move |_, cx| {
+                    asked.update(cx, |app, cx| app.may_quit(cx))
+                });
                 factory_ui::window_root(view, window, cx)
             })
             .expect("cannot open the window");

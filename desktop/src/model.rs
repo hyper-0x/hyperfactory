@@ -116,6 +116,21 @@ pub fn stopped(why: &str) -> (String, Option<&str>) {
         );
         return (said, None);
     }
+    // It refused to start: its last line says why, after its own name.
+    let refused = why
+        .starts_with("the service stopped before it was ready")
+        .then(|| why.lines().rev().find_map(|l| l.strip_prefix("factory: ")))
+        .flatten();
+    if let Some(refused) = refused {
+        // The config file's names for things, in the window's words.
+        let said = refused
+            .replace("repoPath", "the project folder")
+            .replace("baseBranch", "the base branch")
+            .replace("bad config ", "the saved setup cannot be used: ");
+        let mut letters = said.chars();
+        let first = letters.next().map(|c| c.to_uppercase().to_string());
+        return (first.unwrap_or_default() + letters.as_str(), None);
+    }
     ("The service is not running.".to_owned(), Some(why))
 }
 
@@ -461,6 +476,21 @@ mod tests {
         assert_eq!(waiting(&state), Some("Away."));
         state.waiting = None;
         assert_eq!(waiting(&state), None);
+    }
+
+    #[test]
+    fn a_refused_start_is_said_as_a_sentence() {
+        let why = "the service stopped before it was ready:\n(node:1) Warning\n\
+                   factory: baseBranch \"x\" is not a branch with a commit in /p";
+        let (said, more) = stopped(why);
+        assert_eq!(
+            said,
+            "The base branch \"x\" is not a branch with a commit in /p"
+        );
+        assert_eq!(more, None);
+        // Not a refusal: what it wrote before it stopped is kept.
+        let why = "the service stopped (exit 1):\nfactory: could not tidy git worktrees";
+        assert_eq!(stopped(why).1, Some(why));
     }
 
     #[test]

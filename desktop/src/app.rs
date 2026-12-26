@@ -17,7 +17,7 @@ use factory_ui::{
     theme::{self, Appearance, Choice, Library},
 };
 use futures::{StreamExt as _, channel::mpsc};
-use gpui::{AppContext as _, Context, Entity, Window};
+use gpui::{AppContext as _, Context, Entity, Task, Window};
 
 use crate::{
     model,
@@ -64,6 +64,8 @@ pub enum Ask {
     DeleteKey(ProviderId),
     /// Stop the service while a run is working.
     Switch(Then),
+    /// Quit while a run is working.
+    Quit,
 }
 
 /// How a tool is to be used, before it is chosen.
@@ -108,6 +110,8 @@ pub struct App {
     pub link: Link,
     /// Grows with each start, so late replies from an older service are dropped.
     generation: u64,
+    /// The last start. The next one waits for it, so there are never two.
+    starting: Option<Task<()>>,
     pub screen: Screen,
     pub state: Option<Result<State, String>>,
     /// The run on screen and its diff.
@@ -153,6 +157,14 @@ fn said(error: Error) -> String {
 fn missing(options: &Options, bundled: bool) -> Vec<String> {
     let mut missing = Vec::new();
     if bundled {
+        // The service's own default is beside it, inside the app.
+        if !options.config.as_os_str().is_empty() && options.data_dir.as_os_str().is_empty() {
+            missing.push(format!(
+                "FACTORY_CONFIG is set without FACTORY_DATA, and {} does not write into itself. \
+                 Set FACTORY_DATA too, or unset FACTORY_CONFIG.",
+                brand::NAME
+            ));
+        }
         let main = options.service_dir.join("src/main.ts");
         for file in [Some(&main), options.node.as_ref()].into_iter().flatten() {
             if !file.is_file() {
@@ -244,6 +256,7 @@ impl App {
             theme_errors,
             link: Link::Missing(missing.clone()),
             generation: 0,
+            starting: None,
             screen: Screen::Runs,
             state: None,
             detail: None,
@@ -319,29 +332,33 @@ impl App {
             .as_ref()
             .filter(|p| !Path::new(&p.folder).is_dir())
             .map(|p| p.folder.clone());
+        let wanted = gone.is_none();
         if let Some(folder) = gone {
             self.link = Link::Gone(folder);
-            // Dropping it waits for it to end.
-            cx.background_executor()
-                .spawn(async move { drop(old) })
-                .detach();
-            cx.notify();
-            return;
         }
         let options = self.options.clone();
+        let before = self.starting.take();
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        self.starting = Some(cx.spawn(async move |this, cx| {
+            // The one before has ended what it started when it is done.
+            if let Some(before) = before {
+                before.await;
+            }
+            // Dropping a service waits for it to end.
+            cx.background_executor()
+                .spawn(async move { drop(old) })
+                .await;
+            let current = this.read_with(cx, |app, _| app.generation == generation);
+            if !wanted || !matches!(current, Ok(true)) {
+                return;
+            }
             let started = cx
                 .background_executor()
-                .spawn(async move {
-                    // First: the new one may want the same data folder.
-                    drop(old);
-                    Service::start(options).map(Arc::new)
-                })
+                .spawn(async move { Service::start(options).map(Arc::new) })
                 .await;
-            let _ = this.update(cx, |app, cx| {
+            let unwanted = this.update(cx, |app, cx| {
                 if app.generation != generation {
-                    return;
+                    return Some(started);
                 }
                 match started {
                     Ok(service) => {
@@ -352,9 +369,12 @@ impl App {
                     Err(error) => app.link = Link::Down(error.to_string()),
                 }
                 cx.notify();
+                None
             });
-        })
-        .detach();
+            cx.background_executor()
+                .spawn(async move { drop(unwanted) })
+                .await;
+        }));
     }
 
     /// Follows the service's events, and notices when it stops.
@@ -663,6 +683,12 @@ impl App {
 
     /// Yes to the open question.
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
+        // Whatever else is under way.
+        if matches!(self.ask, Some(Ask::Quit)) {
+            self.close_question();
+            cx.defer(crate::close_windows);
+            return;
+        }
         if self.busy || !self.ready(cx) {
             return;
         }
@@ -686,8 +712,20 @@ impl App {
                     c.delete_key(provider)
                 })
             }
-            None => {}
+            Some(Ask::Quit) | None => {}
         }
+    }
+
+    /// Whether the window may close now; with a run working, it asks first.
+    pub fn may_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        let working = self.run_working();
+        if working {
+            self.ask = Some(Ask::Quit);
+            self.asked += 1;
+            self.error = None;
+            cx.notify();
+        }
+        !working
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
@@ -876,4 +914,28 @@ fn textarea(
     cx.subscribe(&state, |_, _, _: &InputEvent, cx| cx.notify())
         .detach();
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bundle_is_never_given_a_config_without_a_data_folder() {
+        let resources = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut options = Options {
+            service_dir: resources.join(".."),
+            node: Some(resources.join("Cargo.toml")),
+            config: "/c.json".into(),
+            ..Default::default()
+        };
+        let said = missing(&options, true);
+        assert!(
+            said.len() == 1 && said[0].contains("FACTORY_DATA"),
+            "{said:?}"
+        );
+        assert!(missing(&options, false).is_empty());
+        options.data_dir = "/d".into();
+        assert!(missing(&options, true).is_empty());
+    }
 }

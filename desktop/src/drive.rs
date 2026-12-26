@@ -309,14 +309,20 @@ fn step(app: &Entity<App>, line: &str, shots: &Path, window: &mut Window, cx: &m
                 cx.notify();
             }
             "add-check" => app.add_check(window, cx),
+            // What the window's close button asks before it closes.
+            "close-button" => {
+                if app.may_quit(cx) {
+                    window.remove_window();
+                }
+            }
             "protected" => app
                 .protected
                 .update(cx, |s, cx| s.set_value(rest.to_owned(), window, cx)),
             "save" => app.switch_or_ask(Then::Save, cx),
             "open-known" => {
                 let found = app.known.iter().find(|p| p.folder.ends_with(rest));
-                let found = found.expect("a known project").clone();
-                app.switch_or_ask(Then::Open(found), cx)
+                let folder = found.expect("a known project").folder.clone();
+                app.look(folder, false, window, cx)
             }
             "close" => app.dismiss(cx),
             "retry" => {
