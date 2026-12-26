@@ -178,6 +178,17 @@ impl App {
         });
     }
 
+    /// The advice is about the base branch: asked again when another is chosen.
+    pub fn look_at_branch(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &self.form else { return };
+        let args = vec!["look".to_owned(), form.folder.clone(), form.branch.clone()];
+        self.project_call(args, String::new(), None, cx, |app, reply, _, _| {
+            if let Some(form) = &mut app.form {
+                form.advice = reply.advice;
+            }
+        });
+    }
+
     pub fn add_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let field = check_field(window, cx, "");
         if let Some(form) = &mut self.form {

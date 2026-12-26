@@ -224,16 +224,26 @@ describe('look', { concurrency: 4 }, () => {
     assert.deepEqual(seen.checkFolders, []);
   });
 
-  test('says when git does not ignore node_modules, and does not suggest it', (t) => {
+  test('judges an unignored node_modules by the base branch, and still suggests it', (t) => {
     const f = factory(t);
-    const pkg = '{"dependencies":{"x":"1"}}';
-    const missing = initRepo(join(f.root, 'm'), { 'package.json': pkg });
-    assert.match(f.look(missing).advice, /npm install.*git does not ignore node_modules; add it to \.gitignore/s);
-    assert.deepEqual(f.look(missing).checkFolders, []);
-    const there = initRepo(join(f.root, 't'));
-    put(there, { 'node_modules/x/index.js': '' });
-    assert.match(f.look(there).advice, /^git does not ignore node_modules/i);
-    assert.deepEqual(f.look(there).checkFolders, []);
+    const note = /git does not ignore node_modules on the branch main\. Add node_modules\/ to \.gitignore and commit it there, so that the checks can use the installed packages\./;
+    const repo = initRepo(join(f.root, 'm'), { 'package.json': '{"dependencies":{"x":"1"}}' });
+    assert.match(f.look(repo).advice, /npm install/);
+    assert.match(f.look(repo).advice, note);
+    assert.deepEqual(f.look(repo).checkFolders, ['node_modules']);
+    // Ignored in the open checkout only: the run would not have it.
+    put(repo, { '.gitignore': 'node_modules/\n', 'node_modules/x/index.js': '' });
+    assert.match(f.look(repo).advice, note);
+    assert.deepEqual(f.look(repo).checkFolders, ['node_modules']);
+    git(repo, 'checkout', '-q', '-b', 'work');
+    git(repo, 'add', '.gitignore');
+    git(repo, 'commit', '-q', '-m', 'ignore');
+    assert.equal(f.call(['look', repo, 'work']).advice, undefined);
+    assert.match(f.call(['look', repo, 'main']).advice, note);
+    // Ignored on the base branch, not in the open checkout.
+    git(repo, 'checkout', '-q', 'main');
+    const seen = f.call(['look', repo, 'work']);
+    assert.deepEqual([seen.branch, seen.advice, seen.checkFolders], ['work', undefined, ['node_modules']]);
   });
 
   test('without git it says what to do', (t) => {

@@ -201,8 +201,8 @@ impl App {
                             },
                             if passed { "Passed" } else { "Failed" },
                         ))
-                        .child(visible_line(&result.name))
-                        .child(div().flex_1().small().text_color(c.muted).child(format!(
+                        .child(clipped().flex_1().child(visible_line(&result.name)))
+                        .child(div().flex_none().small().text_color(c.muted).child(format!(
                             "{} · {:.1} s",
                             model::exit(result.exit_code),
                             result.duration_ms / 1000.

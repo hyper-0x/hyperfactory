@@ -2,7 +2,8 @@
 // "Projects"). `look <folder>` and `save` (the choice as JSON on stdin) each print one line of JSON.
 // The app's data folder is FACTORY_APP_DATA. The folder may be hostile.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, delimiter, isAbsolute, join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { executable } from './connections/detect.ts';
@@ -184,7 +185,21 @@ function saved(folder: string): FactoryConfig | 'damaged' | null {
 const hasBranch = async (folder: string, branch: string) =>
   (await ask(folder, 'for-each-ref', '--format=%(refname)', `refs/heads/${branch}`)).split('\n').includes(`refs/heads/${branch}`);
 
-async function look(chosen: string) {
+/** Whether git would ignore `node_modules` in a copy of the branch, as a run asks in its copy of the base. */
+async function ignoredOn(folder: string, branch: string): Promise<boolean> {
+  const copy = mkdtempSync(join(tmpdir(), 'factory-ignore-'));
+  try {
+    await git(copy, 'init', '-q', '--template=');
+    // "<mode> <type> <name of the object>\t<path>"
+    const [mode = '', , object = ''] = (await git(folder, 'ls-tree', '--full-tree', `refs/heads/${branch}`, '--', '.gitignore')).split(/[ \t]/);
+    if (mode.startsWith('100')) writeFileSync(join(copy, '.gitignore'), await git(folder, 'cat-file', 'blob', object));
+    return await git(copy, 'check-ignore', '-q', 'node_modules/').then(() => true, () => false);
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+  }
+}
+
+async function look(chosen: string, wanted = '') {
   const folder = await usableFolder(chosen);
   const list = await ask(folder, 'for-each-ref', '--count=500', '--format=%(refname)', 'refs/heads');
   const branches = list.split('\n').filter(Boolean).map((ref) => ref.slice('refs/heads/'.length));
@@ -205,21 +220,20 @@ async function look(chosen: string) {
   // Yarn's Plug'n'Play keeps the packages elsewhere.
   const pnp = projectFile(folder, '.pnp.cjs') !== null;
   const missing = !pnp && packagesMissing(folder, found);
-  const unignored =
-    !pnp &&
-    (missing || (statSync(join(folder, 'node_modules'), { throwIfNoEntry: false })?.isDirectory() ?? false)) &&
-    !(await git(folder, 'check-ignore', '-q', 'node_modules/').then(() => true, () => false));
-  // The checks need them once they are installed, too. A run refuses a folder git does not ignore.
-  if (missing && !unignored) found.push('node_modules');
+  const uses = !pnp && (missing || found.includes('node_modules') || (lstatSync(join(folder, 'node_modules'), { throwIfNoEntry: false })?.isDirectory() ?? false));
+  const branch = branches.includes(wanted) ? wanted : usable ? config.baseBranch : current;
+  const unignored = uses && !(await ignoredOn(folder, branch));
+  // Suggested even so: a run then says what is missing before it builds, and works once it is there.
+  if (uses && !found.includes('node_modules')) found.push('node_modules');
   const advice = [
     missing && "Install the project's packages first (npm install), otherwise its checks cannot pass.",
-    unignored && 'git does not ignore node_modules; add it to .gitignore so that the checks can use it.',
+    unignored && `git does not ignore node_modules on the branch ${branch}. Add node_modules/ to .gitignore and commit it there, so that the checks can use the installed packages.`,
   ].filter(Boolean);
   return {
     ok: true,
     folder,
     branches,
-    branch: usable ? config.baseBranch : current,
+    branch,
     checks: config ? config.checks.map((c) => unwords(c.command)) : suggestedChecks(folder),
     protectedPaths: config?.protectedPaths ?? [],
     // What was saved, none included, is kept.
@@ -297,8 +311,8 @@ async function save(choice: Choice) {
 }
 
 async function answer() {
-  const [what, folder = ''] = process.argv.slice(2);
-  if (what === 'look') return look(folder);
+  const [what, folder = '', branch] = process.argv.slice(2);
+  if (what === 'look') return look(folder, branch);
   if (what === 'save') return save(JSON.parse(await text(process.stdin)));
   throw new Error('use: look <folder>, or save with the choice on stdin');
 }

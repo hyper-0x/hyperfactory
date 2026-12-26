@@ -175,7 +175,7 @@ export function connectedWorker(deps: {
     }
   }
 
-  const nothing = 'Nothing is selected. Choose how agents run on the Connections screen.';
+  const nothing = 'No tool is chosen. Choose one on the Connections screen.';
   const demo = demoWorker();
 
   return {

@@ -262,7 +262,9 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       const base = await addCopy(repo, run.worktreePath!, { sha: run.baseSha! }, signal);
       try {
         for (const folder of folders) {
-          if (!(await ignored(repo, base, folder, signal))) throw new Error(`the check folder ${folder} is not ignored by the project's git`);
+          if (!(await ignored(repo, base, folder, signal))) {
+            throw new Error(`the check folder ${folder} is not ignored by git in the version this run started from: add it to .gitignore, commit that on the branch "${config.baseBranch}", then start a new run`);
+          }
         }
         // Once, before the first build: whether they can be copied at all.
         if (!run.headSha) await copyCheckFolders(config.repoPath, folders, base, signal, await hidden());

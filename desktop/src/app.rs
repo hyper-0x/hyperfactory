@@ -234,7 +234,7 @@ impl App {
         let protected = textarea(window, cx, "One per line, such as docs or src/keys.ts");
         let keys = PROVIDERS.map(|_| input(window, cx, "Paste a key", true));
         let models =
-            std::array::from_fn(|_| input(window, cx, "Optional unless the tool needs one", false));
+            std::array::from_fn(|_| input(window, cx, "Only if the tool asks for one", false));
         let folders = textarea(window, cx, "One per line, such as node_modules");
         cx.observe_window_appearance(window, |app, window, cx| app.apply_theme(window, cx))
             .detach();

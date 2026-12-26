@@ -46,6 +46,7 @@ impl App {
             body.push(ErrorNote::new(error.to_owned()).into_any_element());
         }
         if self.no_tool() {
+            // Why queued runs wait is the same thing: one note.
             body.push(
                 ErrorNote::new("No tool is chosen, so nothing can be built. Choose one first.")
                     .action(
@@ -55,7 +56,7 @@ impl App {
                     .into_any_element(),
             );
         }
-        if let Some(why) = model::waiting(state) {
+        if let Some(why) = model::waiting(state).filter(|_| !self.no_tool()) {
             body.push(ErrorNote::new(why.to_owned()).into_any_element());
         }
         if state.runs.is_empty() {

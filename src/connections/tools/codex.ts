@@ -31,7 +31,7 @@ export const codex: ToolAdapter = {
   note:
     'Codex has a shell with internet access and can send away what it can read: the code, its own sign-in or ' +
     'key, files outside your home folder, and the environment of your other programs. A process it starts and hides may go on after the ' +
-    'stage; the factory stops the ones it can find.',
+    'step ends; Hyperfactory stops those it can find.',
   // macOS does not allow a sandbox inside a sandbox: ours is the only one, and its own is turned off below.
   runsCommands: true,
   wrap: true,

@@ -69,8 +69,17 @@ test('a check folder that is not there fails before the build, and works once it
   assert.equal(f.get(run.id).state, 'AWAITING_APPROVAL', f.get(run.id).reason ?? '');
 });
 
+test('a new run works once the ignore rule is committed, with the setup saved before', async (t) => {
+  const repo = project(t, { '.gitignore': '\n' });
+  const { f } = await refused(t, repo, { config: withFolders }, /node_modules is not ignored by git/);
+  put(repo, { '.gitignore': 'node_modules/\n' });
+  git(repo, 'commit', '-q', '-m', 'ignore', '.gitignore');
+  const again = await f.go();
+  assert.equal(again.state, 'AWAITING_APPROVAL', again.reason ?? '');
+});
+
 test('a check folder must be ignored by git and be a real folder of the project', async (t) => {
-  await refused(t, project(t), { config: { checkFolders: ['packages'] } }, /the check folder packages is not ignored/);
+  await refused(t, project(t), { config: { checkFolders: ['packages'] } }, /^the check folder packages is not ignored by git in the version this run started from: add it to \.gitignore, commit that on the branch "main", then start a new run$/);
   const linked = project(t);
   renameSync(join(linked, 'node_modules'), join(linked, '../elsewhere'));
   symlinkSync('../elsewhere', join(linked, 'node_modules'));
@@ -135,7 +144,7 @@ test('with no AI tool chosen queued runs wait, say why, and start once one is ch
   const f = makeFactory(t, { worker });
   const run = await f.go();
   assert.deepEqual([run.state, run.triesUsed], ['QUEUED', 0]);
-  assert.equal(f.engine.waiting(), 'Queued runs wait: Nothing is selected. Choose how agents run on the Connections screen.');
+  assert.equal(f.engine.waiting(), 'Queued runs wait: No tool is chosen. Choose one on the Connections screen.');
   chosen = true;
   await eventually('built', 30_000, () => f.get(run.id).state === 'AWAITING_APPROVAL');
   assert.equal(f.engine.waiting(), null);
@@ -143,7 +152,7 @@ test('with no AI tool chosen queued runs wait, say why, and start once one is ch
 
 test('with no AI tool chosen no run is made', async (t) => {
   const s = await serve(t);
-  s.f.engine.unready = () => 'Nothing is selected. Choose how agents run on the Connections screen.';
+  s.f.engine.unready = () => 'No tool is chosen. Choose one on the Connections screen.';
   const reply = await s.post('/api/runs', { title: 'x', description: '' });
   assert.deepEqual([reply.status, reply.json], [409, { error: s.f.engine.unready() }]);
   assert.deepEqual(s.f.store.listRuns(), []);

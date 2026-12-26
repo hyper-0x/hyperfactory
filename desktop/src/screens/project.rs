@@ -136,6 +136,7 @@ impl App {
                                 form.branch = chosen;
                                 form.choosing = false;
                             }
+                            app.look_at_branch(cx);
                             cx.notify();
                         })
                     });
