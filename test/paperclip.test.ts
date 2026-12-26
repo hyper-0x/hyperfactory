@@ -299,7 +299,8 @@ describe('paperclip', { concurrency: 4 }, () => {
     const data = dataFolder(t, { health: false, stubborn: true });
     const m = await connect(t, data);
     await m.app('/api/paperclip/on', {});
-    await eventually('the program runs', WAIT, () => left(data).length === 2);
+    await eventually('its database runs and does not stop when asked', WAIT, () => existsSync(join(data, 'paperclip/stubborn')));
+    assert.equal(left(data).length, 2);
     assert.equal((await m.app('/api/paperclip/off', {})).json.state, 'stopping');
     assert.equal((await m.app('/api/paperclip/on', {})).status, 409);
     await m.reaches('off');

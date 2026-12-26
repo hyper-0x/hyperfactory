@@ -12,8 +12,9 @@ const mode: { health?: boolean; exit?: boolean; stubborn?: boolean; companyId?: 
 writeFileSync(join(dir, 'seen.json'), JSON.stringify({ args: process.argv.slice(2), env: process.env }));
 if (mode.exit) process.exit(3);
 
-// The database: in our process group, as Postgres is. A stubborn one needs SIGKILL.
-spawn(process.execPath, ['-e', `${mode.stubborn ? "process.on('SIGTERM', () => {});" : ''} setInterval(() => {}, 1000)`, `database-of-${dir}`], { stdio: 'ignore' });
+// The database: in our process group, as Postgres is. A stubborn one needs SIGKILL, and says when it has become so.
+const stubborn = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(join(dir, 'stubborn'))}, '');`;
+spawn(process.execPath, ['-e', `${mode.stubborn ? stubborn : ''} setInterval(() => {}, 1000)`, `database-of-${dir}`], { stdio: 'ignore' });
 
 const db = read('db.json', { companies: [], agents: [], issues: [], patches: [], comments: [], runs: {}, early: 0, failWrites: false, hold: false });
 // As the real one after a restart: a run that was going is lost.
