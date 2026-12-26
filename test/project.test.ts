@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { parseConfig } from '../src/core/guards.ts';
@@ -120,6 +120,35 @@ describe('look', { concurrency: 4 }, () => {
     assert.equal(f.save(repo).ok, true);
     assert.equal(existsSync(ran), false);
   });
+
+  for (const [name, spoil, why] of [
+    [
+      'whose .git leads elsewhere',
+      (repo: string, root: string) => {
+        const other = initRepo(join(root, 'other'));
+        rmSync(join(repo, '.git'), { recursive: true });
+        writeFileSync(join(repo, '.git'), `gitdir: ${join(other, '.git')}\n`);
+      },
+      /^The project's \.git leads to a git folder that is not its own/,
+    ],
+    ['with a branch "factory"', (repo: string) => git(repo, 'branch', 'factory'), /^The project has a branch called "factory"/],
+    [
+      'that sets core.attributesFile',
+      (repo: string) => git(repo, 'config', 'core.attributesFile', 'mine'),
+      /^The project sets core\.attributesFile/,
+    ],
+  ] as const) {
+    test(`a project ${name} is refused as a start would, and nothing is saved`, (t) => {
+      const f = factory(t);
+      const repo = initRepo(join(f.root, 'r'));
+      spoil(repo, f.root);
+      for (const done of [f.look(repo), f.save(repo)]) {
+        assert.equal(done.ok, false);
+        assert.match(done.why, why);
+      }
+      assert.equal(existsSync(f.appData), false);
+    });
+  }
 
   /** A `git` first in PATH: it notes what it may fetch with, and can fail in place of the real one. */
   function standIn(f: ReturnType<typeof factory>, then: string) {

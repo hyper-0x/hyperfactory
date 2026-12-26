@@ -7,7 +7,7 @@ import { basename, delimiter, isAbsolute, join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { executable } from './connections/detect.ts';
 import { parseConfig } from './core/guards.ts';
-import { git } from './engine/git.ts';
+import { checkProject, git } from './engine/git.ts';
 import { run } from './engine/process.ts';
 import type { FactoryConfig } from './contract.ts';
 
@@ -28,15 +28,21 @@ class No extends Error {
 // git's own words are read below.
 process.env.LC_ALL = 'C';
 
-/** git as the engine runs it (src/engine/git.ts), with its last line end off. A failure is said plainly. */
+/** What git, or src/engine/git.ts, refused, as the person is told it. */
+function refused(error: unknown): No {
+  const said = error instanceof Error ? error.message : String(error);
+  if (said.includes('dubious ownership')) return new No('Git does not trust this folder, because another user owns it.');
+  if (said.includes('not a git repository')) return new No('This folder is not a git project. Choose a folder that git already tracks.');
+  if (/^git \S+ failed: /.test(said)) return new No('Git could not read this folder. Try again.');
+  return new No(said.charAt(0).toUpperCase() + said.slice(1));
+}
+
+/** git as the engine runs it, with its last line end off. */
 async function ask(folder: string, ...args: string[]) {
   try {
     return (await git(folder, ...args)).replace(/\n$/, '');
   } catch (error) {
-    const said = error instanceof Error ? error.message : String(error);
-    if (said.includes('dubious ownership')) throw new No('Git does not trust this folder, because another user owns it.');
-    if (said.includes('not a git repository')) throw new No('This folder is not a git project. Choose a folder that git already tracks.');
-    throw new No('Git could not read this folder. Try again.');
+    throw refused(error);
   }
 }
 
@@ -47,6 +53,16 @@ async function needGit() {
   if (found !== '/usr/bin/git' || process.platform !== 'darwin') return;
   const tools = await run(['/usr/bin/xcode-select', '-p'], { cwd: '/', signal: AbortSignal.timeout(XCODE_TIMEOUT_MS) });
   if (tools.exitCode !== 0) throw new No(NO_GIT);
+}
+
+/** The folder as the file system spells it, if a factory could start on it. Writes nothing. */
+async function usableFolder(chosen: string): Promise<string> {
+  const folder = await topFolder(chosen);
+  // What a start would refuse, with the data folder this project gets.
+  await checkProject(folder, join(projectFolder(folder), 'data')).catch((error: unknown) => {
+    throw refused(error);
+  });
+  return folder;
 }
 
 /** The folder as the file system spells it, if it is the top folder of a git project. */
@@ -153,7 +169,7 @@ const hasBranch = async (folder: string, branch: string) =>
   (await ask(folder, 'for-each-ref', '--format=%(refname)', `refs/heads/${branch}`)).split('\n').includes(`refs/heads/${branch}`);
 
 async function look(chosen: string) {
-  const folder = await topFolder(chosen);
+  const folder = await usableFolder(chosen);
   const list = await ask(folder, 'for-each-ref', '--count=500', '--format=%(refname)', 'refs/heads');
   const branches = list.split('\n').filter(Boolean).map((ref) => ref.slice('refs/heads/'.length));
   if (branches.length === 0) throw new No('This project has no commit yet. Make a first commit, then choose the folder again.');
@@ -194,7 +210,7 @@ async function save(choice: Choice) {
   if (typeof choice?.folder !== 'string' || typeof choice.baseBranch !== 'string' || !isList(choice.checks) || !isList(choice.protectedPaths)) {
     throw new Error('not a choice');
   }
-  const folder = await topFolder(choice.folder);
+  const folder = await usableFolder(choice.folder);
   if (!(await hasBranch(folder, choice.baseBranch))) throw new No(`There is no branch "${choice.baseBranch}" with a commit in this project.`);
   const old = saved(folder);
   const before = old === 'damaged' ? null : old;
