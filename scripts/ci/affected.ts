@@ -23,6 +23,7 @@ export const MAC_ONLY = [
 ];
 // These run checks, so on Linux they need bubblewrap and have jobs of their own.
 export const SANDBOX = [
+  'test/attacks-linux.test.ts',
   'test/engine-steps.test.ts',
   'test/engine.test.ts',
   'test/hostile-check.test.ts',

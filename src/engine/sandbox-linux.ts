@@ -5,26 +5,27 @@
 import { execFileSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const BWRAP = '/usr/bin/bwrap';
 
 // ---- The system-call filter: a small program for the kernel (classic BPF), eight bytes an instruction.
 
-interface Machine { arch: number; clone: number; socket: number; socketpair: number; refused: number[] }
+interface Machine { arch: number; clone: number; setrlimit: number; prlimit: number; socket: number; socketpair: number; refused: number[] }
 // The same numbers on both: io_uring_*, open_tree, move_mount, fsopen, fsconfig, fsmount, fspick, mount_setattr, open_tree_attr.
 const REFUSED = [425, 426, 427, 428, 429, 430, 431, 432, 433, 442, 467];
 const CLONE3 = 435;
 const X32 = 0x40000000; // added to the number of an x32 call on x64
 const MACHINES: Record<string, Machine> = {
   // ptrace, unshare, setns, mount, umount2, pivot_root, add_key, request_key, keyctl
-  x64: { arch: 0xc000003e, clone: 56, socket: 41, socketpair: 53, refused: [101, 272, 308, 165, 166, 155, 248, 249, 250, ...REFUSED] },
-  arm64: { arch: 0xc00000b7, clone: 220, socket: 198, socketpair: 199, refused: [117, 97, 268, 40, 39, 41, 217, 218, 219, ...REFUSED] },
+  x64: { arch: 0xc000003e, clone: 56, setrlimit: 160, prlimit: 302, socket: 41, socketpair: 53, refused: [101, 272, 308, 165, 166, 155, 248, 249, 250, ...REFUSED] },
+  arm64: { arch: 0xc00000b7, clone: 220, setrlimit: 164, prlimit: 261, socket: 198, socketpair: 199, refused: [117, 97, 268, 40, 39, 41, 217, 218, 219, ...REFUSED] },
 };
 /** CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET. */
 const NEW_NAMESPACE = 0x7e020000;
 const [AF_UNIX, AF_INET, AF_INET6, AF_NETLINK, SOCK_STREAM] = [1, 2, 10, 16, 1];
 const [EPERM, ENOSYS] = [1, 38];
+const RLIMIT_CORE = 4;
 
 export function filter(arch: string = process.arch): Buffer {
   const machine = MACHINES[arch];
@@ -37,7 +38,7 @@ export function filter(arch: string = process.arch): Buffer {
   /** Skips the next `count` instructions unless the loaded number is `value`. */
   const unless = (value: number, count: number) => code.push([0x15, value, 0, count]);
   // struct seccomp_data: the call's number at 0, the kind of call at 4, the arguments from 16, eight bytes each.
-  const [number, kind, first, second] = [0, 4, 16, 24];
+  const [number, kind, first, second, third] = [0, 4, 16, 24, 32];
 
   load(kind);
   code.push([0x15, machine.arch, 1, 0]);
@@ -58,6 +59,22 @@ export function filter(arch: string = process.arch): Buffer {
   load(first);
   code.push([0x45, NEW_NAMESPACE, 0, 1]);
   refuse();
+  allow();
+  // The limit on crash files stays as CRASHES set it: with 0 the system's crash program would run again. Setting it does
+  // nothing and is no error, for programs that switch crash files off themselves.
+  unless(machine.setrlimit, 4);
+  load(first);
+  unless(RLIMIT_CORE, 1);
+  refuse(0);
+  allow();
+  unless(machine.prlimit, 8);
+  load(second);
+  unless(RLIMIT_CORE, 5);
+  load(third); // where the new limit is, eight bytes; none when it only asks
+  code.push([0x15, 0, 0, 2]);
+  load(third + 4);
+  code.push([0x15, 0, 1, 0]);
+  refuse(0);
   allow();
   unless(machine.socket, 6);
   load(first);
@@ -145,6 +162,25 @@ function writableByUs(path: string): boolean {
 
 const outermost = (paths: string[]) => paths.filter((path, i) => paths.indexOf(path) === i && !paths.some((other) => other !== path && within(path, other)));
 
+/** Folders of other repositories from which this one borrows objects (`git clone --shared`), and those borrow in turn. */
+function borrowed(gitFolder: string): string[] {
+  const found = [join(gitFolder, 'objects')];
+  for (const objects of found) {
+    let text = '';
+    try {
+      text = readFileSync(join(objects, 'info/alternates'), 'utf8');
+    } catch {
+      // it borrows nothing
+    }
+    for (const line of text.split('\n')) {
+      const folder = resolve(objects, line);
+      // Only what git itself writes there: not any folder that a repository from elsewhere may name.
+      if (line && basename(folder) === 'objects' && !found.includes(folder)) found.push(folder);
+    }
+  }
+  return found.slice(1);
+}
+
 export interface Places { writable: string[]; gitFolder?: string }
 /** Where sign-ins are: `paths` in the home folder or moved, `moved` the folders outside it that hold them. */
 export interface Secrets { paths: string[]; moved: string[] }
@@ -161,15 +197,15 @@ function view({ writable, gitFolder }: Places, secrets: Secrets): string[] {
   const places = outermost([...['/run', '/tmp', '/var/tmp', '/media', '/mnt', ...secrets.moved].filter((path) => existsSync(path)).map(real), ...linked, ...kept, ...automatic]);
   const hidden = (path: string) => places.some((place) => within(path, place));
 
-  // Programs from PATH that are hidden now, and a `lib` beside them; never what holds the home folder or sign-ins.
+  // Programs from PATH that are hidden now, and a `lib` beside them, and borrowed git objects; never what holds the home folder or sign-ins.
   const safe = (path: string) => !kept.some((home) => within(home, path)) && !secrets.paths.some((secret) => within(secret, path) || within(path, secret));
-  const programs = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute)
-    // As PATH names it, only with a home folder behind a link resolved, and where it really is.
-    .flatMap((folder) => [within(folder, homedir()) ? join(real(homedir()), relative(homedir(), folder)) : join(folder), real(folder)])
-    .flatMap((folder) => [folder, join(dirname(folder), 'lib')])
+  // As it is named, only with a home folder behind a link resolved, and where it really is.
+  const both = (folder: string) => [within(folder, homedir()) ? join(real(homedir()), relative(homedir(), folder)) : join(folder), real(folder)];
+  const programs = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).flatMap(both).flatMap((folder) => [folder, join(dirname(folder), 'lib')]);
+  const extra = [...programs, ...(gitFolder ? borrowed(gitFolder).flatMap(both) : [])]
     .filter((folder) => hidden(folder) && safe(folder) && safe(real(folder)) && isFolder(folder));
   // Our own node, for the self-test: it may come with the desktop app.
-  const back = outermost([...programs, ...[process.execPath, ...(gitFolder ? [gitFolder] : [])].map(real).filter(hidden)]);
+  const back = outermost([...extra, ...[process.execPath, ...(gitFolder ? [gitFolder] : [])].map(real).filter(hidden)]);
 
   const empty = (path: string) => automatic.includes(path) || isFolder(path);
   const bind = (kind: string) => (path: string) => [kind, path, path];
@@ -195,18 +231,22 @@ function bwrapVersion(): number {
 const START = 'exec 4<&0; printf "$0" | { exec 3<&0 <&4 4<&-; exec "$@"; }';
 // The first process in the sandbox. When it ends the kernel has ended all others before bwrap returns, and the
 // command itself is an ordinary process. `nice` changes nothing: it only says so when the command cannot start.
-// Ends with whoever started it. Before the start: also when this service and its watchdog are killed together. And in the
+// DIES_TOO ends with whoever started it. Before the start: also when this service and its watchdog are killed together. And in the
 // sandbox again, after --die-with-parent: Ubuntu's profile makes the kernel forget it when bwrap starts a program.
 const SETPRIV = '/usr/bin/setpriv';
 const NICE = '/usr/bin/nice';
 const DIES_TOO = [SETPRIV, '--pdeathsig', 'KILL', '--'];
+// A crash would leave the check's memory in the system's folder for crashes, where the next check reads it. The kernel
+// takes 1, and not 0, as "no crash program either" (man 5 core). The filter keeps a check from changing it.
+const PRLIMIT = '/usr/bin/prlimit';
+const CRASHES = [PRLIMIT, '--core=1:1'];
 const FIRST = `${NICE} -n 0 "$@"; exit $?`;
 
 export function linuxSandbox(command: string[], places: Places, secrets: Secrets): string[] {
   version ??= bwrapVersion();
   const octal = [...filter()].map((byte) => `\\${byte.toString(8).padStart(3, '0')}`).join('');
   return [
-    ...DIES_TOO, '/bin/sh', '-c', START, octal,
+    ...DIES_TOO, ...CRASHES, '/bin/sh', '-c', START, octal,
     BWRAP, '--unshare-all', '--unshare-user', ...(version >= 8 ? ['--disable-userns'] : []), '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--as-pid-1',
     '--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', '/dev/shm', '--remount-ro', '/dev', '--proc', '/proc',
     ...view(places, secrets),
@@ -223,8 +263,11 @@ export function linuxCannot(): string | null {
   const file = statSync(BWRAP, { throwIfNoEntry: false });
   if (!file) return `bubblewrap (${BWRAP}) is not installed, and checks never run without their sandbox; install it, on Debian and Ubuntu with "sudo apt install bubblewrap", and start again`;
   if (file.mode & 0o4000) return `${BWRAP} is installed setuid, so it runs with administrator rights; take them away with "sudo chmod u-s ${BWRAP}" and start again`;
-  for (const [program, name] of [[SETPRIV, 'util-linux'], [NICE, 'coreutils']] as const) {
+  for (const [program, name] of [[SETPRIV, 'util-linux'], [PRLIMIT, 'util-linux'], [NICE, 'coreutils']] as const) {
     if (!existsSync(program)) return `${program} is missing, which the sandbox for checks needs; install the package "${name}" and start again`;
+  }
+  if (/^Max core file size +\S+ +0 /m.test(readFileSync('/proc/self/limits', 'utf8'))) {
+    return 'the limit on crash files (core) is 0 for this service, and with 0 a system can still keep the memory of a check that crashes; start it with 1 or more as the hard limit, for a systemd service with "LimitCORE=1", elsewhere in /etc/security/limits.conf';
   }
   return null;
 }

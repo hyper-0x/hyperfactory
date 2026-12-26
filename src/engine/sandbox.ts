@@ -158,5 +158,5 @@ export function sandboxed(
 
 /** The sandbox's own words when it, or the command in it, could not be started. */
 export function notStarted(exitCode: number | null, log: string): boolean {
-  return exitCode !== 0 && (process.platform === 'linux' ? /^(bwrap|setpriv|nice|\/usr\/bin\/nice): /.test(log) : log.startsWith('sandbox-exec: '));
+  return exitCode !== 0 && (process.platform === 'linux' ? /^(bwrap|setpriv|prlimit|nice|\/usr\/bin\/nice): /.test(log) : log.startsWith('sandbox-exec: '));
 }

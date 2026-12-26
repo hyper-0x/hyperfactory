@@ -111,6 +111,32 @@ describe('the home folder', only, () => {
     assert.equal(execFileSync(look[0]!, look.slice(1), { encoding: 'utf8' }), `${'FAKE\n'.repeat(4)}plain\nOVER\n`);
   });
 
+  test('a repository that borrows objects works, but a borrowed folder never opens the home folder or a sign-in', async (t) => {
+    const root = tempDir(t);
+    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
+    setEnv(t, { HOME: home });
+    const first = initRepo(join(home, 'first'));
+    const clone = (from: string, to: string) => { execFileSync('git', ['clone', '-q', '--shared', from, to]); return to; };
+    const last = clone(clone(first, join(home, 'second')), join(home, 'third'));
+    const alternates = join(last, '.git/objects/info/alternates');
+    put(home, { 'first/.git/hooks/x': 'HOOK', 'plain/x': 'PLAIN', '.ssh/objects/id': 'KEY', 'objects/x': 'HELD', 'objects/.netrc': 'x' });
+    const look = (at: string) => inside(work, ['/bin/sh', '-c', `git --git-dir="$1/third/.git" cat-file -t HEAD; cat "$1/first/.git/hooks/x" "$1/plain/x" "$1/.ssh/objects/id" "$1/.ssh/id"; echo x > "$1/first/.git/objects/x"; ls -A "$1"; echo OVER`, 'sh', at], { gitFolder: join(last, '.git') });
+    assert.equal(look(home).stdout, 'commit\nfirst\nsecond\nthird\nOVER\n');
+    // Lines that git does not write: not even a sign-in folder called "objects" is opened, nor the home folder.
+    put(join(home, 'ssh-elsewhere'), { 'objects/id': 'KEY' });
+    writeFileSync(alternates, `${readFileSync(alternates, 'utf8')}${home}\n${join(home, 'plain')}\n${join(home, '.ssh/objects')}\n/\n\n# x\n`);
+    assert.equal(look(home).stdout, 'commit\nfirst\nsecond\nthird\nOVER\n');
+    // Relative, as "git repack" and people write it.
+    writeFileSync(alternates, '../../../second/.git/objects\n');
+    assert.match(look(home).stdout, /^commit\n/);
+  });
+
+  test('the limit on crash files cannot be changed, up or down; other limits can', (t) => {
+    const work = tempDir(t);
+    const { stdout } = inside(work, ['/bin/bash', '-c', 'show() { grep -E "core file|open files" /proc/self/limits | tr -s " "; }; show; ulimit -c 0; echo $?; prlimit --core=0:0 --pid $$; echo $?; prlimit --core=unlimited:unlimited --pid $$; ulimit -n 100; show; prlimit --core --pid $$ --noheadings -o SOFT,HARD | tr -s " "']);
+    assert.match(stdout, /^Max core file size 1 1 bytes\nMax open files .*\n0\n0\nMax core file size 1 1 bytes\nMax open files 100 100 files\n *1 1\n$/);
+  });
+
   test('a folder in PATH that cannot be looked at is left out', (t) => {
     const root = tempDir(t);
     const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
@@ -218,7 +244,8 @@ test('files and folders that whoever started the service left open do not reach 
   const root = tempDir(t);
   put(root, { 'kept/secret.txt': 'FAKE-OPEN', 'log.txt': '' });
   const code = `const fs = require('node:fs'); const got = [];
-    for (let n = 3; n < 100; n++) { for (const name of ['', '/secret.txt']) try { if (fs.readFileSync('/proc/self/fd/' + n + name, 'utf8').includes('FAKE-OPEN')) got.push('read ' + n + name); } catch {}
+    for (let n = 3; n < 100; n++) { try { const s = fs.fstatSync(n); if (!s.isFile() && !s.isDirectory()) continue; } catch { continue; } // node's own pipes would block
+      for (const name of ['', '/secret.txt']) try { if (fs.readFileSync('/proc/self/fd/' + n + name, 'utf8').includes('FAKE-OPEN')) got.push('read ' + n + name); } catch {}
       try { fs.writeSync(n, 'WRITTEN'); got.push('wrote ' + n); } catch {} }
     console.log(got.join(', ') + ' OVER');`;
   put(root, { 'config.json': JSON.stringify(makeConfig(initRepo(join(root, 'repo')), { checks: [js('look', code)] })), 'data/connections.json': '{"tool":"demo","auth":"none","provider":null,"model":null}' });
@@ -322,7 +349,7 @@ describe('the self-test', only, () => {
     const [home, data] = [folder(join(root, 'home')), folder(join(root, 'data'))];
     setEnv(t, { HOME: home });
     const going = selfTest(data);
-    const [name] = await eventually('its folder is there', 5000, () => { const names = readdirSync(home); return names.length > 0 && names; });
+    const name = await eventually('its folder is there', 5000, () => readdirSync(home)[0]);
     await going;
     put(home, { [`${name}/secret`]: 'old', [`${name}/written`]: 'old' });
     await selfTest(data);

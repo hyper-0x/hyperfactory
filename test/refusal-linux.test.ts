@@ -14,10 +14,10 @@ const BWRAP = '/usr/bin/bwrap';
 const root = (command: string, ...args: string[]) => execFileSync('sudo', ['/bin/sh', '-c', command, 'sh', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
 /** Starts the service; its refusal, or null when it started. */
-async function start(t: TestContext, data?: string): Promise<string | null> {
+async function start(t: TestContext, data?: string, before: string[] = []): Promise<string | null> {
   const dir = tempDir(t);
   put(dir, { 'config.json': JSON.stringify(makeConfig(initRepo(join(dir, 'repo')))) });
-  const child = spawn(node, [join(import.meta.dirname, '../src/main.ts')], { env: { ...process.env, PORT: '0', FACTORY_CONFIG: join(dir, 'config.json'), FACTORY_DATA: data ?? join(dir, 'data') }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn('/usr/bin/env', [...before, node, join(import.meta.dirname, '../src/main.ts')], { env: { ...process.env, PORT: '0', FACTORY_CONFIG: join(dir, 'config.json'), FACTORY_DATA: data ?? join(dir, 'data') }, stdio: ['ignore', 'pipe', 'pipe'] });
   let [out, err] = ['', ''];
   child.stdout.on('data', (d) => { out += d; child.kill('SIGTERM'); });
   child.stderr.on('data', (d) => { err += d; });
@@ -69,10 +69,13 @@ test('every reason not to start, and the way out of each', { skip: (!linux || !p
     assert.match(await start(t) ?? '', /does not start on this system/);
   });
 
-  for (const [program, name] of [['setpriv', 'util-linux'], ['nice', 'coreutils']] as const) await t.test(`${program} is missing`, async (t) => {
+  for (const [program, name] of [['setpriv', 'util-linux'], ['prlimit', 'util-linux'], ['nice', 'coreutils']] as const) await t.test(`${program} is missing`, async (t) => {
     root(`mv /usr/bin/${program} /usr/bin/${program}.away`);
     cleanup(t, () => { root(`mv /usr/bin/${program}.away /usr/bin/${program}`); });
     assert.match(await start(t) ?? '', new RegExp(`/usr/bin/${program} is missing.*"${name}"`));
+  });
+  await t.test('a limit of 0 on crash files', async (t) => {
+    assert.match(await start(t, undefined, ['prlimit', '--core=0:0']) ?? '', /crash files .* LimitCORE=1/);
   });
   await t.test('a data folder where no socket can be made', async (t) => {
     const dir = tempDir(t);

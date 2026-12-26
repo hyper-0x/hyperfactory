@@ -121,7 +121,9 @@ export async function deleteFolder(path: string): Promise<void> {
       await run(['/bin/chmod', '-R', '-P', '-N', path], { cwd: '/' });
       await run(['/bin/chmod', '-R', '-P', 'u+rwX', path], { cwd: '/' });
     } else await run(['/bin/chmod', '-R', 'u+rwX', path], { cwd: '/' }); // follows no link inside it
-    await rm(path, { recursive: true, force: true });
+    // Not `rm` of node, which cannot delete folders nested deeper than the longest path. This follows no link either.
+    const { exitCode, log } = await run(['/bin/rm', '-rf', path], { cwd: '/' });
+    if (exitCode !== 0) throw new Error(`cannot delete ${path}: ${log.trim().slice(0, 500)}`);
   }
 }
 
