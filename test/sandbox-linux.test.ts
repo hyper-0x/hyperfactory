@@ -221,8 +221,9 @@ describe('nothing outlives a check', only, () => {
     const service = spawn(node, [join(import.meta.dirname, 'fixtures/factory.ts'), JSON.stringify({ config, dataDir: join(root, 'data') })], { stdio: 'ignore' });
     const ended = once(service, 'exit');
     cleanup(t, async () => { service.kill('SIGKILL'); await ended; });
-    await eventually('the check and its three children run', 60_000, () => atWork(word).length >= 4);
-    const running = withMarker(word);
+    await eventually('the check and its three children run', 60_000, () => atWork(word).filter((pid) => pid !== service.pid).length >= 4);
+    const running = withMarker(word).filter((pid) => pid !== service.pid); // it has the word in its settings
+    assert.ok(running.length >= 4);
     process.kill(pick(service.pid!), 'SIGKILL');
     await eventually('all of them are gone', 6000, () => running.every((pid) => !withMarker(word).includes(pid)));
   });

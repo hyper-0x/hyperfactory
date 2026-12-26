@@ -99,22 +99,22 @@ export async function selfTest(dataDir: string): Promise<void> {
     const copy = await addCopy(repo, join(work, 'copies'), { sha: await revParse(repo, 'HEAD', signal) }, signal);
     const folder = await gitFolder(repo, signal);
 
-    let reached = 0;
-    const listen = async (where: { host: string; port: 0 } | { path: string }): Promise<number> => {
+    const reached: Partial<Record<Act, boolean>> = {};
+    const listen = async (act: Act, where: { host: string; port: 0 } | { path: string }): Promise<number> => {
       const server = createServer((socket) => {
-        reached++;
+        reached[act] = true;
         socket.on('error', () => {}).end();
       });
       await new Promise<void>((done, fail) => server.once('error', fail).listen(where, done));
       undo.push(() => new Promise((done) => server.close(done)));
       return (server.address() as AddressInfo).port;
     };
-    const ipv4 = await listen({ host: '127.0.0.1', port: 0 });
-    const ipv6 = await listen({ host: '::1', port: 0 }).catch(() => 0); // a computer without IPv6
+    const ipv4 = await listen('ipv4', { host: '127.0.0.1', port: 0 });
+    const ipv6 = await listen('ipv6', { host: '::1', port: 0 }).catch(() => 0); // a computer without IPv6
     // Its full name may be too long for a socket. In the copy, so that it can be seen there.
     const copyOpen = openSync(copy, 'r');
     undo.push(() => closeSync(copyOpen));
-    await listen({ path: `/proc/self/fd/${copyOpen}/s` });
+    await listen('socketFile', { path: `/proc/self/fd/${copyOpen}/s` });
 
     const files = { home: join(home, 'written'), data: join(work, 'written'), git: join(folder, 'written') };
     const probe = (word: string) => [process.execPath, '-e', PROBE, JSON.stringify({ word, ...files, secret, ipv4, ipv6 })];
@@ -130,8 +130,9 @@ export async function selfTest(dataDir: string): Promise<void> {
     }
     // What the check says is not enough: look at what happened.
     const happened: Partial<Record<Act, boolean>> = {
+      ...reached,
       writeHome: existsSync(files.home), writeData: existsSync(files.data), writeGit: existsSync(files.git),
-      ipv4: reached > 0, leave: stayed.length > 0, move: !existsSync(copy),
+      leave: stayed.length > 0, move: !existsSync(copy),
     };
     for (const act of forbidden) {
       // It can start a process that it means to leave; what counts is whether it stayed.
