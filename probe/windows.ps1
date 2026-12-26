@@ -7,9 +7,9 @@ Step 'downloads' { curl.exe -sSfL -o "$dir\ubuntu.tar.gz" https://cdimage.ubuntu
  foreach($x in @('ubuntu.tar.gz','e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86'),@('node.tar.xz','e53a8c8ca2ee7135de38e63859bd4f43002ae2d222f5b3a98ac1945db9f544bb')){ if((Get-FileHash "$dir\$($x[0])").Hash -ne $x[1]){ "CHECKSUM WRONG $($x[0])"; exit 1 }; "$($x[0]) $([int]((Get-Item "$dir\$($x[0])").Length/1MB)) MB, checksum right" } }
 Copy-Item -Recurse probe "$dir\probe"; Copy-Item C:\Windows\System32\hostname.exe "$dir\brought.exe"
 mkdir "$env:USERPROFILE\.ssh" -Force | Out-Null; 'WINDOWS-SECRET'>"$env:USERPROFILE\.ssh\hf"
-Step 'import, version 2' { wsl --import $D "$dir\disk" "$dir\ubuntu.tar.gz" --version 2; "exit $LASTEXITCODE" }
+Step 'import, version 2' { wsl --import $D "$dir\disk" "$dir\ubuntu.tar.gz" --version 2; "exit $LASTEXITCODE"; if($LASTEXITCODE){ 'START FAILED, second try'; wsl --shutdown; wsl --import $D "$dir\disk" "$dir\ubuntu.tar.gz" --version 2; "exit $LASTEXITCODE" } }
 wsl --list --verbose; wsl -d $D -u root --exec uname -r
-if($LASTEXITCODE){ 'no version 2 here'; exit 0 }
+if($LASTEXITCODE){ 'no version 2 here'; exit 1 }
 Step 'a second, ordinary system (the control; as a customer may have)' { wsl --import ordinary "$dir\disk2" "$dir\ubuntu.tar.gz" --version 2; wsl -d ordinary --exec sh -c 'ls /mnt/c | wc -l; cat /mnt/c/Users/*/.ssh/hf; /mnt/c/Windows/System32/hostname.exe; ls /proc/sys/fs/binfmt_misc' }
 Step 'set-up inside' { wsl -d $D -u root --exec bash /mnt/c/hf/probe/wsl-setup.sh /mnt/c/hf; "exit $LASTEXITCODE" }
 if((wsl -d $D -u root --exec sh -c 'test -s /etc/wsl.conf && echo ready') -ne 'ready'){ 'set-up failed'; exit 1 }
