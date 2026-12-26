@@ -33,7 +33,8 @@ RES=$C/Resources
 ok "image mounts read-only; app copied to a path with spaces"
 
 codesign --verify --strict --deep "$APP" || fail "signature"
-codesign -dv "$RES/node/bin/node" 2>&1 | grep -q '^TeamIdentifier=HX7739G8FX$' || fail "Node lost its maker's signature"
+# Read whole before looking: grep -q would end codesign with a broken pipe.
+[[ $(codesign -dv "$RES/node/bin/node" 2>&1) == *TeamIdentifier=HX7739G8FX* ]] || fail "Node lost its maker's signature"
 ok "signature of the app (ad hoc) and of Node (Node.js Foundation)"
 
 PROGRAMS=0
