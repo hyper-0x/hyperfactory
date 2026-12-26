@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import type { FactoryConfig } from '../src/contract.ts';
 import { makeFactory } from './factory.ts';
-import { cleanup, descendants, eventually, git, goodReview, human, initRepo, js, makeConfig, makeWorker, marker, node, processes, put, script, sh, tempDir, types, withMarker } from './helpers.ts';
+import { atWork, cleanup, descendants, eventually, git, goodReview, human, initRepo, js, mac, makeConfig, makeWorker, marker, node, processes, put, script, sh, tempDir, types, withMarker } from './helpers.ts';
 
 /** Ignores SIGTERM, and so does its child in the same group. */
 const stubborn = (word: string) => js('stubborn', `
@@ -49,7 +49,7 @@ describe('time limit and cancel', () => {
     const f = makeFactory(t, { config: { checks: [stubborn(word)] } });
     await f.engine.start();
     const run = f.engine.createRun({ title: 'x', description: '' });
-    await eventually('check and its child run', 60_000, () => withMarker(word).length >= 2);
+    await eventually('check and its child run', 60_000, () => atWork(word).length >= 2);
     assert.ok((await f.engine.act(run.id, { type: 'cancel' }, human)).ok);
     assert.equal(f.get(run.id).state, 'CANCELLED');
     await f.engine.idle();
@@ -77,7 +77,7 @@ describe('time limit and cancel', () => {
     const f = makeFactory(t, { config: { checks: [stubborn(word)] } });
     await f.engine.start();
     f.engine.createRun({ title: 'x', description: '' });
-    await eventually('check runs', 60_000, () => withMarker(word).length >= 2);
+    await eventually('check runs', 60_000, () => atWork(word).length >= 2);
     await f.engine.stop();
     assert.deepEqual(withMarker(word), []);
   });
@@ -112,7 +112,7 @@ const DEATH_MS = 6000;
 
 describe('SIGKILL of the factory', () => {
   async function killed(t: TestContext, child: ReturnType<typeof startFactory>, word: string, count: number) {
-    await eventually(`${count} processes run`, 60_000, () => withMarker(word).length >= count);
+    await eventually(`${count} processes run`, 60_000, () => atWork(word).length >= count);
     const below = descendants(child.pid!);
     assert.ok(below.length > count, 'the children and a helper');
     child.kill('SIGKILL');
@@ -123,7 +123,7 @@ describe('SIGKILL of the factory', () => {
     const word = marker(t);
     await killed(t, startFactory(t, { config: { checks: [stubborn(word)] } }), word, 4);
   });
-  test('while two workers run', async (t) => {
+  test('while two workers run', { skip: !mac && 'agents run on macOS only for now' }, async (t) => {
     const word = marker(t);
     const claude = script(join(tempDir(t), `claude-${word}`), '#!/bin/sh\ntrap "" TERM\nwhile :; do /bin/sleep 1; done\n');
     await killed(t, startFactory(t, { config: {}, claude }), word, 2);

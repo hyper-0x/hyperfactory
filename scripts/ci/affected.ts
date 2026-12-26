@@ -9,8 +9,8 @@ import { dirname, join, posix } from 'node:path';
 export type Graph = Record<string, string[]>;
 export interface Jobs { core: boolean; tests: string[]; rust: boolean; deps: boolean }
 
-// These need the macOS sandbox, so Linux cannot run them. A new test file is not listed here,
-// so it runs on Linux and fails loudly there if it needs the sandbox.
+// These need agents, the Keychain or the macOS sandbox for agents, so Linux cannot run them. A new test file is in
+// neither list, so it runs in the plain job on Linux and fails loudly there if it needs a sandbox.
 export const MAC_ONLY = [
   'test/agent-leftovers.test.ts',
   'test/agent-runs.test.ts',
@@ -19,13 +19,18 @@ export const MAC_ONLY = [
   'test/claude-worker.test.ts',
   'test/connections-server.test.ts',
   'test/connections.test.ts',
+  'test/key-rule.test.ts',
+];
+// These run checks, so on Linux they need bubblewrap and have jobs of their own.
+export const SANDBOX = [
   'test/engine-steps.test.ts',
   'test/engine.test.ts',
   'test/hostile-check.test.ts',
   'test/hostile-worker.test.ts',
-  'test/key-rule.test.ts',
   'test/main.test.ts',
   'test/process.test.ts',
+  'test/refusal-linux.test.ts',
+  'test/sandbox-linux.test.ts',
   'test/sandbox.test.ts',
   'test/server.test.ts',
 ];
@@ -81,9 +86,10 @@ if (import.meta.main) {
   const graph = scan(join(import.meta.dirname, '../..'));
   let jobs = affected(files, graph);
   if (args.includes('--all') || (args.includes('--full') && !nothing(jobs))) jobs = everything(graph);
-  // key=value lines, as $GITHUB_OUTPUT wants them. `tests` is all that is affected, `linux_tests` what Linux can run.
+  // key=value lines, as $GITHUB_OUTPUT wants them. `tests` is all that is affected, `linux_tests` what Linux can run without a sandbox, `sandbox_tests` with one.
   console.log(`core=${jobs.core}\nrust=${jobs.rust}\ndeps=${jobs.deps}`);
   console.log(`full=${jobs.tests.length > 0 && jobs.tests.length === Object.keys(graph).length}`);
   console.log(`tests=${jobs.tests.join(' ')}`);
-  console.log(`linux_tests=${jobs.tests.filter((test) => !MAC_ONLY.includes(test)).join(' ')}`);
+  console.log(`linux_tests=${jobs.tests.filter((test) => ![...MAC_ONLY, ...SANDBOX].includes(test)).join(' ')}`);
+  console.log(`sandbox_tests=${jobs.tests.filter((test) => SANDBOX.includes(test)).join(' ')}`);
 }

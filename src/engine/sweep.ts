@@ -3,7 +3,7 @@
  * codex"). A process is the stage's if it carries the stage's marker in its environment, or works in one
  * of the stage's own folders: macOS does not show the environment of its own programs (`sleep`, `sh`).
  * Best effort: one that does neither is not found. Pids are killed straight after they are listed, so
- * there is next to no time for one to be given to another process.
+ * there is next to no time for one to be given to another process. macOS only: on Linux the sandbox itself does it.
  */
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
@@ -47,6 +47,8 @@ export async function runStage(
   options: ProcessOptions & { replaceEnv: Record<string, string> },
   stage: { marker: string; folders: string[] },
 ): Promise<ProcessResult> {
+  // The kernel has already ended everything in a Linux sandbox.
+  if (process.platform === 'linux') return run(command, { ...options, replaceEnv: { ...options.replaceEnv, [MARKER]: stage.marker } });
   const folders = stage.folders.map((folder) => realpathSync.native(folder));
   const result = await run(command, { ...options, replaceEnv: { ...options.replaceEnv, [MARKER]: stage.marker } });
   for (let round = 0; round < ROUNDS; round++) {

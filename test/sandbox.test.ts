@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, realpathSync, renameSync, symlinkSync } from 'node:fs';
+import { mkdirSync, readdirSync, realpathSync, renameSync, symlinkSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import { describe, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import type { TestContext } from 'node:test';
 import { sandboxed } from '../src/engine/sandbox.ts';
-import { cleanup, node, put, tempDir } from './helpers.ts';
+import { cleanup, linux, mac, node, put, tempDir } from './helpers.ts';
 
 const module = pathToFileURL(join(import.meta.dirname, '../src/engine/sandbox.ts')).href;
 const FAKE = 'FAKE-SIGN-IN';
@@ -67,11 +67,15 @@ describe('sign-ins in the home folder', () => {
     assert.doesNotMatch(got.stdout, /FAKE/);
   });
 
-  test('ordinary files, git settings and npm test still work', (t) => {
-    const { work, inside } = atHome(t);
+  test('ordinary files, git settings and npm test still work; on Linux the home folder is empty', (t) => {
+    const { home, work, inside } = atHome(t);
     put(work, { 'package.json': '{"name":"x","version":"1.0.0","scripts":{"test":"node -p 6*7"}}' });
     const plain = inside('cat "$HOME/notes.txt" "$HOME/.config/other/x" "$HOME/.sshx" && git config user.name');
-    assert.deepEqual([plain.status, plain.stdout], [0, 'plain\nplain\nplain\nHome User\n'], plain.stderr);
+    if (linux) {
+      assert.equal(plain.stdout, '');
+      assert.deepEqual(inside('ls -A "$HOME"; echo x > "$HOME/new" || echo REFUSED; echo OVER').stdout, 'REFUSED\nOVER\n');
+      assert.equal(readdirSync(home).includes('new'), false);
+    } else assert.deepEqual([plain.status, plain.stdout], [0, 'plain\nplain\nplain\nHome User\n'], plain.stderr);
     const npm = inside('npm test');
     assert.equal(npm.status, 0, npm.stdout + npm.stderr);
     assert.match(npm.stdout, /42/);
@@ -82,7 +86,8 @@ describe('sign-ins in the home folder', () => {
     const moved = ['c/.credentials.json', 'c/deep/x.json', 'x/auth.json', 'conf/gh/hosts.yml', 'conf/gcloud/credentials.db', 'conf/git/credentials', 'share/opencode/auth.json'];
     put(join(home, '..'), { ...Object.fromEntries(moved.map((p) => [p, `${FAKE} ${p}\n`])), 'conf/other/x': 'plain\n' });
     const got = inside(`for p in ${moved.join(' ')}; do cat "$HOME/../$p"; done; for p in .claude/x.json .codex/auth.json .config/gh/hosts.yml .local/share/opencode/auth.json; do cat "$HOME/$p"; done; cat "$HOME/../conf/other/x"`);
-    assert.equal(got.stdout, 'plain\n', got.stderr);
+    // Linux hides the whole of such a folder, so that a file replaced during a check stays hidden.
+    assert.equal(got.stdout, linux ? '' : 'plain\n', got.stderr);
   });
 });
 
@@ -117,7 +122,7 @@ describe('sandboxed', () => {
     assert.equal(got.stdout, '');
     assert.equal(execFileSync('/bin/cat', [join(root, 'out/f')], { encoding: 'utf8' }), 'old');
   });
-  test('no other program does the work outside: Apple events, launchd, a new sandbox', (t) => {
+  test('no other program does the work outside: Apple events, launchd, a new sandbox', { skip: !mac && 'these are of macOS; sandbox-linux.test.ts has the ways of Linux' }, (t) => {
     const root = tempDir(t);
     mkdirSync(join(root, 'in'));
     const label = `factorytest.${process.pid}`;
@@ -128,14 +133,16 @@ describe('sandboxed', () => {
     assert.doesNotMatch(got.stdout, /EVENTS|SUBMITTED/);
     assert.deepEqual(['osa', 'launchd', 'again'].filter((name) => spawnSync('/bin/test', ['-e', join(root, name)]).status === 0), []);
   });
-  test('anything but macOS is refused', () => {
+  test('any other system is refused', () => {
     const real = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    Object.defineProperty(process, 'platform', { ...real, value: 'linux' });
-    try { assert.throws(() => sandboxed(['true'], { writable: [] })); } finally { Object.defineProperty(process, 'platform', real); }
+    Object.defineProperty(process, 'platform', { ...real, value: 'win32' });
+    try { for (const options of [{ writable: [] }, { writable: [], network: 'internet' as const }]) assert.throws(() => sandboxed(['true'], options)); } finally { Object.defineProperty(process, 'platform', real); }
   });
 });
 
-describe('internet mode, for agents', () => {
+test('agents are refused on Linux', { skip: !linux }, () => { assert.throws(() => sandboxed(['true'], { writable: [], network: 'internet' }), /agents/); });
+
+describe('internet mode, for agents', { skip: !mac && 'macOS only for now' }, () => {
   const probe = `const net = require('node:net');
     const go = (name, options) => new Promise((done) => { const s = net.connect({ ...options, autoSelectFamily: false }); const end = (word) => { s.destroy(); console.log(name, word); done(); };
       s.setTimeout(1500, () => end('timeout')); s.on('connect', () => end('OPEN')); s.on('error', (e) => end(e.code)); });

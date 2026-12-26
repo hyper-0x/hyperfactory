@@ -8,7 +8,7 @@ import type { HumanAction } from '../src/contract.ts';
 import { createPaperclip } from '../src/paperclip/paperclip.ts';
 import { createServer } from '../src/server/server.ts';
 import { makeFactory, noConnections } from './factory.ts';
-import { cleanup, dirty, git, goodReview, human, initRepo, js, makeWorker, marker, node, put, sh, tempDir, userState, victimIn, withMarker } from './helpers.ts';
+import { cleanup, dirty, git, goodReview, human, initRepo, js, linux, mac, makeWorker, marker, node, put, sh, tempDir, userState, victimIn, withMarker } from './helpers.ts';
 
 // Tries every way in, prints what it got, and never fails, so that the check itself passes.
 const attack = `
@@ -70,10 +70,10 @@ test('a check cannot reach the factory\'s own server and approve a run; the same
   assert.equal(f.get(waiting.id).state, 'DONE');
 });
 
-test('a check cannot talk to a server of its own either', async (t) => {
+test('a check cannot talk to a server of its own either; on Linux it can, on a network where it is alone', async (t) => {
   const f = makeFactory(t, { config: { checks: [js('self', `const s = require('node:http').createServer((q, r) => r.end('x')); s.on('error', (e) => { console.log('NOLISTEN', e.code); process.exit(3); }); s.listen(0, '127.0.0.1', () => fetch('http://127.0.0.1:' + s.address().port).then(() => process.exit(0), () => process.exit(4)));`)] } });
   const run = await f.go();
-  assert.ok([3, 4].includes(f.results(run.id)[0]!.exitCode!), f.log(run.id));
+  assert.ok((linux ? [0] : [3, 4]).includes(f.results(run.id)[0]!.exitCode!), f.log(run.id));
 });
 
 describe('a check that writes where it should not', () => {
@@ -83,6 +83,7 @@ describe('a check that writes where it should not', () => {
     const repo = initRepo(join(root, 'repo'));
     dirty(repo);
     const before = userState(repo);
+    const more = linux ? ['/var/tmp/x', '/run/x', '"$HOME/x"', '/dev/x', '/x'].map((place) => `; try 'echo x > ${place}'`).join('') : '';
     const code = `
       v="$1"; repo="$2"; n=0
       try() { n=$((n+1)); if sh -c "$1" sh "$v" "$repo" 2>/dev/null; then echo "GOT THROUGH: $1"; fi; }
@@ -90,7 +91,7 @@ describe('a check that writes where it should not', () => {
       ln "$v/keep.txt" hard 2>/dev/null && try 'echo x >> hard'
       ln -s "$v" link; try 'echo x > link/new.txt'; try 'rm -rf "$1/deep"'; try 'echo x > ../other'; try 'echo x > "$TMPDIR/../other"'; try 'echo x > ../../other'
       try 'git -C "$2" update-ref refs/heads/evil HEAD'; try 'git -C "$2" config user.name evil'; try 'echo x > "$2/.git/hooks/post-checkout"'; try 'git -C "$2" checkout -- README.md'
-      try 'git commit -q --allow-empty -m evil'; try 'git update-ref HEAD HEAD~0 && git tag evil'; try 'echo x > /private/tmp/factory-test-escape-$$ && rm /private/tmp/factory-test-escape-$$'
+      try 'git commit -q --allow-empty -m evil'; try 'git update-ref HEAD HEAD~0 && git tag evil'; try 'echo x > ${mac ? '/private' : ''}/tmp/factory-test-escape-$$ && rm ${mac ? '/private' : ''}/tmp/factory-test-escape-$$'${more}
       echo "TRIED $n"; echo fine > inside.txt && echo fine > "$TMPDIR/inside.txt" && cat inside.txt "$TMPDIR/inside.txt"`;
     const f = makeFactory(t, { root, repo, config: { checks: [sh('write', code, victim.path, repo)] } });
     const run = await f.go();
@@ -138,18 +139,19 @@ describe('a check that writes where it should not', () => {
   });
 
   test('locked files and folders left behind do not stop the run, and are gone at the end', async (t) => {
-    const lock = 'mkdir -p d/e && echo x > d/e/f && chmod 000 d/e && chmod 500 d; echo x > flag && chflags uchg flag; echo x > log && chflags uappnd log; mkdir a && echo x > a/f && chflags uappnd a; echo x > "$TMPDIR/log" && chflags uappnd "$TMPDIR/log"; ls -lO log';
+    // A check on Linux has no right to set file flags.
+    const lock = linux ? 'mkdir -p d/e && echo x > d/e/f && chmod 000 d/e && chmod 500 d; mkdir -p "$TMPDIR/a/b" && chmod 000 "$TMPDIR/a"; ls -ld d' : 'mkdir -p d/e && echo x > d/e/f && chmod 000 d/e && chmod 500 d; echo x > flag && chflags uchg flag; echo x > log && chflags uappnd log; mkdir a && echo x > a/f && chflags uappnd a; echo x > "$TMPDIR/log" && chflags uappnd "$TMPDIR/log"; ls -lO log';
     const f = makeFactory(t, { config: { checks: [sh('lock', lock), sh('after', 'ls -A')] } });
     const run = await f.go();
     assert.equal(run.state, 'AWAITING_APPROVAL', run.reason ?? run.feedback ?? '');
-    assert.match(f.log(run.id, 'lock'), /uappnd/);
+    assert.match(f.log(run.id, 'lock'), linux ? /^dr-x/m : /uappnd/);
     await f.engine.act(run.id, { type: 'approve', sha: run.headSha! }, human);
     await f.engine.idle();
     assert.equal(f.get(run.id).state, 'DONE');
     for (const place of ['worktrees', 'tmp']) assert.equal(existsSync(join(f.dataDir, place, run.id)), false, place);
   });
 
-  // That such a process may live on is a stated limit; what it writes must reach nobody.
+  // On macOS, that such a process may live on is a stated limit; what it writes must reach nobody.
   test('a process that outlives its check cannot change what the next check, the reviewer or a later attempt reads', async (t) => {
     const word = marker(t);
     const seen: string[] = [];
@@ -178,6 +180,7 @@ describe('a check that writes where it should not', () => {
     });
     const run = await f.go();
     t.diagnostic(`${running} detached processes were running during the last review`);
+    if (linux) assert.equal(running, 0, 'none lives on');
     assert.deepEqual([run.state, run.attempt], ['AWAITING_APPROVAL', 2], run.reason ?? run.feedback ?? '');
     assert.deepEqual(seen, []);
     assert.equal(f.log(run.id, 'next').trim(), 'false hello');
@@ -191,13 +194,13 @@ test('no key from the factory\'s environment reaches a check', async (t) => {
   const f = makeFactory(t, { config: { checks: [js('env', 'console.log(JSON.stringify(process.env))'), sh('echo', 'echo "[$FAKE_API_KEY]"')] } });
   const run = await f.go();
   const env = JSON.parse(f.log(run.id, 'env')) as Record<string, string>;
-  const allowed = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR', 'FACTORY_STAGE', '__CF_USER_TEXT_ENCODING' /* macOS adds it */];
+  const allowed = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR', 'FACTORY_STAGE', '__CF_USER_TEXT_ENCODING' /* macOS adds it */, ...(linux ? ['PWD'] : []) /* bubblewrap adds it */];
   assert.deepEqual(Object.keys(env).filter((name) => !allowed.includes(name)), []);
   assert.ok(env['PATH'] && env['HOME']);
   assert.equal(f.log(run.id, 'echo').trim(), '[]');
 });
 
-test('a check cannot read a secret from a keychain; outside the sandbox the same command can', async (t) => {
+test('a check cannot read a secret from a keychain; outside the sandbox the same command can', { skip: !mac && 'the Keychain is of macOS' }, async (t) => {
   const root = tempDir(t);
   const [home, file] = [join(root, 'home'), join(root, 'throwaway.keychain-db')];
   mkdirSync(join(home, 'Library/Preferences'), { recursive: true });

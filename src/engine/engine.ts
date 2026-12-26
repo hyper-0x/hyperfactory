@@ -1,23 +1,20 @@
-import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseReview } from '../core/guards.ts';
 import { transition } from '../core/machine.ts';
 import { ACTIVE_STATES, TERMINAL_STATES } from '../contract.ts';
 import type { Actor, CheckResult, Engine, FactoryConfig, HumanAction, PinnedWorker, Run, RunEvent, Store, TransitionResult, Worker } from '../contract.ts';
+import { runCheck } from './check.ts';
 import { createGate } from './gate.ts';
-import { addCopy, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, headSha as readHead, removeCopy, removeRunFolder, revParse } from './git.ts';
+import { addCopy, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, gitFolder, headSha as readHead, removeCopy, removeRunFolder, revParse } from './git.ts';
 import { LOG_LIMIT } from './process.ts';
-import { sandboxed } from './sandbox.ts';
-import { newMarker, runStage } from './sweep.ts';
 
 const SYSTEM: Actor = { kind: 'system', name: 'engine' };
 /** How long an aborted stage may take to return before it is abandoned. */
 const ABORT_GRACE_MS = 5000;
 const REVIEW_OUTPUT_LIMIT = 1_000_000;
 const REASON_LIMIT = 2000;
-/** All that a check sees of the factory's environment, so no key reaches it. */
-const CHECK_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM'];
 
 interface Job {
   /** The running stage's controller. */
@@ -251,11 +248,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
   }
 
   async function runChecks(runId: string, runFolder: string, sha: string, signal: AbortSignal): Promise<CheckResult[]> {
-    const passed: Record<string, string> = {};
-    for (const name of CHECK_ENV) {
-      const value = process.env[name];
-      if (value !== undefined) passed[name] = value;
-    }
+    const folder = await gitFolder(repo, signal);
     const results: CheckResult[] = [];
     const runTemp = join(temps, runId);
     for (const check of config.checks) {
@@ -267,13 +260,8 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
         mkdirSync(runTemp, { recursive: true });
         temp = mkdtempSync(join(runTemp, 'check-'));
         const startedAt = Date.now();
-        const command = sandboxed(check.command, { writable: [copy, temp] });
-        const env = { ...passed, TMPDIR: realpathSync(temp) };
-        const stageOwn = { marker: newMarker(), folders: [copy, temp] };
-        const { exitCode, log } = await runStage(command, { cwd: copy, signal, replaceEnv: env }, stageOwn);
-        // sandbox-exec exits with its own code when it cannot start the program.
-        const notStarted = exitCode !== 0 && log.startsWith('sandbox-exec: ');
-        results.push({ name: check.name, exitCode: notStarted ? null : exitCode, durationMs: Date.now() - startedAt, log });
+        const { exitCode, log } = await runCheck(check.command, { copy, temp, gitFolder: folder }, signal);
+        results.push({ name: check.name, exitCode, durationMs: Date.now() - startedAt, log });
       } finally {
         await removeCopy(repo, copy);
         if (temp) await deleteFolder(temp).catch((error) => console.error('factory engine:', error));

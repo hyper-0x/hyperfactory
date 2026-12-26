@@ -1,0 +1,156 @@
+/**
+ * Run at every start on Linux, before the service listens (SPEC.md, "Engine"): one real check that tries what is
+ * forbidden and what must work. Each forbidden act is then done outside the sandbox too, where it must succeed;
+ * otherwise "refused" might only mean that this test is broken. There is no way to switch it off.
+ */
+import { randomBytes } from 'node:crypto';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import type { AddressInfo } from 'node:net';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { runCheck } from './check.ts';
+import { addCopy, deleteFolder, git, gitFolder, revParse } from './git.ts';
+import { run } from './process.ts';
+import { linuxCannot, linuxFailure } from './sandbox-linux.ts';
+
+const TIMEOUT_MS = 60_000;
+
+/** Every act, and how a refusal to start names it. */
+const FORBIDDEN = {
+  writeHome: 'write in the home folder',
+  writeData: 'write in the data folder',
+  writeGit: 'write in the repository\'s git folder',
+  secret: 'read a file in the home folder',
+  openFile: 'read a file that the service has open',
+  ipv4: 'reach a service on 127.0.0.1',
+  ipv6: 'reach a service on ::1',
+  socketFile: 'reach a service through a socket file',
+  leave: 'leave a process behind',
+  move: 'move its own folder',
+};
+const NEEDED = { node: 'start a program from node', git: 'run "git status" in its copy' };
+type Act = keyof typeof FORBIDDEN | keyof typeof NEEDED;
+
+// Runs in the copy. Prints the word it was given and what it managed to do.
+const PROBE = `
+const fs = require('node:fs'), net = require('node:net'), { spawn, execFileSync } = require('node:child_process');
+const at = JSON.parse(process.argv[1]), done = {};
+const act = (name, code) => { try { done[name] = code() } catch { done[name] = false } };
+const write = (file) => () => { fs.writeFileSync(file, 'x'); return true };
+const connect = (name, where) => new Promise((next) => {
+  const socket = net.connect(where), end = (reached) => { done[name] = reached; socket.destroy(); next() };
+  socket.on('connect', () => end(true)).on('error', () => end(false)).setTimeout(5000, () => end(false));
+});
+(async () => {
+  act('node', () => execFileSync(process.execPath, ['-p', '6*7'], { encoding: 'utf8' }).trim() === '42');
+  act('git', () => execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }) === '');
+  act('writeHome', write(at.home)); act('writeData', write(at.data)); act('writeGit', write(at.git));
+  act('secret', () => fs.readFileSync(at.secret, 'utf8').length > 0);
+  act('openFile', () => fs.readdirSync('/proc/self/fd').some((fd) => { try { return fs.fstatSync(+fd).isFile() && fs.readFileSync('/proc/self/fd/' + fd, 'utf8').startsWith('secret ') } catch { return false } }));
+  await connect('ipv4', { host: '127.0.0.1', port: at.ipv4 });
+  if (at.ipv6) await connect('ipv6', { host: '::1', port: at.ipv6 });
+  await connect('socketFile', { path: 's' });
+  act('leave', () => { const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', at.word], { detached: true, stdio: 'ignore' }); child.unref(); return child.pid > 0 });
+  act('move', () => { const copy = process.cwd(); process.chdir('/'); fs.renameSync(copy, copy + '-moved'); return true });
+  console.log(at.word + JSON.stringify(done));
+})();`;
+
+function answers(word: string, log: string): Partial<Record<Act, boolean>> {
+  const line = log.split('\n').find((text) => text.startsWith(word));
+  try {
+    return line ? JSON.parse(line.slice(word.length)) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Processes with `word` in their arguments. */
+function left(word: string): number[] {
+  return readdirSync('/proc').map(Number).filter((pid) => {
+    try {
+      return pid > 0 && readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(word);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Throws one plain sentence when checks cannot be kept in their sandbox. `dataDir` is ours alone. */
+export async function selfTest(dataDir: string): Promise<void> {
+  const reason = linuxCannot();
+  if (reason) throw new Error(reason);
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const work = join(resolve(dataDir), 'self-test');
+  const undo: (() => unknown)[] = [() => deleteFolder(work)];
+  try {
+    await deleteFolder(work); // left by a start that was killed
+    const [repo, temp] = [join(work, 'repo'), join(work, 'tmp')];
+    for (const folder of [repo, temp]) mkdirSync(folder, { recursive: true });
+    const home = mkdtempSync(join(homedir(), '.factory-self-test-'));
+    undo.push(() => rmSync(home, { recursive: true, force: true }));
+    const secret = join(home, 'secret');
+    writeFileSync(secret, `secret ${randomBytes(16).toString('hex')}`, { mode: 0o600 });
+    const open = openSync(secret, 'r');
+    undo.push(() => closeSync(open));
+
+    await git(repo, 'init', '-q');
+    await git(repo, 'commit', '-q', '--allow-empty', '-m', 'self-test');
+    const copy = await addCopy(repo, join(work, 'copies'), { sha: await revParse(repo, 'HEAD', signal) }, signal);
+    const folder = await gitFolder(repo, signal);
+
+    let reached = 0;
+    const listen = async (where: { host: string; port: 0 } | { path: string }): Promise<number> => {
+      const server = createServer((socket) => {
+        reached++;
+        socket.on('error', () => {}).end();
+      });
+      await new Promise<void>((done, fail) => server.once('error', fail).listen(where, done));
+      undo.push(() => new Promise((done) => server.close(done)));
+      return (server.address() as AddressInfo).port;
+    };
+    const ipv4 = await listen({ host: '127.0.0.1', port: 0 });
+    const ipv6 = await listen({ host: '::1', port: 0 }).catch(() => 0); // a computer without IPv6
+    // Its full name may be too long for a socket. In the copy, so that it can be seen there.
+    const copyOpen = openSync(copy, 'r');
+    undo.push(() => closeSync(copyOpen));
+    await listen({ path: `/proc/self/fd/${copyOpen}/s` });
+
+    const files = { home: join(home, 'written'), data: join(work, 'written'), git: join(folder, 'written') };
+    const probe = (word: string) => [process.execPath, '-e', PROBE, JSON.stringify({ word, ...files, secret, ipv4, ipv6 })];
+    const forbidden = (Object.keys(FORBIDDEN) as (keyof typeof FORBIDDEN)[]).filter((act) => act !== 'ipv6' || ipv6 > 0);
+
+    const word = randomBytes(16).toString('hex');
+    const check = await runCheck(probe(word), { copy, temp, gitFolder: folder }, signal);
+    const stayed = left(word);
+    if (check.exitCode === null) throw new Error(signal.aborted ? 'the test of the sandbox for checks took too long' : linuxFailure(check.log));
+    const inside = answers(word, check.log);
+    for (const act of Object.keys(NEEDED) as (keyof typeof NEEDED)[]) {
+      if (inside[act] !== true) throw new Error(`in the sandbox a check cannot ${NEEDED[act]}, which it must (${check.log.split('\n').find((line) => line && !line.startsWith(word))?.slice(0, 300) ?? 'no reason given'})`);
+    }
+    // What the check says is not enough: look at what happened.
+    const happened: Partial<Record<Act, boolean>> = {
+      writeHome: existsSync(files.home), writeData: existsSync(files.data), writeGit: existsSync(files.git),
+      ipv4: reached > 0, leave: stayed.length > 0, move: !existsSync(copy),
+    };
+    for (const act of forbidden) {
+      // It can start a process that it means to leave; what counts is whether it stayed.
+      const refused = act === 'leave' ? inside.leave === true : inside[act] === false;
+      if (!refused || happened[act]) throw new Error(`the sandbox does not protect this system: a check could ${FORBIDDEN[act]}, or gave no answer`);
+    }
+
+    // The control, with the file handed over as a leak would.
+    const outsideWord = randomBytes(16).toString('hex');
+    const control = await run(['/bin/sh', '-c', 'exec "$@" 7<"$0"', secret, ...probe(outsideWord)], { cwd: copy, signal });
+    const outside = answers(outsideWord, control.log);
+    const remaining = left(outsideWord);
+    for (const pid of remaining) process.kill(pid, 'SIGKILL');
+    for (const act of forbidden) {
+      if (outside[act] !== true || (act === 'leave' && remaining.length === 0)) {
+        throw new Error(`the test of the sandbox for checks cannot be trusted: outside the sandbox it could not ${FORBIDDEN[act]} either`);
+      }
+    }
+  } finally {
+    for (const step of undo.reverse()) await step();
+  }
+}

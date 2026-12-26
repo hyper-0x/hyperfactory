@@ -67,6 +67,7 @@ export function connectedWorker(deps: {
     const stop = (message: string): StageResult => ({ exitCode: null, text: message, log: message, use });
     const tool = deps.tools.find((t) => t.id === id);
     if (!tool) throw new Error(`no adapter for ${id}`);
+    if (process.platform !== 'darwin') return stop(`${tool.name} works on macOS only for now. Choose another tool on the Connections screen.`);
 
     const path = findTool(tool, places);
     if (!path) return stop(`${tool.name} was not found. Install it, or choose another tool, on the Connections screen.`);

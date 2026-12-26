@@ -12,6 +12,8 @@ import type { Actor, CheckConfig, FactoryConfig, PinnedWorker, Run, StoredEvent,
 export const human: Actor = { kind: 'human', name: 'tester' };
 export const system: Actor = { kind: 'system', name: 'factory' };
 export const node = process.execPath;
+export const mac = process.platform === 'darwin';
+export const linux = process.platform === 'linux';
 
 /** Runs `undo` after the test, newest first, also when an earlier one throws. */
 const undos = new WeakMap<TestContext, (() => unknown)[]>();
@@ -31,13 +33,17 @@ export function cleanup(t: TestContext, undo: () => unknown): void {
   list.push(undo);
 }
 
-/** A temporary folder. Not resolved: on macOS it lies behind the /var symlink, as a user's could. */
+/**
+ * A temporary folder. Not resolved: on macOS it lies behind the /var symlink, as a user's could.
+ * On Linux TMPDIR must name a folder that the sandbox does not hide (not in /tmp or the home folder): what a
+ * check tries to change must be there for it to see. ci.yml makes one.
+ */
 export function tempDir(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), 'factory-test-'));
   cleanup(t, () => {
     try { rmSync(dir, { recursive: true }); } catch {
-      spawnSync('/usr/bin/chflags', ['-RP', '0', dir]);
-      spawnSync('/bin/chmod', ['-RP', 'u+rwx', dir]);
+      if (mac) spawnSync('/usr/bin/chflags', ['-RP', '0', dir]);
+      spawnSync('/bin/chmod', [mac ? '-RP' : '-R', 'u+rwx', dir]);
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -179,6 +185,8 @@ export function processes(): { pid: number; ppid: number; command: string }[] {
   });
 }
 export const withMarker = (word: string) => processes().filter((p) => p.command.includes(word) && p.pid !== process.pid).map((p) => p.pid);
+/** Only the program itself: on Linux the processes that make its sandbox have its arguments too. */
+export const atWork = (word: string) => processes().filter((p) => p.command.includes(word) && !/bwrap|nice -n 0/.test(p.command) && p.pid !== process.pid).map((p) => p.pid);
 export function descendants(root: number): number[] {
   const all = processes();
   const found = [root];

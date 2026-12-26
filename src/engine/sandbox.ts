@@ -1,5 +1,5 @@
 /**
- * macOS sandbox for checks: a Seatbelt profile run by /usr/bin/sandbox-exec.
+ * The sandbox for checks and agents. On Linux: sandbox-linux.ts, for checks only. On macOS: a Seatbelt profile run by /usr/bin/sandbox-exec.
  *
  * Adapted from Mastra, packages/core/src/workspace/sandbox/native-sandbox/seatbelt.ts
  * (Apache License 2.0, licenses/Apache-2.0-mastra.txt).
@@ -12,6 +12,7 @@
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { linuxSandbox } from './sandbox-linux.ts';
 
 const MACH_SERVICES = [
   'com.apple.distributed_notifications@Uv3',
@@ -104,16 +105,20 @@ function above(path: string): string[] {
  * The command to run instead of `command`. `writable` folders must exist; they can be read too, even
  * where reading is otherwise denied. Without `network` there is none. With it the command is an agent,
  * which reads nothing in the home folder or the `closed` folders but `writable`, `readable` and `replaceable` (a sign-in file
- * that is rewritten in place of itself).
+ * that is rewritten in place of itself). `gitFolder` is the repository's, for a command in one of its worktrees:
+ * Linux hides the folders it may lie in, macOS does not.
  */
 export function sandboxed(
   command: string[],
-  options: { writable: string[]; network?: 'internet'; loopbackPort?: number; readable?: string[]; replaceable?: string[]; closed?: string[] },
+  options: { writable: string[]; gitFolder?: string; network?: 'internet'; loopbackPort?: number; readable?: string[]; replaceable?: string[]; closed?: string[] },
 ): string[] {
-  if (process.platform !== 'darwin') throw new Error('checks and agents need the macOS sandbox');
+  const moved = movedSecrets();
+  // Both spellings: a secret folder may itself be a link to somewhere else.
+  const secrets = [...SECRETS.map((name): [string, string] => [homedir(), name]), ...moved].flatMap(([base, name]) => [join(real(base), name), real(join(base, name))]);
+  if (process.platform === 'linux' && !options.network) return linuxSandbox(command, options, { paths: secrets, moved: moved.map(([base]) => base) });
+  if (process.platform !== 'darwin') throw new Error(`there is no sandbox for ${options.network ? 'agents' : 'checks'} on ${process.platform}`);
   // Seatbelt matches real paths (/tmp is /private/tmp).
   const roots = options.writable.map((path) => quote(realpathSync.native(path)));
-  const secrets = [...SECRETS.map((name): [string, string] => [homedir(), name]), ...movedSecrets()];
   // Both spellings: what is named may be a link.
   const readable = [...new Set((options.readable ?? []).flatMap((path) => [path, real(path)]))];
   const replaceable = options.replaceable ?? [];
@@ -140,9 +145,7 @@ export function sandboxed(
           ...[...new Set(ways)].map((path) => `(allow file-read-metadata (literal ${quote(path)}))`),
         ]
       : []),
-    // Both spellings: a secret folder may itself be a link to somewhere else.
-    ...secrets.flatMap(([base, name]) => [join(real(base), name), real(join(base, name))])
-      .map((path) => `(deny file-read* file-write* (subpath ${quote(path)}))`),
+    ...secrets.map((path) => `(deny file-read* file-write* (subpath ${quote(path)}))`),
     ...readable.map((path) => `(allow file-read* (subpath ${quote(path)}))`),
     ...replaceable.flatMap(replaceableFile),
     ...roots.map((root) => `(allow file-read* file-write* (subpath ${root}))`),
@@ -151,4 +154,9 @@ export function sandboxed(
     ...(options.network === 'internet' ? internet(options.loopbackPort) : ['(deny network*)']),
   ].join('\n');
   return ['/usr/bin/sandbox-exec', '-p', profile, ...command];
+}
+
+/** The sandbox's own words when it, or the command in it, could not be started. */
+export function notStarted(exitCode: number | null, log: string): boolean {
+  return exitCode !== 0 && (process.platform === 'linux' ? /^(bwrap|nice|\/usr\/bin\/nice): /.test(log) : log.startsWith('sandbox-exec: '));
 }

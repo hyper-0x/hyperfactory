@@ -21,6 +21,8 @@ const PROVIDERS: { id: ProviderId; name: string }[] = [
   { id: 'openai', name: 'OpenAI' },
   { id: 'openrouter', name: 'OpenRouter' },
 ];
+/** Agents need more than the Linux sandbox gives yet, and keys need the Keychain. */
+const refusal = process.platform === 'darwin' ? null : 'Works on macOS only for now.';
 const KEY = /^[\x21-\x7e]{8,512}$/;
 
 /** A refusal the server can answer with: its status and a message that is safe to show. */
@@ -85,7 +87,14 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
     return provider.id;
   }
 
+  function supported(): void {
+    if (refusal) throw new ConnectionsError(409, refusal);
+  }
+
   async function status(tool: ToolAdapter): Promise<ToolStatus> {
+    if (refusal) {
+      return { id: tool.id, name: tool.name, path: null, version: null, signIn: 'unsupported', billing: 'unknown', detail: refusal, install: null, providers: [] };
+    }
     const path = findTool(tool, places);
     const state = installs.get(tool.id);
     const [found, sign] = path
@@ -120,7 +129,7 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
     };
     const [tools, providers] = await Promise.all([
       Promise.all(TOOLS.map(status)),
-      Promise.all(PROVIDERS.map(async (p) => ({ ...p, hasKey: await keychain.has(p.id) }))),
+      Promise.all(PROVIDERS.map(async (p) => ({ ...p, hasKey: !refusal && await keychain.has(p.id) }))),
     ]);
     return { tools: [demo, ...tools], providers, selected: readSelection(places.dataDir) };
   }
@@ -130,6 +139,7 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
     async select(value) {
       const selection = parseSelection(value);
       if (typeof selection === 'string') throw new ConnectionsError(400, selection);
+      if (selection.tool !== 'demo') supported();
       writeSelection(places.dataDir, selection);
       notify();
       return list();
@@ -139,15 +149,19 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
       if (typeof key !== 'string' || !KEY.test(key)) {
         throw new ConnectionsError(400, 'a key is 8 to 512 printable characters without spaces');
       }
+      supported();
       await keychain.save(id, key);
       return list();
     },
     async deleteKey(provider) {
-      await keychain.remove(providerId(provider));
+      const id = providerId(provider);
+      supported();
+      await keychain.remove(id);
       return list();
     },
     async install(id) {
       const tool = adapter(id);
+      supported();
       if (!tool.install) throw new ConnectionsError(400, `${tool.name} is not installed by us`);
       // No await before the flag is set, so two requests cannot both start.
       if (installs.get(tool.id)?.running) throw new ConnectionsError(409, 'already being installed');
@@ -163,6 +177,7 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
     },
     async signIn(id) {
       const tool = adapter(id);
+      supported();
       if (!tool.signInArgs) throw new ConnectionsError(400, `${tool.name} has no sign-in of its own here`);
       const path = findTool(tool, places);
       if (!path) throw new ConnectionsError(409, `${tool.name} was not found`);

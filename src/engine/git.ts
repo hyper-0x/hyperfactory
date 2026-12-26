@@ -60,6 +60,11 @@ function assertFolderOrMissing(path: string): void {
   if (stat && !stat.isDirectory()) throw new Error(`worktree path is not a real folder: ${path}`);
 }
 
+/** The repository's own git folder, also when `repo` is itself a worktree. */
+export async function gitFolder(repo: string, signal?: AbortSignal): Promise<string> {
+  return (await must(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir'], signal)).replace(/\n$/, '');
+}
+
 /**
  * Options for git in a worktree. The worktree is untrusted, its `.git` file included,
  * so git is told where everything is and never discovers it.
@@ -68,8 +73,7 @@ async function inWorktree(repo: string, path: string, signal?: AbortSignal): Pro
   if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error(`worktree path is not a real folder: ${path}`);
   }
-  const common = (await must(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir'], signal)).replace(/\n$/, '');
-  return [`--git-dir=${join(common, 'worktrees', basename(path))}`, `--work-tree=${path}`];
+  return [`--git-dir=${join(await gitFolder(repo, signal), 'worktrees', basename(path))}`, `--work-tree=${path}`];
 }
 
 export async function headSha(repo: string, path: string, signal?: AbortSignal): Promise<string> {
@@ -111,10 +115,12 @@ export async function deleteFolder(path: string): Promise<void> {
   try {
     await rm(path, { recursive: true, force: true });
   } catch {
-    // A check can leave behind file flags, ACLs or folders without write permission.
-    await run(['/usr/bin/chflags', '-R', '-P', '0', path], { cwd: '/' });
-    await run(['/bin/chmod', '-R', '-P', '-N', path], { cwd: '/' });
-    await run(['/bin/chmod', '-R', '-P', 'u+rwX', path], { cwd: '/' });
+    // A check can leave behind folders without write permission, and on macOS file flags and ACLs.
+    if (process.platform === 'darwin') {
+      await run(['/usr/bin/chflags', '-R', '-P', '0', path], { cwd: '/' });
+      await run(['/bin/chmod', '-R', '-P', '-N', path], { cwd: '/' });
+      await run(['/bin/chmod', '-R', '-P', 'u+rwX', path], { cwd: '/' });
+    } else await run(['chmod', '-R', 'u+rwX', path], { cwd: '/' }); // follows no link inside it
     await rm(path, { recursive: true, force: true });
   }
 }

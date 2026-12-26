@@ -7,6 +7,7 @@ import { createConnections } from './connections/connections.ts';
 import { parseConfig } from './core/guards.ts';
 import { createEngine } from './engine/engine.ts';
 import { git, revParse } from './engine/git.ts';
+import { selfTest } from './engine/self-test.ts';
 import { createPaperclip } from './paperclip/paperclip.ts';
 import { createServer } from './server/server.ts';
 import { openStore } from './store/store.ts';
@@ -33,8 +34,8 @@ function fail(message: string): never {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-// Checks run only inside the macOS sandbox.
-if (process.platform !== 'darwin') fail(`this factory runs on macOS only, not ${process.platform}`);
+// Checks run only inside a sandbox, and there is one for these.
+if (!['darwin', 'linux'].includes(process.platform)) fail(`this factory runs on macOS and Linux only, not ${process.platform}`);
 
 const configFile = process.env.FACTORY_CONFIG;
 if (!configFile) fail('set FACTORY_CONFIG to the path of a JSON config file');
@@ -73,6 +74,7 @@ try {
   const dataDir = resolve(process.env.FACTORY_DATA || '.data');
   mkdirSync(dataDir, { recursive: true });
   const store = openStore(join(dataDir, 'factory.db'));
+  if (process.platform === 'linux') await selfTest(dataDir);
   const connections = createConnections({ dataDir });
   const engine = createEngine({ store, config, worker: connections.worker(), dataDir });
   const paperclip = createPaperclip({ dataDir, engine, store });

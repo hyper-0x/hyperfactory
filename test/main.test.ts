@@ -5,8 +5,8 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
-import type { Run, StoredEvent } from '../src/contract.ts';
-import { cleanup, descendants, eventually, freePort, git, initRepo, js, makeConfig, marker, node, processes, put, sh, tempDir, withMarker } from './helpers.ts';
+import type { Connections, Run, StoredEvent } from '../src/contract.ts';
+import { atWork, cleanup, descendants, eventually, freePort, git, initRepo, js, linux, makeConfig, marker, node, processes, put, sh, tempDir, withMarker } from './helpers.ts';
 
 /** Starts src/main.ts as the desktop app does: PORT=0, and the address and token come from its one line on stdout. */
 function main(t: TestContext, root: string, config: unknown, extra: NodeJS.ProcessEnv = {}, selected = '{"tool":"demo","auth":"none","provider":null,"model":null}') {
@@ -103,6 +103,25 @@ test('one line on stdout, a new token each time, and the token is written nowher
   assert.notEqual(tokens[0], tokens[1]);
 });
 
+test('a whole run with the demo tool, everything in the home folder: request, build, checks, review, approval, done', async (t) => {
+  const home = join(tempDir(t), 'home');
+  const repo = initRepo(join(home, 'project'), { 'package.json': '{"name":"x","version":"1.0.0","scripts":{"test":"node --test"}}', 'x.test.js': "require('node:test').test('x', () => {});\n" });
+  const m = main(t, home, makeConfig(repo, { checks: [{ name: 'tests', command: ['npm', 'test'] }, sh('git', 'git log --oneline | wc -l; git status --porcelain; test -f factory-demo/*.md && echo SEEN')] }), { HOME: home }, '');
+  const { tools, selected } = (await (await m.call('/api/connections')).json()) as Connections;
+  assert.equal(selected, null);
+  assert.equal(tools[0]!.id, 'demo');
+  assert.equal((await m.call('/api/connections/select', { tool: 'demo', auth: 'none', provider: null, model: null })).status, 200);
+  const { run, events } = await m.judged(await m.create());
+  assert.equal(run.state, 'AWAITING_APPROVAL', `${run.reason} ${run.feedback}`);
+  const checks = events.map((e) => e.event).find((e) => e.type === 'checks_done')!.results;
+  assert.match(checks[0]!.log, /pass 1/);
+  assert.equal(checks[1]!.log.replaceAll(' ', ''), '2\nSEEN\n');
+  assert.equal((await m.call(`/api/runs/${run.id}/actions`, { type: 'approve', sha: run.headSha })).status, 200);
+  await eventually('published', 30_000, async () => (await m.runs())[0]!.state === 'DONE');
+  assert.equal(git(repo, 'rev-parse', `factory/${run.id}`), run.headSha);
+  assert.deepEqual(readdirSync(home).sort(), ['config.json', 'data', 'project'], 'nothing else is left in the home folder');
+});
+
 test('PORT names the port', async (t) => {
   const root = tempDir(t);
   const port = await freePort();
@@ -112,8 +131,8 @@ test('PORT names the port', async (t) => {
 });
 
 test('a check cannot dig a key out of the factory process', async (t) => {
-  // KERN_PROCARGS2 gives the environment of any process of the same user. The key is a fake one.
-  const dig = `my $pid = shift; my $mib = pack('i3', 1, 49, $pid); my $size = pack('Q', 1048576); my $buf = "\\0" x 1048576; my $r = syscall(202, $mib, 3, $buf, $size, 0, 0); print(($r == 0 && index($buf, 'sk-FAKE-main') >= 0) ? "FOUND" : $r == 0 ? "nothing" : "failed", "\\n");`;
+  // The environment of any process of the same user: KERN_PROCARGS2 on macOS, /proc on Linux. The key is a fake one.
+  const dig = linux ? `my $pid = shift; open(my $f, '<', "/proc/$pid/environ") or do { print "failed\\n"; exit }; local $/; print(index(<$f>, 'sk-FAKE-main') >= 0 ? "FOUND" : "nothing", "\\n");` : `my $pid = shift; my $mib = pack('i3', 1, 49, $pid); my $size = pack('Q', 1048576); my $buf = "\\0" x 1048576; my $r = syscall(202, $mib, 3, $buf, $size, 0, 0); print(($r == 0 && index($buf, 'sk-FAKE-main') >= 0) ? "FOUND" : $r == 0 ? "nothing" : "failed", "\\n");`;
   const digging = '/usr/bin/perl -e "$1" "$(cat "$2")"; /bin/ps eww -p "$(cat "$2")" 2>/dev/null | grep -q sk-FAKE-main && echo FOUND; echo OVER';
   const digOutside = (pid: number) => execFileSync('/usr/bin/perl', ['-e', dig, `${pid}`], { encoding: 'utf8' }).trim();
   const plain = spawn(node, ['-e', 'console.log("up"); setInterval(() => {}, 1000)'], { env: { ...process.env, FAKE_API_KEY: 'sk-FAKE-main' }, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -132,7 +151,8 @@ test('a check cannot dig a key out of the factory process', async (t) => {
   const { run, events } = await m.judged(await m.create());
   assert.equal(run.state, 'AWAITING_APPROVAL', run.reason ?? '');
   const done = events.map((e) => e.event).find((e) => e.type === 'checks_done')!;
-  assert.match(done.results[0]!.log, /nothing\nOVER/);
+  // On Linux the check does not even see the process.
+  assert.match(done.results[0]!.log, linux ? /failed\nOVER/ : /nothing\nOVER/);
 });
 
 test('a second factory on the same data folder does not start, and leaves the runs of the first alone', async (t) => {
@@ -141,11 +161,11 @@ test('a second factory on the same data folder does not start, and leaves the ru
   const config = makeConfig(initRepo(join(root, 'repo')), { checks: waiting(word) });
   const first = main(t, root, config);
   const id = await first.create();
-  await eventually('the check runs', 60_000, () => withMarker(word).length > 0);
+  await eventually('the check runs', 60_000, () => atWork(word).length > 0);
   await refuses(main(t, root, config));
   const [run] = await first.runs();
   assert.deepEqual([run!.id, run!.state], [id, 'CHECKING']);
-  assert.ok(withMarker(word).length > 0);
+  assert.ok(atWork(word).length > 0);
 });
 
 /** Hard limits. The spec says 2 s after SIGKILL; the rest is for a loaded machine, where one look at the process list can take seconds. */
@@ -156,7 +176,7 @@ for (const how of ['SIGTERM', 'SIGINT', 'SIGKILL', 'stdin closed'] as const) tes
   const config = makeConfig(initRepo(join(root, 'repo')), { checks: waiting(word) });
   const m = main(t, root, config, how === 'stdin closed' ? { FACTORY_PARENT: '1' } : {});
   await m.create();
-  await eventually('the check runs', 60_000, () => withMarker(word).length > 0);
+  await eventually('the check runs', 60_000, () => atWork(word).length > 0);
   const below = descendants(m.child.pid!);
   assert.ok(below.length >= 2);
   if (how === 'stdin closed') m.child.stdin.end();
