@@ -8,31 +8,31 @@ Step 'downloads' { curl.exe -sSfL -o "$dir\ubuntu.tar.gz" https://cdimage.ubuntu
 Copy-Item -Recurse probe "$dir\probe"; Copy-Item C:\Windows\System32\hostname.exe "$dir\brought.exe"
 mkdir "$env:USERPROFILE\.ssh" -Force | Out-Null; 'WINDOWS-SECRET'>"$env:USERPROFILE\.ssh\hf"
 Step 'import, version 2' { wsl --import $D "$dir\disk" "$dir\ubuntu.tar.gz" --version 2; "exit $LASTEXITCODE" }
-wsl --list --verbose; wsl -d $D -u root -- uname -r
+wsl --list --verbose; wsl -d $D -u root --exec uname -r
 if($LASTEXITCODE){ 'no version 2 here'; exit 0 }
-Step 'a second, ordinary system (the control; as a customer may have)' { wsl --import ordinary "$dir\disk2" "$dir\ubuntu.tar.gz" --version 2; wsl -d ordinary -- sh -c 'ls /mnt/c | wc -l; cat /mnt/c/Users/*/.ssh/hf; /mnt/c/Windows/System32/hostname.exe; ls /proc/sys/fs/binfmt_misc' }
-Step 'set-up inside' { wsl -d $D -u root -- bash /mnt/c/hf/probe/wsl-setup.sh /mnt/c/hf; "exit $LASTEXITCODE" }
+Step 'a second, ordinary system (the control; as a customer may have)' { wsl --import ordinary "$dir\disk2" "$dir\ubuntu.tar.gz" --version 2; wsl -d ordinary --exec sh -c 'ls /mnt/c | wc -l; cat /mnt/c/Users/*/.ssh/hf; /mnt/c/Windows/System32/hostname.exe; ls /proc/sys/fs/binfmt_misc' }
+Step 'set-up inside' { wsl -d $D -u root --exec bash /mnt/c/hf/probe/wsl-setup.sh /mnt/c/hf; "exit $LASTEXITCODE" }
 wsl --terminate $D
-Step 'cold start with drives and Windows programs off' { wsl -d $D -- sh -c 'id -un; ls -A /mnt; mount | grep -iE "9p|drvfs|virtiofs" ; echo path=$PATH' }
+Step 'cold start with drives and Windows programs off' { wsl -d $D --exec sh -c 'id -un; ls -A /mnt; mount | grep -iE "9p|drvfs|virtiofs" ; echo path=$PATH' }
 Step 'image a customer would download' { wsl --terminate $D; wsl --export $D "$dir\out.tar.gz" --format tar.gz; "$([int]((Get-Item "$dir\out.tar.gz").Length/1MB)) MB; disk $([int]((Get-ChildItem "$dir\disk\*.vhdx").Length/1MB)) MB" }
 $repo="$dir\project"; mkdir $repo | Out-Null; Push-Location $repo; git init -q; git config user.name t; git config user.email t@t
 '{"scripts":{"test":"node --test"}}' | Set-Content package.json; "require('node:test')('a',()=>{require('node:assert').equal(String(require('child_process').execFileSync('git',['rev-parse','--is-inside-work-tree'])).trim(),'true')})" | Set-Content a.test.js; git add -A; git commit -qm first
-Step 'project goes in as a git bundle, through a pipe' { cmd /c "git bundle create - HEAD 2>nul | wsl -d $D -- sh -c `"mkdir -p ~/trial/copies && cat > ~/b && git clone -q ~/b ~/trial/repo && git -C ~/trial/repo log --oneline`"" }
+Step 'project goes in as a git bundle, through a pipe' { cmd /c "git bundle create - HEAD 2>nul | wsl -d $D --exec sh -c `"mkdir -p ~/trial/copies && cat > ~/b && git clone -q ~/b ~/trial/repo && git -C ~/trial/repo log --oneline`"" }
 Pop-Location
 $l=Start-Job { $l=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Any,4555); $l.Start(); while($true){ $l.AcceptTcpClient().Close() } }; New-NetFirewallRule -DisplayName hf -Direction Inbound -Action Allow -Protocol TCP -LocalPort 4555 | Out-Null; Start-Sleep 3
 $ips=@(Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -notlike '127.*' | ForEach-Object IPAddress)
 $u=$env:USERPROFILE.Replace('C:','/mnt/c').Replace('\','/')
 $at=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@{ips=$ips;secret="$u/.ssh/hf"}|ConvertTo-Json -Compress)))
-function L($mode,$more=''){ wsl -d $D --cd / -- env SERVICE=/opt/service node --disable-warning=ExperimentalWarning /opt/wsl-trial.ts $mode $more }
+function L($mode,$more=''){ wsl -d $D --cd / --exec env SERVICE=/opt/service node --disable-warning=ExperimentalWarning /opt/wsl-trial.ts $mode $more }
 Step 'self-test of our Linux version' { L 'self-test' }
 Step 'getting out' { L 'acts' $at }
 Step 'normal work' { L 'work' }
-Step 'our own Linux sandbox tests' { wsl -d $D --cd /opt/service -- sh -c 'node --test test/sandbox-linux.test.ts test/hostile-check.test.ts 2>&1 | grep -vE "^ℹ (suites|todo|cancelled|duration)" | tail -70' }
+Step 'our own Linux sandbox tests' { wsl -d $D --cd /opt/service --exec sh -c 'node --test test/sandbox-linux.test.ts test/hostile-check.test.ts 2>&1 | grep -vE "^ℹ (suites|todo|cancelled|duration)" | tail -70' }
 foreach($m in 'long','long-stdin'){ Step "ends when the Windows side is killed ($m)" {
-  $psi=[Diagnostics.ProcessStartInfo]::new('wsl.exe',"-d $D --cd / -- env SERVICE=/opt/service node /opt/wsl-trial.ts $m"); $psi.RedirectStandardInput=$true; $p=[Diagnostics.Process]::Start($psi); Start-Sleep 6; L 'left'; Stop-Process -Id $p.Id -Force
+  $psi=[Diagnostics.ProcessStartInfo]::new('wsl.exe',"-d $D --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts $m"); $psi.RedirectStandardInput=$true; $p=[Diagnostics.Process]::Start($psi); Start-Sleep 6; L 'left'; Stop-Process -Id $p.Id -Force
   foreach($s in 1,4,10){ Start-Sleep $s; "   $s s later:"; L 'left' } }
   wsl --terminate $D }
-Step 'the window reaches a service inside by 127.0.0.1' { $j=Start-Job { wsl -d hf-trial --cd / -- env SERVICE=/opt/service node /opt/wsl-trial.ts serve }; Start-Sleep 6; curl.exe -s -m 5 http://127.0.0.1:4600; "curl $LASTEXITCODE" }
+Step 'the window reaches a service inside by 127.0.0.1' { $j=Start-Job { wsl -d hf-trial --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts serve }; Start-Sleep 6; curl.exe -s -m 5 http://127.0.0.1:4600; "curl $LASTEXITCODE" }
 Step 'after ending the system' { wsl --terminate $D; wsl --list --running; Get-Process vmmem* | ForEach-Object { "$($_.Name) $([int]($_.WorkingSet64/1MB)) MB" } }
 Step 'without administrator rights' {
  $pw=[Guid]::NewGuid().ToString('N')+'aA1!'; $sp=ConvertTo-SecureString $pw -AsPlainText -Force; New-LocalUser plain -Password $sp | Out-Null; Add-LocalGroupMember Users plain -ErrorAction SilentlyContinue
@@ -41,7 +41,7 @@ Step 'without administrator rights' {
 whoami /groups | findstr /i "S-1-5-32-544 Mandatory"
 wsl --import mine C:\plain\disk C:\plain\ubuntu.tar.gz --version 2
 echo import %errorlevel%
-wsl -d mine -- uname -r
+wsl -d mine --exec uname -r
 echo run %errorlevel%
 wsl --unregister mine' | Set-Content C:\plain\t.cmd
  $p=Start-Process cmd.exe '/c C:\plain\t.cmd > C:\plain\out.txt 2>&1' -Credential ([pscredential]::new('plain',$sp)) -LoadUserProfile -WorkingDirectory C:\plain -PassThru; if(!$p.WaitForExit(90000)){ 'timeout'; $p.Kill() }; Get-Content C:\plain\out.txt }
