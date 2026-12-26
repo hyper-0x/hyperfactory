@@ -1,8 +1,8 @@
 //! The theme, and what this program is made of.
 
 use factory_ui::{
-    Button, Card, ErrorNote, IconName, KeyValue, ListRow, PageHeader, Switch, brand, h_flex,
-    theme::Appearance, tokens, v_flex,
+    Button, Card, CodeBlock, ErrorNote, IconName, KeyValue, ListRow, PageHeader, Switch, brand,
+    h_flex, theme::Appearance, tokens, v_flex,
 };
 use gpui::{AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _};
 
@@ -87,7 +87,12 @@ impl App {
         );
 
         let follow = me.clone();
-        let mut body = vec![
+        let mut body = if self.fixed {
+            Vec::new()
+        } else {
+            self.project_cards(cx)
+        };
+        body.extend([
             Card::new()
                 .title("Appearance")
                 .child(Switch::new(
@@ -104,7 +109,7 @@ impl App {
                 ))
                 .into_any_element(),
             about.into_any_element(),
-        ];
+        ]);
         body.extend(
             self.theme_errors
                 .iter()
@@ -122,6 +127,22 @@ impl App {
     pub(super) fn licences(&self, cx: &mut Context<Self>) -> AnyElement {
         let back = Button::icon_only("back", IconName::Back, "Back to settings")
             .on_click(on(&cx.entity(), |app, _, cx| app.go(Screen::Settings, cx)));
+        let header = PageHeader::new("Licences")
+            .note("Code and assets taken from other projects")
+            .back(back);
+        // An app bundle carries the full notices.
+        if !self.notices.is_empty() {
+            let cards = self.notices.iter().map(|(file, text)| {
+                Card::new()
+                    .title(file.clone())
+                    .child(CodeBlock::new(
+                        SharedString::from(format!("notice-{file}")),
+                        text.clone(),
+                    ))
+                    .into_any_element()
+            });
+            return page("licences", header, cards.collect());
+        }
         let rows = model::licences(include_str!("../../../THIRD_PARTY.md"));
         let cards = rows.into_iter().map(|[file, from, licence, changed]| {
             Card::new()
@@ -131,9 +152,6 @@ impl App {
                 .child(KeyValue::new("Changes", changed))
                 .into_any_element()
         });
-        let header = PageHeader::new("Licences")
-            .note("Code and assets taken from other projects")
-            .back(back);
         page("licences", header, cards.collect())
     }
 }

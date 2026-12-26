@@ -161,6 +161,21 @@ GET /api/events also sends `data: {"paperclip": true}` when the status changes.
 
 **Known limit:** in its no-login mode any program of this user can use Paperclip, so it could also ask for a run. Agents and checks cannot: our sandbox refuses them this computer's addresses. Newer Paperclip versions can require a credential (`PAPERCLIP_LOCAL_OPERATOR_CREDENTIAL`); use it when we move to one.
 
+## Desktop app: projects and how it runs (desktop/, src/project.ts)
+
+**Which project.** With `FACTORY_CONFIG` set, the window uses that config and `FACTORY_DATA`, and offers no projects. Otherwise it opens the last project (`project` in the app's `settings.json`, unknown keys kept) or, with none, a first screen with "Choose a project folder" (the system's folder dialog), then a short form (folder, base branch, at least one check, protected paths), then Runs. Settings shows the project, opens another (the known ones or a new folder) and changes its checks. Moving the service (another project, or changed checks) while a run is building, checking, reviewing or publishing asks first. A project folder that is gone is said in plain words, with a way to choose another.
+
+**`src/project.ts`** is run by the app with the same Node and environment as the service, no shell, 60 s. `FACTORY_APP_DATA` names the app's data. Each prints one JSON line, `{ok:false, why, top?}` for a refusal.
+- `look <folder>`: `{ok:true, folder, branches, branch, checks, protectedPaths, saved, note?}`. `folder` is the top folder as the file system spells it (a bare repository and a linked worktree count). Refused: not a folder, not a git project, no commit, a subfolder (with `top`), git's own folder, no git (`/usr/bin/git` is not run unless `xcode-select -p` succeeds). `saved` is the config file of a setup that still works, which is opened as it is; else `checks` are the saved ones, or suggested: `npm test` for a `package.json` with a real `test` script, `cargo test` for `Cargo.toml`, `go test ./...` for `go.mod`, otherwise none.
+- `save` takes `{folder, baseBranch, checks, protectedPaths}` on stdin, each check as typed: split on spaces, quotes keep spaces, never a shell. Checked with `parseConfig` and written (new file, then rename) to `<app data>/projects/<short name>-<hash of path>/config.json`; the service's data is `data/` beside it. A new setup gets `maxAttempts` 3, `maxActiveRuns` 2, `stageTimeoutMs` 30 minutes; a saved one keeps its own, and its check names.
+- git runs with hooks and fsmonitor off, no lazy fetch, a time limit and an output limit.
+
+**Places.** A program in `X.app/Contents/MacOS/` uses `Contents/Resources/service` and `Contents/Resources/node/bin/node`, whatever the environment says, and shows the files in `Contents/Resources/licenses` as its licences.
+
+**PATH** of the service: the app's own, then `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`, then the folder of the Node it uses. No login shell.
+
+**Ending.** Closing the window and Cmd+Q close the service's stdin and wait for it (5 s, then it is killed); logout and the Dock's Quit do so before the app exits; a killed app closes stdin by dying. A second app on the same project starts no second service: the store's lock refuses it, and the window says the project is already open.
+
 ## Mac app (scripts/package)
 
 `scripts/package/mac.sh` makes `Hyperfactory.app` for Apple chips in a `.dmg` from the committed state, and `scripts/package/check-mac.sh <dmg>` checks it. The app holds the window (`Contents/MacOS/hyperfactory`), the service (`Contents/Resources/service`: `package.json` and `src/`), its own Node and npm (`Contents/Resources/node`, version and SHA-256 fixed in the script) and the notices (`Contents/Resources/licenses`). Signed ad hoc only. **Nothing inside the app is ever written at run time**, so the window gives the service a data folder outside it. The computer needs git (Apple's command line tools).

@@ -6,7 +6,7 @@ use factory_client::{
     Auth, Billing, CheckResult, PaperclipState, ProviderId, Review, Run, RunDetail, RunEvent,
     RunState, Selection, Severity, SourceKind, StoredEvent, ToolId, ToolUse,
 };
-use factory_ui::Status;
+use factory_ui::{Status, brand};
 
 use crate::app::{Draft, Screen};
 
@@ -104,6 +104,19 @@ pub fn from_paperclip(run: &Run) -> Option<&str> {
         .as_ref()
         .filter(|s| s.kind == SourceKind::Paperclip)
         .map(|s| s.label.as_str())
+}
+
+/// What to say when the service is not running, and its own words if they help.
+pub fn stopped(why: &str) -> (String, Option<&str>) {
+    // The service holds its data folder alone (src/store).
+    if why.contains("another factory is already using") {
+        let said = format!(
+            "{} is already open with this project. Use that window, or close it and then start again.",
+            brand::NAME
+        );
+        return (said, None);
+    }
+    ("The service is not running.".to_owned(), Some(why))
 }
 
 /// The actions that make sense in a state. The service still decides.
@@ -423,6 +436,20 @@ mod tests {
         assert_eq!(of(RunState::Building), (false, false, true));
         assert_eq!(of(RunState::Done), (false, false, false));
         assert_eq!(of(RunState::Cancelled), (false, false, false));
+    }
+
+    #[test]
+    fn a_second_start_is_said_plainly() {
+        let (said, why) =
+            stopped("the service stopped:\nfactory: another factory is already using /d");
+        assert!(
+            said.contains("already open with this project") && why.is_none(),
+            "{said}"
+        );
+        assert_eq!(
+            stopped("boom"),
+            ("The service is not running.".to_owned(), Some("boom"))
+        );
     }
 
     #[test]

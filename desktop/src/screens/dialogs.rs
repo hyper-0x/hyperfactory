@@ -31,6 +31,11 @@ impl App {
                 "Install",
                 ButtonKind::Primary,
             ),
+            Ask::Switch(_) => (
+                "Switch while a run is working?".to_owned(),
+                "Switch",
+                ButtonKind::Danger,
+            ),
             Ask::DeleteKey(provider) => (
                 format!("Delete the {} key?", model::provider_name(*provider)),
                 "Delete key",
@@ -88,6 +93,11 @@ impl App {
                         .child(KeyValue::new("Folder", install.folder.clone()).mono());
                 }
             }
+            Ask::Switch(_) => {
+                dialog = dialog.child(
+                    "The service stops, and runs that are working now are marked as failed.",
+                );
+            }
             Ask::DeleteKey(_) => {
                 dialog = dialog.child("It is removed from this computer's key store.");
             }
@@ -95,10 +105,10 @@ impl App {
         if let Some(error) = &self.error {
             dialog = dialog.child(ErrorNote::new(error.clone()));
         }
-        let no = if matches!(ask, Ask::Cancel(_)) {
-            "Keep it"
-        } else {
-            "Cancel"
+        let no = match ask {
+            Ask::Cancel(_) => "Keep it",
+            Ask::Switch(_) => "Stay",
+            _ => "Cancel",
         };
         Some(
             dialog

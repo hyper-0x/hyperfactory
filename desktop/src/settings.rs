@@ -51,11 +51,24 @@ pub fn theme(folder: &Path) -> (Choice, Option<String>) {
     }
 }
 
+/// The project folder that was open last.
+pub fn project(folder: &Path) -> Option<String> {
+    Some(read(folder).ok()?.get("project")?.as_str()?.to_owned())
+}
+
+pub fn save_theme(folder: &Path, choice: &Choice) -> io::Result<()> {
+    save(folder, "theme", serde_json::to_value(choice)?)
+}
+
+pub fn save_project(folder: &Path, project: &str) -> io::Result<()> {
+    save(folder, "project", project.into())
+}
+
 /// Keys this version does not know stay in the file. Written beside it first
 /// and then moved over it, so the file is never half there.
-pub fn save_theme(folder: &Path, choice: &Choice) -> io::Result<()> {
+fn save(folder: &Path, key: &str, value: Value) -> io::Result<()> {
     let mut all = read(folder)?;
-    all.insert("theme".to_owned(), serde_json::to_value(choice)?);
+    all.insert(key.to_owned(), value);
     std::fs::create_dir_all(folder)?;
     let new = folder.join(format!("{FILE}.{}.new", std::process::id()));
     std::fs::write(&new, format!("{:#}\n", Value::Object(all)))?;
@@ -77,7 +90,10 @@ mod tests {
             ..Default::default()
         };
         std::fs::write(&file, "{\"other\": 1}").unwrap();
+        assert_eq!(project(&folder), None);
         save_theme(&folder, &choice).unwrap();
+        save_project(&folder, "/a \"b\"").unwrap();
+        assert_eq!(project(&folder).as_deref(), Some("/a \"b\""));
         let saved = std::fs::read_to_string(&file).unwrap();
         assert!(saved.contains("\"other\": 1"), "{saved}");
         assert!(theme(&folder) == (choice.clone(), None));
@@ -85,6 +101,7 @@ mod tests {
         std::fs::write(&file, "{\"theme\": ").unwrap();
         assert!(theme(&folder).1.unwrap().contains("is damaged"));
         assert!(save_theme(&folder, &choice).is_err());
+        assert!(save_project(&folder, "/a").is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"theme\": ");
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
         std::fs::remove_dir_all(&folder).unwrap();

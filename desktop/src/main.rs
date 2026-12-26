@@ -1,17 +1,77 @@
 //! Factory desktop: the window of the factory service.
 //!
-//! `FACTORY_CONFIG` names the service's config, `FACTORY_DATA` its data folder
-//! and `FACTORY_SERVICE_DIR` where it is (a development build knows).
+//! The person chooses a project folder in the window. `FACTORY_CONFIG` names a
+//! config instead (`FACTORY_DATA` its data folder). Outside an app bundle,
+//! `FACTORY_SERVICE_DIR` says where the service is (a development build knows).
 
 mod app;
 #[cfg(feature = "shots")]
 mod drive;
 mod model;
+mod open;
+mod projects;
 mod screens;
 mod settings;
 
-use factory_ui::{Assets, brand, tokens};
-use gpui::{AppContext as _, TitlebarOptions, WindowBounds, WindowOptions, size};
+use factory_ui::{Assets, Copy, Cut, Paste, SelectAll, brand, tokens};
+use gpui::{
+    AppContext as _, KeyBinding, Menu, MenuItem, OsAction, TitlebarOptions, WindowBounds,
+    WindowOptions, actions, size,
+};
+
+actions!(factory, [About, Quit]);
+
+/// The menu bar: About and Quit, and what a text field needs.
+fn menus(app: gpui::Entity<app::App>, cx: &mut gpui::App) {
+    let about = app.clone();
+    cx.on_action(move |_: &About, cx| {
+        about.update(cx, |app, cx| app.go(app::Screen::Settings, cx));
+    });
+    // As the window's close button does, which ends the service first. Later:
+    // the window that sent this is busy now.
+    cx.on_action(|_: &Quit, cx| {
+        cx.defer(|cx| {
+            let windows = cx.windows();
+            if windows.is_empty() {
+                cx.quit();
+            }
+            for window in windows {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+        })
+    });
+    // Logging out and the Dock's Quit do not close the window first.
+    cx.on_app_quit(move |cx| {
+        drop(app.update(cx, |app, _| app.stop()));
+        async {}
+    })
+    .detach();
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    let menu = |name: String, items| Menu {
+        name: name.into(),
+        items,
+        disabled: false,
+    };
+    cx.set_menus([
+        menu(
+            brand::NAME.to_owned(),
+            vec![
+                MenuItem::action(format!("About {}", brand::NAME), About),
+                MenuItem::separator(),
+                MenuItem::action(format!("Quit {}", brand::NAME), Quit),
+            ],
+        ),
+        menu(
+            "Edit".to_owned(),
+            vec![
+                MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            ],
+        ),
+    ]);
+}
 
 fn main() {
     gpui_platform::application()
@@ -38,6 +98,7 @@ fn main() {
             })
             .expect("cannot open the window");
             let app = app.expect("the window has its view");
+            menus(app.clone(), cx);
             // The window goes first; ending the service can take seconds.
             cx.on_window_closed(move |cx, _| {
                 if !cx.windows().is_empty() {

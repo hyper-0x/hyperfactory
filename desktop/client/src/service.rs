@@ -1,7 +1,8 @@
 //! The service as our child process.
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read};
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -17,6 +18,13 @@ use crate::{Client, Error};
 const START_LIMIT: Duration = Duration::from_secs(30);
 const VERSION_LIMIT: Duration = Duration::from_secs(10);
 const STOP_LIMIT: Duration = Duration::from_secs(5);
+/// For one question about a project folder; git has its own shorter limit inside.
+const PROJECT_LIMIT: Duration = Duration::from_secs(60);
+const PROJECT_REPLY: u64 = 1_000_000;
+/// Where the programs a check or an AI tool needs usually are. An app started
+/// from Finder has only the system's folders in PATH.
+const MORE_PATH: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+const HOME_PATH: [&str; 2] = [".local/bin", ".cargo/bin"];
 const NODE_MAJOR: u32 = 26;
 const KEPT_LINES: usize = 100;
 const MAX_LINE: u64 = 4096;
@@ -65,7 +73,30 @@ pub struct Options {
     pub node: Option<PathBuf>,
 }
 
+/// `X.app/Contents/Resources`, when the program lies in `X.app/Contents/MacOS/`.
+pub fn bundle_resources(program: &Path) -> Option<PathBuf> {
+    let programs = program.parent()?;
+    let contents = programs.parent()?;
+    let app = contents.parent()?;
+    let is = |path: &Path, name: &str| path.file_name().is_some_and(|n| n == name);
+    let bundle = is(programs, "MacOS")
+        && is(contents, "Contents")
+        && app.extension().is_some_and(|e| e == "app");
+    bundle.then(|| contents.join("Resources"))
+}
+
 impl Options {
+    /// `from_env` for the program at `program`: in an app bundle the service
+    /// and Node are the bundle's own, whatever the environment says.
+    pub fn for_program(program: &Path) -> Options {
+        let mut options = Options::from_env();
+        if let Some(resources) = bundle_resources(program) {
+            options.service_dir = resources.join("service");
+            options.node = Some(resources.join("node/bin/node"));
+        }
+        options
+    }
+
     /// Reads FACTORY_SERVICE_DIR, FACTORY_CONFIG, FACTORY_DATA and FACTORY_NODE.
     /// A missing one is left empty; `Service::start` says which it needs.
     pub fn from_env() -> Options {
@@ -137,24 +168,7 @@ impl Service {
         }
         let node = find_node(options.node.as_deref())?;
 
-        let mut command = Command::new(&node);
-        command
-            .arg("src/main.ts")
-            .current_dir(&service_dir)
-            .env_clear();
-        for (name, value) in std::env::vars_os() {
-            if name.to_str().is_some_and(passed_on) {
-                command.env(name, value);
-            }
-        }
-        // Set to nothing, "0" or "false" means off, as the service reads it.
-        let set = CLAUDE_ENV.iter().filter(|name| {
-            std::env::var_os(name).is_some_and(|v| !matches!(v.to_str(), Some("" | "0" | "false")))
-        });
-        command.env(
-            "FACTORY_CLAUDE_ENV",
-            set.copied().collect::<Vec<_>>().join(","),
-        );
+        let mut command = node_command(&node, &service_dir, "src/main.ts");
         command
             .env("PORT", "0")
             .env("FACTORY_PARENT", "1")
@@ -260,6 +274,106 @@ impl Drop for Service {
         }
         let _ = child.kill();
         let _ = child.wait();
+    }
+}
+
+/// Node running one of the service's files, with the short environment.
+fn node_command(node: &Path, service_dir: &Path, script: &str) -> Command {
+    let mut command = Command::new(node);
+    command.arg(script).current_dir(service_dir).env_clear();
+    for (name, value) in std::env::vars_os() {
+        if name.to_str().is_some_and(passed_on) {
+            command.env(name, value);
+        }
+    }
+    command.env(
+        "PATH",
+        service_path(
+            std::env::var_os("PATH").unwrap_or_default(),
+            std::env::var_os("HOME").filter(|home| !home.is_empty()),
+            node,
+        ),
+    );
+    // Set to nothing, "0" or "false" means off, as the service reads it.
+    let set = CLAUDE_ENV.iter().filter(|name| {
+        std::env::var_os(name).is_some_and(|v| !matches!(v.to_str(), Some("" | "0" | "false")))
+    });
+    command.env(
+        "FACTORY_CLAUDE_ENV",
+        set.copied().collect::<Vec<_>>().join(","),
+    );
+    command
+}
+
+/// The given PATH, then the usual folders, then our Node's own.
+fn service_path(given: OsString, home: Option<OsString>, node: &Path) -> OsString {
+    let home = home.map(PathBuf::from);
+    let folders = std::env::split_paths(&given)
+        .chain(MORE_PATH.map(PathBuf::from))
+        .chain(
+            home.iter()
+                .flat_map(|home| HOME_PATH.map(|folder| home.join(folder))),
+        )
+        .chain(node.parent().map(Path::to_path_buf))
+        .filter(|folder| !folder.as_os_str().is_empty());
+    let mut all: Vec<PathBuf> = Vec::new();
+    for folder in folders {
+        if !all.contains(&folder) {
+            all.push(folder);
+        }
+    }
+    std::env::join_paths(all).unwrap_or(given)
+}
+
+/// Asks `src/project.ts` about a project folder, or has it save one, and
+/// returns the line it prints.
+pub fn project(
+    options: &Options,
+    app_data: &Path,
+    args: &[&str],
+    input: &str,
+) -> Result<String, Error> {
+    let failed = |e: std::io::Error| Error::Start(format!("cannot look at the folder: {e}"));
+    let service_dir = std::path::absolute(&options.service_dir).map_err(failed)?;
+    let node = find_node(options.node.as_deref())?;
+    let mut child = node_command(&node, &service_dir, "src/project.ts")
+        .args(args)
+        .env(
+            "FACTORY_APP_DATA",
+            std::path::absolute(app_data).map_err(failed)?,
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    let lines = Lines::default();
+    let (stderr, kept) = (child.stderr.take().expect("stderr is piped"), lines.clone());
+    thread::spawn(move || keep_lines(stderr, &kept));
+    let (send, reply) = channel();
+    let stdout = child.stdout.take().expect("stdout is piped");
+    thread::spawn(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(stdout.take(PROJECT_REPLY)).read_line(&mut line);
+        let _ = send.send(line);
+    });
+    if let Some(mut stdin) = child.stdin.take() {
+        // It may end without reading; the reply says why.
+        let _ = stdin.write_all(input.as_bytes());
+    }
+    let reply = reply.recv_timeout(PROJECT_LIMIT);
+    let _ = child.kill();
+    let _ = child.wait();
+    match reply {
+        Ok(line) if line.ends_with('\n') => Ok(line),
+        Err(_) => Err(Error::Start("looking at the folder took too long".into())),
+        Ok(_) => {
+            let lines: Vec<String> = lock(&lines).iter().cloned().collect();
+            Err(Error::Start(format!(
+                "cannot look at the folder: {}",
+                lines.join("\n")
+            )))
+        }
     }
 }
 
@@ -401,6 +515,41 @@ fn version_of(node: &Path, limit: Duration) -> Result<String, Error> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_service_and_node_of_a_bundle_are_found_beside_the_program() {
+        let inside = Path::new("/Applications/My Apps/H.app/Contents/MacOS/hyperfactory");
+        let resources = PathBuf::from("/Applications/My Apps/H.app/Contents/Resources");
+        assert_eq!(bundle_resources(inside), Some(resources.clone()));
+        let options = Options::for_program(inside);
+        assert_eq!(options.service_dir, resources.join("service"));
+        assert_eq!(options.node, Some(resources.join("node/bin/node")));
+        for outside in [
+            "/x/target/debug/hyperfactory",
+            "/x/H.app/hyperfactory",
+            "/x/H.app/Contents/hyperfactory",
+            "/x/H/Contents/MacOS/hyperfactory",
+            "hyperfactory",
+        ] {
+            assert_eq!(bundle_resources(Path::new(outside)), None, "{outside}");
+        }
+    }
+
+    #[test]
+    fn path_is_the_given_one_then_the_usual_folders_then_our_node() {
+        let path = service_path(
+            "/usr/bin:/bin:/usr/local/bin".into(),
+            Some("/Users/a b".into()),
+            Path::new("/H.app/Contents/Resources/node/bin/node"),
+        );
+        assert_eq!(
+            path.to_str().unwrap(),
+            "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/Users/a b/.local/bin:\
+             /Users/a b/.cargo/bin:/H.app/Contents/Resources/node/bin"
+        );
+        let bare = service_path("".into(), None, Path::new("node"));
+        assert_eq!(bare.to_str().unwrap(), "/opt/homebrew/bin:/usr/local/bin");
+    }
 
     #[test]
     fn a_node_that_does_not_answer_is_given_up_on() {

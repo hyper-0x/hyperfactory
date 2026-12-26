@@ -14,7 +14,7 @@ pub mod tokens;
 pub use assets::{Assets, IconName};
 pub use components::*;
 pub use gpui_base::TextSelection;
-pub use gpui_base::input::{InputEvent, InputState, TextareaState};
+pub use gpui_base::input::{Copy, Cut, InputEvent, InputState, Paste, SelectAll, TextareaState};
 pub use gpui_base::{h_flex, v_flex};
 pub use text::{right_to_left, visible, visible_line};
 

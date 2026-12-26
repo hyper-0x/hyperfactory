@@ -1,20 +1,30 @@
 //! What the window knows and what its buttons do. Every call to the service
 //! runs on a background thread.
 
-use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use factory_client::{
     Action, Change, Client, Connections, Error, Options, PaperclipStatus, ProviderId, RunDetail,
-    Selection, Service, State, ToolId,
+    Selection, Service, State, ToolId, bundle_resources,
 };
 use factory_ui::{
-    InputEvent, InputState, TextareaState,
+    InputEvent, InputState, TextareaState, brand,
     theme::{self, Appearance, Choice, Library},
 };
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{AppContext as _, Context, Entity, Window};
 
-use crate::{model, settings};
+use crate::{
+    model,
+    open::{Form, Then},
+    projects::{Project, Refusal},
+    settings,
+};
 
 #[derive(Clone, PartialEq)]
 pub enum Screen {
@@ -23,12 +33,18 @@ pub enum Screen {
     Connections,
     Settings,
     Licences,
+    /// The form for a project's setup.
+    Project,
 }
 
 /// The service.
 pub enum Link {
     /// What has to be set before it can be started.
     Missing(Vec<String>),
+    /// No project has been chosen yet.
+    NoProject,
+    /// The folder of the project is not there any more.
+    Gone(String),
     Starting,
     Up(Arc<Service>),
     Down(String),
@@ -46,6 +62,8 @@ pub enum Ask {
     Cancel(String),
     Install(ToolId),
     DeleteKey(ProviderId),
+    /// Stop the service while a run is working.
+    Switch(Then),
 }
 
 /// How a tool is to be used, before it is chosen.
@@ -69,7 +87,20 @@ pub const PROVIDERS: [ProviderId; 3] = [
 ];
 
 pub struct App {
-    options: Options,
+    pub(crate) options: Options,
+    /// `FACTORY_CONFIG` names the config: there are no projects to choose.
+    pub fixed: bool,
+    pub project: Option<Project>,
+    pub known: Vec<Project>,
+    pub form: Option<Form>,
+    pub protected: Entity<TextareaState>,
+    /// A folder is being looked at or saved.
+    pub looking: bool,
+    /// Grows with each question, so late answers are dropped.
+    pub(crate) looks: u64,
+    pub refused: Option<Refusal>,
+    /// The licence notices an app bundle carries.
+    pub notices: Vec<(String, String)>,
     pub data: PathBuf,
     pub library: Library,
     pub choice: Choice,
@@ -119,15 +150,20 @@ fn said(error: Error) -> String {
     }
 }
 
-fn missing(options: &Options) -> Vec<String> {
+fn missing(options: &Options, bundled: bool) -> Vec<String> {
     let mut missing = Vec::new();
-    if options.config.as_os_str().is_empty() {
-        missing.push(
-            "FACTORY_CONFIG is not set. Set it to the path of the factory's JSON config file."
-                .to_owned(),
-        );
-    }
-    if options.service_dir.as_os_str().is_empty() {
+    if bundled {
+        let main = options.service_dir.join("src/main.ts");
+        for file in [Some(&main), options.node.as_ref()].into_iter().flatten() {
+            if !file.is_file() {
+                missing.push(format!(
+                    "This copy of {} is incomplete: {} is missing. Install it again.",
+                    brand::NAME,
+                    file.display()
+                ));
+            }
+        }
+    } else if options.service_dir.as_os_str().is_empty() {
         missing.push(
             "FACTORY_SERVICE_DIR is not set. Set it to the folder that holds src/main.ts."
                 .to_owned(),
@@ -136,11 +172,32 @@ fn missing(options: &Options) -> Vec<String> {
     missing
 }
 
+/// Every file in the bundle's licenses folder, by name.
+fn notices(resources: &Path) -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir(resources.join("licenses")) else {
+        return Vec::new();
+    };
+    let mut notices: Vec<(String, String)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let text = String::from_utf8_lossy(&std::fs::read(entry.path()).ok()?).into_owned();
+            Some((entry.file_name().to_string_lossy().into_owned(), text))
+        })
+        .collect();
+    notices.sort();
+    notices
+}
+
 impl App {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut options = Options::from_env();
+        let program = std::env::current_exe().unwrap_or_default();
+        let resources = bundle_resources(&program);
+        let mut options = Options::for_program(&program);
         // A development build knows the service beside it.
-        if cfg!(debug_assertions) && options.service_dir.as_os_str().is_empty() {
+        if cfg!(debug_assertions)
+            && resources.is_none()
+            && options.service_dir.as_os_str().is_empty()
+        {
             options.service_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/..").into();
         }
         let data = settings::folder();
@@ -153,6 +210,7 @@ impl App {
         let title = input(window, cx, "What should change?", false);
         let description = textarea(window, cx, "Details the agent needs (optional)");
         let comment = textarea(window, cx, "What has to be different");
+        let protected = textarea(window, cx, "One per line, such as docs or src/keys.ts");
         let keys = PROVIDERS.map(|_| input(window, cx, "Paste a key", true));
         let models =
             std::array::from_fn(|_| input(window, cx, "Optional unless the tool needs one", false));
@@ -167,9 +225,19 @@ impl App {
         })
         .detach();
 
-        let missing = missing(&options);
+        let missing = missing(&options, resources.is_some());
+        let fixed = !options.config.as_os_str().is_empty();
         let mut app = Self {
             options,
+            fixed,
+            project: None,
+            known: Vec::new(),
+            form: None,
+            protected,
+            looking: false,
+            looks: 0,
+            refused: None,
+            notices: resources.as_deref().map(notices).unwrap_or_default(),
             data,
             library,
             choice,
@@ -202,7 +270,11 @@ impl App {
         };
         app.apply_theme(window, cx);
         if missing.is_empty() {
-            app.start(cx);
+            if app.fixed {
+                app.start(cx);
+            } else {
+                app.open_last(cx);
+            }
         }
         app
     }
@@ -225,12 +297,10 @@ impl App {
     pub fn start(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
-        if let Link::Up(old) = std::mem::replace(&mut self.link, Link::Starting) {
-            // Dropping it waits for it to end.
-            cx.background_executor()
-                .spawn(async move { drop(old) })
-                .detach();
-        }
+        let old = match std::mem::replace(&mut self.link, Link::Starting) {
+            Link::Up(old) => Some(old),
+            _ => None,
+        };
         self.state = None;
         self.detail = None;
         self.connections = None;
@@ -243,12 +313,31 @@ impl App {
         self.detail_slot = Slot::default();
         self.connections_slot = Slot::default();
         self.paperclip_slot = Slot::default();
+        // The service would only fail on a folder that is not there.
+        let gone = self
+            .project
+            .as_ref()
+            .filter(|p| !Path::new(&p.folder).is_dir())
+            .map(|p| p.folder.clone());
+        if let Some(folder) = gone {
+            self.link = Link::Gone(folder);
+            // Dropping it waits for it to end.
+            cx.background_executor()
+                .spawn(async move { drop(old) })
+                .detach();
+            cx.notify();
+            return;
+        }
         let options = self.options.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let started = cx
                 .background_executor()
-                .spawn(async move { Service::start(options).map(Arc::new) })
+                .spawn(async move {
+                    // First: the new one may want the same data folder.
+                    drop(old);
+                    Service::start(options).map(Arc::new)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 if app.generation != generation {
@@ -515,6 +604,13 @@ impl App {
         }
         self.screen = screen;
         self.error = None;
+        self.refused = None;
+        if self.screen != Screen::Project {
+            // What is still being looked at is no longer wanted.
+            self.form = None;
+            self.looking = false;
+            self.looks += 1;
+        }
         match self.screen {
             Screen::Run(_) => {
                 self.detail = None;
@@ -578,6 +674,10 @@ impl App {
                 self.act(run, Action::Reject { comment }, cx)
             }
             Some(Ask::Cancel(run)) => self.act(run, Action::Cancel, cx),
+            Some(Ask::Switch(then)) => {
+                self.close_question();
+                self.switch(then, cx);
+            }
             Some(Ask::Install(tool)) => {
                 self.change_connections(cx, "Not installed", move |c| c.install(tool))
             }
@@ -751,7 +851,7 @@ impl App {
     }
 }
 
-fn input(
+pub(crate) fn input(
     window: &mut Window,
     cx: &mut Context<App>,
     placeholder: &'static str,
