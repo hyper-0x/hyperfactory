@@ -21,6 +21,8 @@ export const MAC_ONLY = [
   'test/connections.test.ts',
   'test/engine-steps.test.ts',
   'test/engine.test.ts',
+  'test/git-lies.test.ts',
+  'test/git-settings.test.ts',
   'test/hostile-check.test.ts',
   'test/hostile-worker.test.ts',
   'test/key-rule.test.ts',
