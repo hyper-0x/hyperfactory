@@ -170,6 +170,8 @@ function bwrapVersion(): number {
 const START = 'exec 4<&0; printf "$0" | { exec 3<&0 <&4 4<&-; exec "$@"; }';
 // The first process in the sandbox. When it ends the kernel has ended all others before bwrap returns, and the
 // command itself is an ordinary process. `nice` changes nothing: it only says so when the command cannot start.
+// Asked for again after --die-with-parent: Ubuntu's profile makes the kernel forget it when bwrap starts a program.
+const DIES_TOO = ['/usr/bin/setpriv', '--pdeathsig', 'KILL', '--'];
 const FIRST = '/usr/bin/nice -n 0 "$@"; exit $?';
 
 export function linuxSandbox(command: string[], places: Places, secrets: Secrets): string[] {
@@ -180,7 +182,7 @@ export function linuxSandbox(command: string[], places: Places, secrets: Secrets
     BWRAP, '--unshare-all', '--unshare-user', ...(version >= 8 ? ['--disable-userns'] : []), '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--as-pid-1',
     '--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', '/dev/shm', '--remount-ro', '/dev', '--proc', '/proc',
     ...view(places, secrets),
-    '--seccomp', '3', '--', '/bin/sh', '-c', FIRST, 'sh', ...command,
+    '--seccomp', '3', '--', ...DIES_TOO, '/bin/sh', '-c', FIRST, 'sh', ...command,
   ];
 }
 
