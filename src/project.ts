@@ -202,9 +202,19 @@ async function look(chosen: string) {
   if (old === 'damaged') note = 'The saved setup of this project cannot be read. Saving replaces it.';
   else if (config && !usable) note = `The base branch of the saved setup, ${config.baseBranch}, is not there any more.`;
   const found = await findCheckFolders(folder);
-  const missing = packagesMissing(folder, found);
-  // The checks need them once they are installed, too.
-  if (missing) found.push('node_modules');
+  // Yarn's Plug'n'Play keeps the packages elsewhere.
+  const pnp = projectFile(folder, '.pnp.cjs') !== null;
+  const missing = !pnp && packagesMissing(folder, found);
+  const unignored =
+    !pnp &&
+    (missing || (statSync(join(folder, 'node_modules'), { throwIfNoEntry: false })?.isDirectory() ?? false)) &&
+    !(await git(folder, 'check-ignore', '-q', 'node_modules/').then(() => true, () => false));
+  // The checks need them once they are installed, too. A run refuses a folder git does not ignore.
+  if (missing && !unignored) found.push('node_modules');
+  const advice = [
+    missing && "Install the project's packages first (npm install), otherwise its checks cannot pass.",
+    unignored && 'git does not ignore node_modules; add it to .gitignore so that the checks can use it.',
+  ].filter(Boolean);
   return {
     ok: true,
     folder,
@@ -216,7 +226,7 @@ async function look(chosen: string) {
     checkFolders: config?.checkFolders ?? found,
     saved: usable ? join(projectFolder(folder), 'config.json') : null,
     note,
-    advice: missing ? "Install the project's packages first (npm install), otherwise its checks cannot pass." : undefined,
+    advice: advice.join(' ') || undefined,
   };
 }
 

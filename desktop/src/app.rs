@@ -68,6 +68,13 @@ pub enum Ask {
     Quit,
 }
 
+impl Ask {
+    /// The answer is on its way: closing now would look like taking it back.
+    fn held(&self, sending: bool) -> bool {
+        sending && matches!(self, Ask::Approve { .. } | Ask::Reject(_) | Ask::Cancel(_))
+    }
+}
+
 /// How a tool is to be used, before it is chosen.
 #[derive(Clone, Copy, Default)]
 pub struct Draft {
@@ -688,6 +695,9 @@ impl App {
     }
 
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.ask.as_ref().is_some_and(|ask| ask.held(self.busy)) {
+            return;
+        }
         self.close_question();
         self.error = None;
         cx.notify();
@@ -941,6 +951,20 @@ fn textarea(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_on_its_way_keeps_its_question_open() {
+        let approve = Ask::Approve {
+            run: "r".into(),
+            sha: "s".into(),
+        };
+        assert!(approve.held(true));
+        assert!(!approve.held(false));
+        assert!(Ask::Reject("r".into()).held(true));
+        assert!(Ask::Cancel("r".into()).held(true));
+        // A new request dismissed while it is sent is only not opened.
+        assert!(!Ask::NewRequest.held(true));
+    }
 
     #[test]
     fn a_bundle_is_never_given_a_config_without_a_data_folder() {

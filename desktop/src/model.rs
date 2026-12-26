@@ -447,14 +447,32 @@ pub fn approving(branch: Option<&str>) -> String {
     )
 }
 
+/// What rejecting does: the last attempt is followed by no other.
+pub fn rejecting(tries_used: u32, max_attempts: u32) -> &'static str {
+    if tries_used < max_attempts {
+        "This starts a new build with your comment."
+    } else {
+        "No attempts are left, so the run stops. You can retry it."
+    }
+}
+
+/// A word of a command to paste, quoted if a shell would read it otherwise.
+fn shell(word: &str) -> String {
+    let word = factory_ui::visible_line(word);
+    let plain = |c: char| c.is_alphanumeric() || "._-/@+".contains(c);
+    if word.chars().all(plain) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
 /// What to do with a published branch.
 pub fn next_step(base: &str, branch: &str) -> String {
-    let (base, branch) = (
-        factory_ui::visible_line(base),
-        factory_ui::visible_line(branch),
-    );
+    let range = shell(&format!("{base}...{branch}"));
+    let (base, branch) = (shell(base), shell(branch));
     format!(
-        "Your files are as they were. To look at the change, run \"git diff {base}...{branch}\" \
+        "Your files are as they were. To look at the change, run \"git diff {range}\" \
          in your project. To take it in, run \"git merge {branch}\" while on {base}."
     )
 }
@@ -579,6 +597,34 @@ mod tests {
         assert!(approving(Some("factory/r1")).contains("new branch factory/r1 in your project"));
         assert_eq!(exit(Some(2)), "failed (error 2)");
         assert!(next_step("main", "factory/r1").contains("git merge factory/r1"));
+    }
+
+    #[test]
+    fn the_last_attempt_is_not_promised_a_new_build() {
+        assert_eq!(
+            rejecting(1, 3),
+            "This starts a new build with your comment."
+        );
+        for used in [3, 4] {
+            let said = rejecting(used, 3);
+            assert!(said.contains("No attempts are left"), "{said}");
+            assert!(said.contains("retry"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_branch_name_is_quoted_where_a_shell_needs_it() {
+        let plain = next_step("release/2.0", "factory/r-1");
+        assert!(
+            plain.contains("git diff release/2.0...factory/r-1\""),
+            "{plain}"
+        );
+        let odd = next_step("it's$(x)", "factory/r");
+        assert!(
+            odd.contains("git diff 'it'\\''s$(x)...factory/r'\""),
+            "{odd}"
+        );
+        assert!(odd.ends_with("while on 'it'\\''s$(x)'."), "{odd}");
     }
 
     #[test]

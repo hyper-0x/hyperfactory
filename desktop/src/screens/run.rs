@@ -143,9 +143,10 @@ impl App {
         if run.state == RunState::Done
             && let Some(branch) = &run.branch
         {
-            let base = match &self.state {
-                Some(Ok(state)) => &state.config.base_branch,
-                _ => "your branch",
+            // No commands to paste before the base branch is known.
+            let next = match &self.state {
+                Some(Ok(state)) => Some(model::next_step(&state.config.base_branch, branch)),
+                _ => None,
             };
             let name = branch.clone();
             body.push(
@@ -161,7 +162,7 @@ impl App {
                                 },
                             )),
                     )
-                    .child(model::next_step(base, branch))
+                    .children(next)
                     .into_any_element(),
             );
         }

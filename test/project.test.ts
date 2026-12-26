@@ -216,6 +216,26 @@ describe('look', { concurrency: 4 }, () => {
     assert.equal(f.look(none).advice, undefined);
   });
 
+  test('a project whose packages yarn keeps elsewhere needs no node_modules', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'), { 'package.json': '{"dependencies":{"x":"1"}}', '.pnp.cjs': '' });
+    const seen = f.look(repo);
+    assert.equal(seen.advice, undefined);
+    assert.deepEqual(seen.checkFolders, []);
+  });
+
+  test('says when git does not ignore node_modules, and does not suggest it', (t) => {
+    const f = factory(t);
+    const pkg = '{"dependencies":{"x":"1"}}';
+    const missing = initRepo(join(f.root, 'm'), { 'package.json': pkg });
+    assert.match(f.look(missing).advice, /npm install.*git does not ignore node_modules; add it to \.gitignore/s);
+    assert.deepEqual(f.look(missing).checkFolders, []);
+    const there = initRepo(join(f.root, 't'));
+    put(there, { 'node_modules/x/index.js': '' });
+    assert.match(f.look(there).advice, /^git does not ignore node_modules/i);
+    assert.deepEqual(f.look(there).checkFolders, []);
+  });
+
   test('without git it says what to do', (t) => {
     const f = factory(t);
     const repo = initRepo(join(f.root, 'r'));

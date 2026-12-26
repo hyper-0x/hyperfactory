@@ -85,10 +85,17 @@ impl App {
                     dialog = dialog.child("You have not scrolled to the end of the change.");
                 }
             }
-            Ask::Reject(_) => {
+            Ask::Reject(run) => {
+                if let (Some(Ok(state)), Some(Ok((detail, _)))) = (&self.state, &self.detail)
+                    && detail.run.id == *run
+                {
+                    dialog = dialog.child(model::rejecting(
+                        detail.run.tries_used,
+                        state.config.max_attempts,
+                    ));
+                }
                 dialog = dialog
                     .first_focus(self.comment.read(cx).focus_handle(cx))
-                    .child("This starts a new build with your comment.")
                     .child(TextArea::new("Comment (required)", &self.comment));
             }
             Ask::Cancel(_) => {
