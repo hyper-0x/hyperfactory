@@ -2,13 +2,16 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { TERMINAL_STATES } from '../contract.ts';
 import type { Engine, Run, RunState, Store } from '../contract.ts';
-import { ok, type Api } from './api.ts';
+import { id, ok, type Api } from './api.ts';
 import type { Saved } from './state.ts';
 
 const HANDOVER_MS = 10_000;
 const STILL_RUNNING = ['queued', 'running', 'scheduled_retry'];
 const TITLE_LIMIT = 200;
 const DESCRIPTION_LIMIT = 20_000;
+const LABEL_LIMIT = 100;
+/** Every comment about a run starts like this. */
+const OURS = 'Factory: ';
 
 const STATUS: Record<RunState, string> = {
   QUEUED: 'in_progress',
@@ -38,10 +41,18 @@ export interface Link {
   signal: AbortSignal;
 }
 
-export function createTasks({ engine, store, saved, save }: { engine: Engine; store: Store; saved: Saved; save(): void }) {
+export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_MS }: {
+  engine: Engine;
+  store: Store;
+  saved: Saved;
+  save(): void;
+  handoverMs?: number;
+}) {
   /** One task at a time: everything that is written to Paperclip waits its turn here. */
   let turn: Promise<void> = Promise.resolve();
   let syncWaiting = false;
+  /** Failed writes already logged: they are tried again at every change, and said once. */
+  const logged = new Set<string>();
 
   /** A link that has ended is the reason for whatever failed on it. */
   const report = (link: Link) => (error: unknown) => {
@@ -59,7 +70,7 @@ export function createTasks({ engine, store, saved, save }: { engine: Engine; st
 
   /** Handing over during a call blocks the task for later, so Paperclip's own run has to end first. */
   async function ended(link: Link, path: string, over: (body: any) => boolean): Promise<void> {
-    const end = Date.now() + HANDOVER_MS;
+    const end = Date.now() + handoverMs;
     while (Date.now() < end) {
       const reply = await link.api('GET', path).catch(() => null);
       if (reply && (reply.status === 404 || (reply.status === 200 && over(reply.body)))) return;
@@ -71,45 +82,68 @@ export function createTasks({ engine, store, saved, save }: { engine: Engine; st
 
   const finished = (link: Link, paperclipRun: string) => ended(link, `/heartbeat-runs/${paperclipRun}`, (run) => !running(run));
 
-  async function handOver(link: Link, taskId: string, also: Record<string, string> = {}): Promise<void> {
+  /** With the status for the run's state: a task given to the agent again must not stay as that left it. */
+  async function handOver(link: Link, taskId: string, also?: Record<string, string>): Promise<void> {
     if ((await task(link, taskId))?.assigneeAgentId !== link.agentId) return;
-    const change = { assigneeAgentId: null, assigneeUserId: 'local-board', ...also };
+    const run = store.listRuns().find((r) => r.source?.taskId === taskId);
+    const change = { assigneeAgentId: null, assigneeUserId: 'local-board', ...(also ?? (run && { status: STATUS[run.state] })) };
     ok(await link.api('PATCH', `/issues/${taskId}`, change), 'handing a task over');
   }
 
+  /** The newest of our comments on a task; null: the task is gone. */
+  async function lastSaid(link: Link, path: string): Promise<string | null | undefined> {
+    const reply = await link.api('GET', `${path}/comments?order=desc`);
+    if (reply.status === 404) return null;
+    const comments = ok(reply, 'reading comments') as { body?: unknown }[];
+    return comments.map((c) => String(c.body)).find((body) => body.startsWith(OURS));
+  }
+
   async function tell(link: Link, run: Run): Promise<void> {
+    const text = comment(run.state);
+    if (!run.source || saved.told[run.id] === text) return;
     const status = STATUS[run.state];
-    if (!run.source || saved.told[run.id] === status) return;
-    const reply = await link.api('PATCH', `/issues/${run.source.taskId}`, { status, comment: comment(run.state) });
-    if (reply.status !== 404) ok(reply, 'writing a task'); // 404: the task was deleted
-    saved.told[run.id] = status;
+    const path = `/issues/${run.source.taskId}`;
+    // A stop can fall between Paperclip's write and ours: what the task already says is not said again.
+    const said = await lastSaid(link, path);
+    if (said !== null) {
+      const change = said !== text ? { status, comment: text }
+        : (await task(link, run.source.taskId))?.status !== status ? { status }
+        : null;
+      if (change) {
+        const reply = await link.api('PATCH', path, change);
+        if (reply.status !== 404) ok(reply, 'writing a task'); // 404: the task was deleted
+      }
+    }
+    saved.told[run.id] = text;
     save();
   }
 
   async function called(link: Link, paperclipRun: string, taskId: string): Promise<void> {
     const issue = await task(link, taskId);
     if (issue?.assigneeAgentId !== link.agentId || link.signal.aborted) return;
-    const latest = store.listRuns().find((run) => run.source?.taskId === issue.id);
+    const issueId = id(issue.id, 'a task');
+    const latest = store.listRuns().find((run) => run.source?.taskId === issueId);
     const over = latest !== undefined && TERMINAL_STATES.includes(latest.state);
-    if (over && saved.told[latest.id] !== STATUS[latest.state]) {
+    if (over && saved.told[latest.id] !== comment(latest.state)) {
       await finished(link, paperclipRun);
       return tell(link, latest);
     }
     if (!latest || over) {
-      const title = String(issue.title ?? '').trim().slice(0, TITLE_LIMIT);
-      const description = String(issue.description ?? '');
+      const title = String(issue.title ?? '').trim().slice(0, TITLE_LIMIT).toWellFormed();
+      const description = String(issue.description ?? '').toWellFormed();
       const wrong = !title ? 'the title is empty'
         : description.length > DESCRIPTION_LIMIT ? `the description is longer than ${DESCRIPTION_LIMIT} characters`
         : null;
       if (wrong) {
         await finished(link, paperclipRun);
-        return handOver(link, issue.id, { status: 'in_review', comment: `Factory: no run was started, ${wrong}.` });
+        return handOver(link, issueId, { status: 'in_review', comment: `${OURS}no run was started, ${wrong}.` });
       }
-      const source = { kind: 'paperclip' as const, taskId: String(issue.id), label: String(issue.identifier ?? issue.id) };
+      const label = String(issue.identifier ?? issueId).slice(0, LABEL_LIMIT).toWellFormed();
+      const source = { kind: 'paperclip' as const, taskId: issueId, label };
       engine.createRun({ title, description, source });
     }
     await finished(link, paperclipRun);
-    await handOver(link, issue.id);
+    await handOver(link, issueId);
   }
 
   /** A restart between our answer and the hand-over leaves an open run's task with the agent: hand it over. */
@@ -148,7 +182,12 @@ export function createTasks({ engine, store, saved, save }: { engine: Engine; st
         syncWaiting = false;
         for (const run of store.listRuns().reverse()) {
           if (link.signal.aborted) return;
-          await tell(link, run).catch(report(link)); // one failed write does not hold back the others
+          const failure = `${run.id} ${comment(run.state)}`;
+          // One failed write does not hold back the others.
+          await tell(link, run).then(() => logged.delete(failure), (error: unknown) => {
+            if (!logged.has(failure)) report(link)(error);
+            logged.add(failure);
+          });
         }
       });
     },

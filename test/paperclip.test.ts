@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { delimiter, dirname, join } from 'node:path';
@@ -17,6 +17,10 @@ import { cleanup, eventually, human, initRepo, makeConfig, node, processes, put,
 
 const token = 'ab'.repeat(32);
 const WAIT = 20_000;
+/** Everything written to stderr through the console, by all tests at once. */
+const said: string[] = [];
+const toStderr = console.error;
+console.error = (...args: unknown[]) => { said.push(args.join(' ')); toStderr(...args); };
 
 /** A data folder with the fake installed as Paperclip. */
 function dataFolder(t: TestContext, fake: object = {}): string {
@@ -33,9 +37,9 @@ function noneLeft(t: TestContext, data: string) {
 }
 
 /** The connection behind the real server, with a store whose runs the test moves itself. */
-async function connect(t: TestContext, data: string, startMs?: number) {
+async function connect(t: TestContext, data: string, options: { startMs?: number; handoverMs?: number; db?: string } = {}) {
   noneLeft(t, data);
-  const store = openStore(':memory:');
+  const store = openStore(options.db ?? ':memory:');
   const config = makeConfig('/unused');
   const listeners = new Set<(id: string) => void>();
   const notify = (id: string) => { for (const listener of listeners) listener(id); };
@@ -47,12 +51,12 @@ async function connect(t: TestContext, data: string, startMs?: number) {
       return run;
     },
   } as unknown as Engine;
-  const paperclip = createPaperclip({ dataDir: data, engine, store, startMs });
+  const paperclip = createPaperclip({ dataDir: data, engine, store, ...options });
   const connections = { subscribe: () => () => {} } as never;
   const server = createServer({ engine, store, config, connections, paperclip, webDir: data, token });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  cleanup(t, async () => { await paperclip.stop(); server.close(); server.closeAllConnections(); store.close(); });
+  cleanup(t, async () => { await paperclip.stop(); server.close(); server.closeAllConnections(); try { store.close(); } catch { /* closed by the test */ } });
   paperclip.boot(address);
 
   const app = async (path: string, body?: unknown) => {
@@ -71,7 +75,7 @@ async function connect(t: TestContext, data: string, startMs?: number) {
   const issue = async (id: string) => (await fake()).issues.find((i: any) => i.id === id);
   const patches = async (id: string) => (await fake()).patches.filter((p: any) => p.issueId === id);
   const handedOver = (id: string) => eventually('handed over', WAIT, async () => (await issue(id)).assigneeUserId === 'local-board');
-  const told = (id: string, status: string) => eventually(`told ${status}`, WAIT, async () => (await patches(id)).findLast((p: any) => p.status)?.status === status);
+  const told = (id: string, status: string) => eventually(`told ${status}`, WAIT, async () => (await patches(id)).findLast((p: any) => p.comment)?.status === status);
   const runs = () => store.listRuns();
   const move = (run: Run, ...events: RunEvent[]) => {
     for (const event of events) assert.ok(store.apply(run.id, event, transition, config, new Date().toISOString()).ok, event.type);
@@ -125,7 +129,7 @@ describe('paperclip', { concurrency: 4 }, () => {
     delete env.__CF_USER_TEXT_ENCODING; // macOS adds it itself
     assert.deepEqual(Object.keys(env).sort(), ['DO_NOT_TRACK', 'HOME', 'LANG', 'PAPERCLIP_HOME', 'PAPERCLIP_HTTP_ADAPTER_PRIVATE_ENDPOINT_ALLOWLIST', 'PAPERCLIP_NO_BROWSER', 'PAPERCLIP_TELEMETRY_DISABLED', 'PATH', 'PORT']);
     assert.equal(env.HOME, join(folder, 'home'));
-    assert.equal(env.PATH.split(delimiter)[0], dirname(node));
+    assert.equal(env.PATH, [dirname(node), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(delimiter));
     assert.equal(env.PAPERCLIP_HTTP_ADAPTER_PRIVATE_ENDPOINT_ALLOWLIST, m.address);
 
     const db = await m.fake();
@@ -179,9 +183,9 @@ describe('paperclip', { concurrency: 4 }, () => {
     assert.match((await m.patches(first.issueId)).at(-1).comment, /approve it in Hyperfactory/i);
     m.move(run!, ...published);
     await m.told(first.issueId, 'done');
-    const written = (await m.patches(first.issueId)).filter((p: any) => p.status);
+    const written = (await m.patches(first.issueId)).filter((p: any) => p.comment);
     assert.deepEqual(written.map((p: any) => p.status), ['in_progress', 'in_review', 'done']);
-    assert.ok(written.every((p: any) => p.comment));
+    assert.ok(written.every((p: any) => p.status));
 
     // Assigned again after the end: a second run.
     await m.assign({ issueId: first.issueId });
@@ -216,7 +220,7 @@ describe('paperclip', { concurrency: 4 }, () => {
     // A deleted task is ignored, and its run is left alone.
     await m.fake('/set', { issues: [] });
     m.move(m.runs()[0]!, ...built);
-    await eventually('noted', WAIT, () => m.saved().told[m.runs()[0]!.id] === 'in_review');
+    await eventually('noted', WAIT, () => /approval/.test(m.saved().told[m.runs()[0]!.id] ?? ''));
     assert.equal(m.runs()[0]!.state, 'AWAITING_APPROVAL');
   });
 
@@ -231,7 +235,7 @@ describe('paperclip', { concurrency: 4 }, () => {
     m.move(run, ...built, ...published);
     await m.assign({ issueId: a.issueId });
     await new Promise((done) => setTimeout(done, 800));
-    assert.deepEqual([m.saved().told[run.id], run.id === m.runs()[0]!.id, m.runs().length], ['in_progress', true, 1]);
+    assert.deepEqual([m.saved().told[run.id], run.id === m.runs()[0]!.id, m.runs().length], ['Factory: working on it.', true, 1]);
     await m.fake('/set', { failWrites: false });
     await m.assign({ issueId: a.issueId });
     await m.told(a.issueId, 'done');
@@ -365,12 +369,167 @@ describe('paperclip', { concurrency: 4 }, () => {
 
   test('not ready in time: failed, and nothing is left', async (t) => {
     const data = dataFolder(t, { health: false, stubborn: true });
-    const m = await connect(t, data, 1500);
+    const m = await connect(t, data, { startMs: 1500 });
     await m.app('/api/paperclip/on', {});
     assert.equal(await m.raw('POST', {}, '{}'), 503);
     await m.reaches('failed');
     assert.equal(m.paperclip.status().detail, 'Paperclip did not get ready in time.');
     await eventually('all gone', WAIT, () => left(data).length === 0);
+  });
+
+  test('a description and a label are well-formed, and the label is cut', async (t) => {
+    const m = await connect(t, dataFolder(t, { identifier: `${'L'.repeat(99)}\u{1F600}` }));
+    await m.on();
+    await m.handedOver((await m.assign({ title: 'x\ud800', description: 'd\udc00' })).issueId);
+    const [run] = m.runs();
+    assert.deepEqual([run!.title, run!.description, run!.source!.label], ['x\ufffd', 'd\ufffd', `${'L'.repeat(99)}\ufffd`]);
+  });
+
+  test('switched off although paperclip.json cannot be written: stopped, and the error is reported', async (t) => {
+    const data = dataFolder(t);
+    const m = await connect(t, data);
+    await m.on();
+    mkdirSync(join(data, 'paperclip.json.tmp'));
+    assert.equal((await m.app('/api/paperclip/off', {})).status, 500);
+    await m.reaches('off');
+    assert.deepEqual(left(data), []);
+  });
+
+  test('written but not noted: the same comment is not written twice, and the status is set', async (t) => {
+    const data = dataFolder(t);
+    const db = join(dirname(data), 'factory.db');
+    let m = await connect(t, data, { db });
+    await m.on();
+    const a = await m.assign({ title: 'a', description: '' });
+    await m.handedOver(a.issueId);
+    await m.told(a.issueId, 'in_progress');
+    m.move(m.runs()[0]!, ...built);
+    await m.told(a.issueId, 'in_review');
+    const before = (await m.fake()).comments;
+    await m.paperclip.stop();
+    m.store.close();
+
+    // As if we had stopped before noting it, and someone had moved the task since.
+    put(data, { 'paperclip.json': JSON.stringify({ ...m.saved(), told: {} }) });
+    const inside = JSON.parse(readFileSync(join(data, 'paperclip/db.json'), 'utf8'));
+    inside.issues[0].status = 'todo';
+    put(data, { 'paperclip/db.json': JSON.stringify(inside) });
+    m = await connect(t, data, { db });
+    await m.reaches('on');
+    await eventually('noted', WAIT, () => Object.keys(m.saved().told).length === 1);
+    assert.deepEqual((await m.fake()).comments, before);
+    assert.equal((await m.issue(a.issueId)).status, 'in_review');
+  });
+
+  test('from awaiting approval to needing attention is told; a task given back to the agent keeps the state', async (t) => {
+    const m = await connect(t, dataFolder(t));
+    await m.on();
+    const a = await m.assign({ title: 'a', description: '' });
+    await m.handedOver(a.issueId);
+    const run = m.runs()[0]!;
+    m.move(run, ...built);
+    await m.told(a.issueId, 'in_review');
+    await m.assign({ issueId: a.issueId });
+    await m.handedOver(a.issueId);
+    assert.equal((await m.issue(a.issueId)).status, 'in_review');
+    // The only allowed try is used up, so a rejection needs a person.
+    m.move(run, { type: 'reject', actor: human, comment: 'no' });
+    assert.equal(m.runs()[0]!.state, 'NEEDS_ATTENTION');
+    await eventually('told again', WAIT, async () => (await m.patches(a.issueId)).at(-1).comment === 'Factory: this run needs your attention in Hyperfactory.');
+  });
+
+  test('its database gets a free port at each start, also before the first; the rest of its config is kept', async (t) => {
+    const data = dataFolder(t);
+    const file = join(data, 'paperclip/instances/default/config.json');
+    const config = () => JSON.parse(readFileSync(file, 'utf8'));
+    const m = await connect(t, data);
+    await m.on();
+    const first = config();
+    assert.equal(first.database.embeddedPostgresDataDir, join(data, 'paperclip/instances/default/db'));
+    assert.notEqual(first.database.embeddedPostgresPort, 54329);
+    assert.notEqual(String(first.database.embeddedPostgresPort), new URL(m.paperclip.status().url!).port);
+    await m.app('/api/paperclip/off', {});
+    await m.reaches('off');
+    put(data, { 'paperclip/instances/default/config.json': JSON.stringify({ ...first, theirs: 1, database: { ...first.database, embeddedPostgresPort: 54329 } }) });
+    await m.on();
+    assert.notEqual(config().database.embeddedPostgresPort, 54329);
+    assert.equal(config().theirs, 1);
+  });
+
+  test('it stops by itself: its last output is shown, without our secret', async (t) => {
+    const data = dataFolder(t);
+    const m = await connect(t, data);
+    await m.on();
+    const secret = (await m.fake()).agents.at(-1).adapterConfig.headers['x-factory-secret'];
+    assert.equal(await m.raw('POST', { 'x-factory-secret': `${secret}x` }, '{}'), 401);
+    await m.fake('/die', {});
+    await m.reaches('failed');
+    assert.match(said.join('\n'), /the header was \[key removed\]\nlast words/);
+    assert.ok(!said.join('\n').includes(secret));
+  });
+
+  test('a redirect is not followed, and a reply without a usable id saves no company', async (t) => {
+    for (const fake of [{ redirect: true }, { companyId: '' }, { companyId: '../agents' }]) {
+      const data = dataFolder(t, fake);
+      const m = await connect(t, data);
+      await m.app('/api/paperclip/on', {});
+      await m.reaches('failed');
+      assert.equal(m.saved().companyId, null, JSON.stringify(fake));
+    }
+  });
+
+  test('a refused write is logged once, not at every change of any run', async (t) => {
+    const m = await connect(t, dataFolder(t));
+    await m.on();
+    const a = await m.assign({ title: 'a', description: '' });
+    await m.handedOver(a.issueId);
+    await m.told(a.issueId, 'in_progress');
+    const [first] = m.runs();
+    m.move(first!, ...built);
+    await m.told(a.issueId, 'in_review');
+    // Nobody has the task now, and the run goes back to work: the real one refuses that.
+    const { issues } = await m.fake();
+    Object.assign(issues[0], { assigneeAgentId: null, assigneeUserId: null });
+    await m.fake('/set', { issues });
+    m.move(first!, { type: 'reject', actor: human, comment: 'no' }, { type: 'retry', actor: human });
+    assert.equal(m.runs()[0]!.state, 'QUEUED');
+    for (let n = 0; n < 3; n++) {
+      const other = await m.assign({ title: `b${n}`, description: '' });
+      await m.told(other.issueId, 'in_progress');
+    }
+    assert.equal(said.filter((line) => line.includes('422')).length, 1, said.join('\n'));
+  });
+
+  test('a call of about 900 KB is accepted', async (t) => {
+    const m = await connect(t, dataFolder(t));
+    await m.on();
+    const agent = (await m.fake()).agents.at(-1);
+    const body = JSON.stringify({ agentId: agent.id, runId: 'r', context: { issueId: 'i', more: 'x'.repeat(900_000) } });
+    assert.equal(await m.raw('POST', agent.adapterConfig.headers, body), 200);
+  });
+
+  test('four calls at once for one task make one run', async (t) => {
+    const m = await connect(t, dataFolder(t));
+    await m.on();
+    await m.fake('/set', { hold: true });
+    const a = await m.assign({ title: 'a', description: '' });
+    const agent = (await m.fake()).agents.at(-1);
+    const body = JSON.stringify({ agentId: agent.id, runId: 'unknown-run', context: { issueId: a.issueId } });
+    assert.deepEqual(await Promise.all([1, 2, 3, 4].map(() => m.raw('POST', agent.adapterConfig.headers, body))), [200, 200, 200, 200]);
+    await m.fake('/set', { hold: false, runs: {} });
+    await m.handedOver(a.issueId);
+    await m.told(a.issueId, 'in_progress');
+    assert.equal(m.runs().length, 1);
+  });
+
+  test('a run of Paperclip that never ends: handed over after the limit', async (t) => {
+    const m = await connect(t, dataFolder(t), { handoverMs: 600 });
+    await m.on();
+    await m.fake('/set', { hold: true });
+    const from = Date.now();
+    const a = await m.assign({ title: 'a', description: '' });
+    await m.handedOver(a.issueId);
+    assert.ok(Date.now() - from >= 600);
   });
 
   for (const how of ['SIGTERM', 'SIGKILL'] as const) test(`${how} of the service leaves neither Paperclip nor its database`, async (t) => {

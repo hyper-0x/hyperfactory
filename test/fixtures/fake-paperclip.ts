@@ -8,14 +8,14 @@ import { join } from 'node:path';
 
 const dir = process.argv[process.argv.indexOf('--data-dir') + 1]!;
 const read = (name: string, otherwise: any) => (existsSync(join(dir, name)) ? JSON.parse(readFileSync(join(dir, name), 'utf8')) : otherwise);
-const mode: { health?: boolean; exit?: boolean; stubborn?: boolean } = read('../fake.json', {}); // beside our folder, which a first start moves away
+const mode: { health?: boolean; exit?: boolean; stubborn?: boolean; companyId?: string; redirect?: boolean; identifier?: string } = read('../fake.json', {}); // beside our folder, which a first start moves away
 writeFileSync(join(dir, 'seen.json'), JSON.stringify({ args: process.argv.slice(2), env: process.env }));
 if (mode.exit) process.exit(3);
 
 // The database: in our process group, as Postgres is. A stubborn one needs SIGKILL.
 spawn(process.execPath, ['-e', `${mode.stubborn ? "process.on('SIGTERM', () => {});" : ''} setInterval(() => {}, 1000)`, `database-of-${dir}`], { stdio: 'ignore' });
 
-const db = read('db.json', { companies: [], agents: [], issues: [], patches: [], runs: {}, early: 0, failWrites: false, hold: false });
+const db = read('db.json', { companies: [], agents: [], issues: [], patches: [], comments: [], runs: {}, early: 0, failWrites: false, hold: false });
 // As the real one after a restart: a run that was going is lost.
 for (const run of Object.values<any>(db.runs)) if (run.status === 'running') run.status = 'failed';
 const save = () => writeFileSync(join(dir, 'db.json'), JSON.stringify(db));
@@ -23,7 +23,7 @@ const save = () => writeFileSync(join(dir, 'db.json'), JSON.stringify(db));
 async function assign(input: { issueId?: string; title?: string; description?: string; to?: string | null }) {
   const agent = db.agents.at(-1);
   let issue = db.issues.find((i: any) => i.id === input.issueId);
-  if (!issue) db.issues.push((issue = { id: randomUUID(), identifier: `HYP-${db.issues.length + 1}`, title: input.title, description: input.description, status: 'todo' }));
+  if (!issue) db.issues.push((issue = { id: randomUUID(), identifier: mode.identifier ?? `HYP-${db.issues.length + 1}`, title: input.title, description: input.description, status: 'todo' }));
   Object.assign(issue, { assigneeAgentId: input.to === undefined ? agent.id : input.to, assigneeUserId: null, status: 'in_progress' });
   const runId = randomUUID();
   db.runs[runId] = { status: 'running', issueId: issue.id };
@@ -36,17 +36,25 @@ async function assign(input: { issueId?: string; title?: string; description?: s
 }
 
 async function route(method: string, path: string, body: any): Promise<[number, unknown]> {
-  const [, , kind, id, sub] = path.split('/');
+  const [, , kind, id, sub] = path.split('?')[0]!.split('/');
   if (kind === 'health') return [mode.health === false ? 503 : 200, {}];
+  if (mode.redirect && kind === 'companies' && method === 'POST') return [307, {}];
+  if (kind === 'elsewhere') return [201, { id: 'followed' }];
   if (kind === 'test') {
     if (method === 'GET') return [200, db];
+    // It says what it was told in confidence, and stops.
+    if (id === 'die') {
+      console.log(`the header was ${db.agents.at(-1).adapterConfig.headers['x-factory-secret']}\nlast words`);
+      setTimeout(() => process.exit(7), 50);
+      return [200, {}];
+    }
     if (id === 'assign') return [200, await assign(body)];
     Object.assign(db, body);
     save();
     return [200, {}];
   }
   if (kind === 'companies' && !id) {
-    const company = { id: randomUUID(), ...body };
+    const company = { id: mode.companyId ?? randomUUID(), ...body };
     db.companies.push(company);
     save();
     return [201, company];
@@ -73,10 +81,15 @@ async function route(method: string, path: string, body: any): Promise<[number, 
   const issue = db.issues.find((i: any) => i.id === id);
   if (issue && sub === 'runs') return [200, Object.values(db.runs).filter((r: any) => r.issueId === id)];
   if (!issue) return [404, {}];
+  if (method === 'GET' && sub === 'comments') return [200, db.comments.filter((c: any) => c.issueId === id).reverse()];
   if (method === 'GET') return [200, issue];
   if (db.failWrites) return [500, {}];
   // Handing over while the call still runs blocks the real one.
   if ('assigneeAgentId' in body && Object.values(db.runs).some((r: any) => r.issueId === id && r.status === 'running')) db.early++;
+  // As the real one: work in progress needs someone to do it.
+  const after = { ...issue, ...body };
+  if (after.status === 'in_progress' && !after.assigneeAgentId && !after.assigneeUserId) return [422, {}];
+  if (body.comment) db.comments.push({ issueId: id, body: body.comment });
   Object.assign(issue, body, { comment: undefined });
   db.patches.push({ issueId: id, ...body });
   save();
@@ -87,6 +100,6 @@ http.createServer((req, res) => {
   let text = '';
   req.on('data', (d) => { text += d; }).on('end', async () => {
     const [status, value] = await route(req.method!, req.url!, text ? JSON.parse(text) : undefined);
-    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+    res.writeHead(status, { 'content-type': 'application/json', ...(status === 307 ? { location: '/api/elsewhere' } : {}) }).end(JSON.stringify(value));
   });
 }).listen(Number(process.env.PORT), '127.0.0.1');

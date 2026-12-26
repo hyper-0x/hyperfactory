@@ -6,13 +6,18 @@ import type { AddressInfo } from 'node:net';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Engine, PaperclipStatus, Store } from '../contract.ts';
-import { run } from '../engine/process.ts';
-import { api, ok, type Api } from './api.ts';
+import { redact } from '../connections/redact.ts';
+import { LOG_LIMIT, run } from '../engine/process.ts';
+import { api, ID, id, ok, type Api } from './api.ts';
+import { setDatabasePort } from './config.ts';
 import { openState } from './state.ts';
 import { createTasks, type Link } from './tasks.ts';
 
 const START_MS = 120_000;
-const ID = /^[A-Za-z0-9-]{1,100}$/;
+/** Where Paperclip finds the system's programs; the user's own PATH is not its business. */
+const SYSTEM_PATH = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+/** How much of its output is shown when it stops by itself. */
+const LAST_LINES = 20;
 const UNREADABLE = 'The file paperclip.json in the data folder cannot be read.';
 
 /** A refusal the server can answer with: its status and a message that is safe to show. */
@@ -40,14 +45,14 @@ export interface PaperclipService {
   call(body: unknown): void;
 }
 
-export function createPaperclip(options: { dataDir: string; engine: Engine; store: Store; startMs?: number }): PaperclipService {
+export function createPaperclip(options: { dataDir: string; engine: Engine; store: Store; startMs?: number; handoverMs?: number }): PaperclipService {
   const dataDir = resolve(options.dataDir);
   const installed = join(dataDir, 'tools', 'paperclip', 'node_modules');
   const program = join(installed, '.bin', 'paperclipai');
   const folder = join(dataDir, 'paperclip');
   const state = openState(dataDir);
   const { saved, save } = state;
-  const tasks = createTasks({ engine: options.engine, store: options.store, saved, save });
+  const tasks = createTasks({ engine: options.engine, store: options.store, saved, save, handoverMs: options.handoverMs });
   const listeners = new Set<() => void>();
   let phase: 'off' | 'starting' | 'on' | 'stopping' | 'failed' = 'off';
   let detail: string | null = null;
@@ -85,7 +90,7 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
   async function prepare(call: Api, secret: string, signal: AbortSignal): Promise<string> {
     const company = saved.companyId ? await call('GET', `/companies/${saved.companyId}`) : null;
     if (!company || company.status === 404) {
-      saved.companyId = ok(await call('POST', '/companies', { name: 'Hyperfactory' }), 'making the company').id;
+      saved.companyId = id(ok(await call('POST', '/companies', { name: 'Hyperfactory' }), 'making the company')?.id, 'the company');
       save();
     } else ok(company, 'reading the company');
     const adapterConfig = {
@@ -99,7 +104,7 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       ok(await call('PATCH', `/agents/${saved.agentId}`, { adapterConfig }), 'updating the agent');
     } else {
       const agent = { name: 'Factory', role: 'engineer', adapterType: 'http', adapterConfig };
-      saved.agentId = ok(await call('POST', `/companies/${saved.companyId}/agents`, agent), 'making the agent').id;
+      saved.agentId = id(ok(await call('POST', `/companies/${saved.companyId}/agents`, agent), 'making the agent')?.id, 'the agent');
       save();
     }
     // A new agent is not called until Paperclip has finished preparing it.
@@ -130,10 +135,11 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       }
       mkdirSync(join(folder, 'home'), { recursive: true });
       const port = await freePort();
+      setDatabasePort(folder, await freePort());
       abort.signal.throwIfAborted();
       // Its whole environment: it never sees the user's sign-ins or keys.
       const env = {
-        PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter),
+        PATH: [dirname(process.execPath), ...SYSTEM_PATH].join(delimiter),
         LANG: process.env.LANG ?? 'en_US.UTF-8',
         HOME: join(folder, 'home'),
         PAPERCLIP_HOME: folder,
@@ -145,7 +151,13 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       };
       const command = [program, 'onboard', '--yes', '--no-install-service', '--bind', 'loopback', '--data-dir', folder];
       // Its own process group, with its database in it; the watchdog kills the group if we are killed.
-      gone = run(command, { cwd: folder, replaceEnv: env, signal: abort.signal }).then(() => fail('Paperclip stopped by itself.'));
+      gone = run(command, { cwd: folder, replaceEnv: env, signal: abort.signal }).then(({ log }) => {
+        if (abort.signal.aborted) return;
+        const lines = redact(log, current.secret).trimEnd().split('\n');
+        if (log.length >= LOG_LIMIT) lines.shift(); // cut in the middle, so perhaps in the middle of the secret
+        console.error(`factory paperclip: it stopped by itself; its last output:\n${lines.slice(-LAST_LINES).join('\n')}`);
+        fail('Paperclip stopped by itself.');
+      });
 
       const url = `http://127.0.0.1:${port}`;
       const call = api(url, abort.signal);
@@ -193,11 +205,11 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       const { state: now } = status();
       if (now === 'off' || now === 'missing') throw new PaperclipError(409, `Paperclip is ${now === 'off' ? 'off' : 'not installed'}`);
       saved.enabled = false;
-      save();
       if (now !== 'stopping') {
         set('stopping');
         void end().then(() => set('off'));
       }
+      save(); // after the stop has begun: a file that cannot be written must not keep it running
       return status();
     },
 

@@ -44,7 +44,7 @@ async function connect(t: TestContext) {
   const fake = async (path = '', body?: unknown) => (await fetch(`${paperclip.status().url}/api/test${path}`, body ? { method: 'POST', body: JSON.stringify(body) } : {})).json() as Promise<any>;
   const assign = (input: object) => fake('/assign', input) as Promise<{ issueId: string; runId: string }>;
   const issue = async (id: string) => (await fake()).issues.find((i: any) => i.id === id);
-  const written = async (id: string) => (await fake()).patches.filter((p: any) => p.issueId === id && p.status).map((p: any) => p.status);
+  const written = async (id: string) => (await fake()).patches.filter((p: any) => p.issueId === id && p.comment).map((p: any) => p.status);
   const handedOver = (id: string) => eventually('handed over', WAIT, async () => (await issue(id)).assigneeUserId === 'local-board');
   const secret = async () => (await fake()).agents.at(-1).adapterConfig.headers['x-factory-secret'] as string;
   const call = async (withSecret: string, body: object) => (await fetch(`${address}/paperclip/call`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', 'x-factory-secret': withSecret } })).status;
@@ -138,7 +138,7 @@ describe('paperclip, from the rules', { concurrency: 4 }, () => {
     assert.equal(await m.call(await m.secret(), {}), 400);
   });
 
-  test('a long title is cut between characters, not inside one', { todo: 'cut by UTF-16 units: half an emoji is left at the end' }, async (t) => {
+  test('a long title is cut between characters, not inside one', async (t) => {
     const m = await connect(t);
     await m.on();
     await m.handedOver((await m.assign({ title: `a${'😀'.repeat(150)}`, description: '' })).issueId);
