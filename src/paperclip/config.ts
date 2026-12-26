@@ -3,15 +3,15 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-export function setDatabasePort(folder: string, port: number): void {
+/** False: the file is there but cannot be read. Then it is left as it is. */
+export function setDatabasePort(folder: string, port: number): boolean {
   const home = join(folder, 'instances', 'default');
   const file = join(home, 'config.json');
   let config: any;
   try {
     config = JSON.parse(readFileSync(file, 'utf8'));
   } catch (error) {
-    // Not one we can read: it is Paperclip's to deal with.
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
     // Before the first start: the folders its own setup would name, all inside ours.
     config = {
       $meta: { version: 1, updatedAt: new Date().toISOString(), source: 'onboard' },
@@ -26,9 +26,10 @@ export function setDatabasePort(folder: string, port: number): void {
       secrets: { localEncrypted: { keyFilePath: join(home, 'secrets', 'master.key') } },
     };
   }
-  if (typeof config?.database !== 'object' || config.database === null) return;
+  if (typeof config?.database !== 'object' || config.database === null) return false;
   config.database.embeddedPostgresPort = port;
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(`${file}.tmp`, JSON.stringify(config, null, 2), { mode: 0o600 });
   renameSync(`${file}.tmp`, file);
+  return true;
 }

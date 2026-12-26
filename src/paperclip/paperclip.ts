@@ -2,7 +2,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { createServer } from 'node:net';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Server } from 'node:net';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Engine, PaperclipStatus, Store } from '../contract.ts';
@@ -19,6 +19,7 @@ const SYSTEM_PATH = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 /** How much of its output is shown when it stops by itself. */
 const LAST_LINES = 20;
 const UNREADABLE = 'The file paperclip.json in the data folder cannot be read.';
+const UNREADABLE_SETTINGS = "Paperclip's own settings file cannot be read.";
 
 /** A refusal the server can answer with: its status and a message that is safe to show. */
 export class PaperclipError extends Error {
@@ -134,9 +135,9 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
         renameSync(folder, `${folder}-unfinished-${new Date().toISOString().replace(/[:.]/g, '-')}`);
       }
       mkdirSync(join(folder, 'home'), { recursive: true });
-      const port = await freePort();
-      setDatabasePort(folder, await freePort());
+      const [port, databasePort] = await twoFreePorts();
       abort.signal.throwIfAborted();
+      if (!setDatabasePort(folder, databasePort)) return fail(UNREADABLE_SETTINGS);
       // Its whole environment: it never sees the user's sign-ins or keys.
       const env = {
         PATH: [dirname(process.execPath), ...SYSTEM_PATH].join(delimiter),
@@ -167,9 +168,9 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       const agentId = await prepare(call, current.secret, abort.signal);
       abort.signal.throwIfAborted();
       current.url = url;
-      current.link = { api: call, agentId, signal: abort.signal };
+      current.link = { api: call, companyId: saved.companyId!, agentId, signal: abort.signal };
       set('on');
-      tasks.resume(current.link); // first: a task handed over is not called again for what it is told
+      tasks.arrive(current.link); // before anything is told
       tasks.sync(current.link);
     } catch (error) {
       if (abort.signal.aborted) return;
@@ -249,13 +250,15 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
   };
 }
 
-function freePort(): Promise<number> {
-  return new Promise((done, failed) => {
+/** Both are held until both are known, so they are never the same. */
+async function twoFreePorts(): Promise<[number, number]> {
+  const hold = () => new Promise<Server>((done, failed) => {
     const server = createServer();
     server.once('error', failed);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address() as AddressInfo;
-      server.close(() => done(port));
-    });
+    server.listen(0, '127.0.0.1', () => done(server));
   });
+  const servers = [await hold(), await hold()] as const;
+  const ports = servers.map((server) => (server.address() as AddressInfo).port) as [number, number];
+  await Promise.all(servers.map((server) => new Promise((done) => server.close(done))));
+  return ports;
 }

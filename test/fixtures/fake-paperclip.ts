@@ -36,7 +36,9 @@ async function assign(input: { issueId?: string; title?: string; description?: s
 }
 
 async function route(method: string, path: string, body: any): Promise<[number, unknown]> {
-  const [, , kind, id, sub] = path.split('?')[0]!.split('/');
+  const [address, search] = path.split('?');
+  const [, , kind, id, sub] = address!.split('/');
+  const query = new URLSearchParams(search);
   if (kind === 'health') return [mode.health === false ? 503 : 200, {}];
   if (mode.redirect && kind === 'companies' && method === 'POST') return [307, {}];
   if (kind === 'elsewhere') return [201, { id: 'followed' }];
@@ -62,6 +64,11 @@ async function route(method: string, path: string, body: any): Promise<[number, 
   if (kind === 'companies' && !sub) {
     const company = db.companies.find((c: any) => c.id === id);
     return company ? [200, company] : [404, {}];
+  }
+  if (kind === 'companies' && sub === 'issues') {
+    const from = Number(query.get('offset'));
+    const mine = db.issues.filter((i: any) => i.assigneeAgentId === query.get('assigneeAgentId'));
+    return [200, mine.slice(from, from + Number(query.get('limit')))];
   }
   if (kind === 'companies' && method === 'GET') return [200, db.agents.filter((a: any) => a.companyId === id)];
   if (kind === 'companies') {

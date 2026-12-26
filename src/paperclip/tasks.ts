@@ -7,6 +7,10 @@ import type { Saved } from './state.ts';
 
 const HANDOVER_MS = 10_000;
 const STILL_RUNNING = ['queued', 'running', 'scheduled_retry'];
+/** At start-up these are left alone: over, or not to be started yet. Paperclip never calls for a backlog task. */
+const NOT_WAITING = ['done', 'cancelled', 'backlog', 'blocked'];
+/** The most tasks one request lists. */
+const PAGE = 1000;
 const TITLE_LIMIT = 200;
 const DESCRIPTION_LIMIT = 20_000;
 const LABEL_LIMIT = 100;
@@ -37,6 +41,7 @@ function comment(state: RunState): string {
 /** One connection to a running Paperclip. `signal` ends it. */
 export interface Link {
   api: Api;
+  companyId: string;
   agentId: string;
   signal: AbortSignal;
 }
@@ -118,14 +123,15 @@ export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_
     save();
   }
 
-  async function called(link: Link, paperclipRun: string, taskId: string): Promise<void> {
+  /** A task that may ask for a run. `settled` waits for Paperclip to be done with what it is doing on it. */
+  async function called(link: Link, taskId: string, settled: () => Promise<void>): Promise<void> {
     const issue = await task(link, taskId);
     if (issue?.assigneeAgentId !== link.agentId || link.signal.aborted) return;
     const issueId = id(issue.id, 'a task');
     const latest = store.listRuns().find((run) => run.source?.taskId === issueId);
     const over = latest !== undefined && TERMINAL_STATES.includes(latest.state);
     if (over && saved.told[latest.id] !== comment(latest.state)) {
-      await finished(link, paperclipRun);
+      await settled();
       return tell(link, latest);
     }
     if (!latest || over) {
@@ -135,42 +141,44 @@ export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_
         : description.length > DESCRIPTION_LIMIT ? `the description is longer than ${DESCRIPTION_LIMIT} characters`
         : null;
       if (wrong) {
-        await finished(link, paperclipRun);
+        await settled();
         return handOver(link, issueId, { status: 'in_review', comment: `${OURS}no run was started, ${wrong}.` });
       }
       const label = String(issue.identifier ?? issueId).slice(0, LABEL_LIMIT).toWellFormed();
       const source = { kind: 'paperclip' as const, taskId: issueId, label };
       engine.createRun({ title, description, source });
     }
-    await finished(link, paperclipRun);
+    await settled();
     await handOver(link, issueId);
   }
 
-  /** A restart between our answer and the hand-over leaves an open run's task with the agent: hand it over. */
-  async function resume(link: Link): Promise<void> {
-    const seen = new Set<string>();
-    for (const { source, state } of store.listRuns()) { // newest first
-      if (!source || seen.has(source.taskId) || link.signal.aborted) continue;
-      seen.add(source.taskId);
-      if (TERMINAL_STATES.includes(state)) continue;
-      try {
-        if ((await task(link, source.taskId))?.assigneeAgentId !== link.agentId) continue;
-        await ended(link, `/issues/${source.taskId}/runs`, (runs) => !runs.some(running));
-        await handOver(link, source.taskId);
-      } catch (error) {
-        report(link)(error); // one task does not hold back the others
-      }
+  /** A stop may have fallen between an answer and its run or its hand-over: each task still with the agent counts as called. */
+  async function arrive(link: Link): Promise<void> {
+    const open: string[] = [];
+    // All pages first: handing over takes a task off this list.
+    for (let offset = 0; ; offset += PAGE) {
+      const query = `assigneeAgentId=${link.agentId}&limit=${PAGE}&offset=${offset}`;
+      const page = ok(await link.api('GET', `/companies/${link.companyId}/issues?${query}`), 'listing tasks') as { id?: unknown; status?: unknown }[];
+      open.push(...page.filter((t) => !NOT_WAITING.includes(String(t.status))).map((t) => String(t.id)));
+      if (page.length < PAGE) break;
+    }
+    for (const taskId of open) {
+      if (link.signal.aborted) return;
+      // Nobody told us Paperclip's run: wait until none of the task's is going.
+      const settled = () => ended(link, `/issues/${taskId}/runs`, (runs) => !runs.some(running));
+      // One task does not hold back the others.
+      await Promise.resolve().then(() => called(link, id(taskId, 'a task'), settled)).catch(report(link));
     }
   }
 
   return {
-    resume(link: Link): void {
-      queue(link, () => resume(link));
+    arrive(link: Link): void {
+      queue(link, () => arrive(link));
     },
 
     called(link: Link, paperclipRun: string, taskId: string): void {
       queue(link, async () => {
-        if (!link.signal.aborted) await called(link, paperclipRun, taskId);
+        if (!link.signal.aborted) await called(link, taskId, () => finished(link, paperclipRun));
       });
     },
 
