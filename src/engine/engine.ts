@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseReview } from '../core/guards.ts';
@@ -17,6 +17,8 @@ const SYSTEM: Actor = { kind: 'system', name: 'engine' };
 const ABORT_GRACE_MS = 5000;
 const REVIEW_OUTPUT_LIMIT = 1_000_000;
 const REASON_LIMIT = 2000;
+/** How long queued runs wait before a project that could not be read is tried again. */
+const RETRY_MS = 30_000;
 /** All that a check sees of the factory's environment, so no key reaches it. */
 const CHECK_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM'];
 
@@ -25,8 +27,8 @@ interface Job {
   abort: AbortController;
 }
 
-export function createEngine(options: { store: Store; config: FactoryConfig; worker: Worker; dataDir: string }): Engine {
-  const { store, config, worker } = options;
+export function createEngine(options: { store: Store; config: FactoryConfig; worker: Worker; dataDir: string; retryMs?: number }): Engine {
+  const { store, config, worker, retryMs = RETRY_MS } = options;
   const worktrees = join(resolve(options.dataDir), 'worktrees');
   const temps = join(resolve(options.dataDir), 'tmp');
   // Our own repository for the project, made once a start.
@@ -51,6 +53,10 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
   let pumping = false;
   let pumpAgain = false;
   const enter = createGate();
+  /** Why queued runs cannot start, and the next try. */
+  let unread: string | null = null;
+  let again: NodeJS.Timeout | undefined;
+  const firstQueued = () => store.listRuns().findLast((r) => r.state === 'QUEUED');
 
   const now = () => new Date().toISOString();
 
@@ -87,6 +93,15 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     }
   }
 
+  function wait(why: string | null): void {
+    clearTimeout(again);
+    if (why !== null) again = setTimeout(pump, retryMs);
+    if (why === unread) return;
+    unread = why;
+    const run = firstQueued();
+    if (run) notify(run.id);
+  }
+
   /** Starts queued runs while there are free slots. Only one fill runs at a time. */
   function pump(): void {
     if (!running) return;
@@ -114,14 +129,18 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       queue = new AbortController();
       const wanted = AbortSignal.any([halt.signal, queue.signal]);
       // A fetch that fails is made again by the run's first stage, which then says why.
-      let unread: string | undefined;
-      const baseSha = await takeBase(await ownRepo(), config.baseBranch, wanted)
-        .catch(() => revParse(config.repoPath, `refs/heads/${config.baseBranch}`))
-        .catch((error: unknown) => {
-          unread = error instanceof Error ? error.message : String(error);
-          // Only a run that has started can fail, and it starts with a commit: this one stands for none.
-          return '0'.repeat(40);
-        });
+      let baseSha: string;
+      try {
+        baseSha = await takeBase(await ownRepo(), config.baseBranch, wanted).catch(() =>
+          revParse(config.repoPath, `refs/heads/${config.baseBranch}`),
+        );
+      } catch (error) {
+        console.error('factory engine:', error);
+        const what = existsSync(config.repoPath) ? `the base branch "${config.baseBranch}" of the project cannot be read` : 'the folder of the project is not there';
+        if (running) wait(`Queued runs wait, because ${what}; the factory tries again by itself.`);
+        return;
+      }
+      if (running) wait(null);
       // No await from here to apply, so the slot count cannot go stale.
       const runs = store.listRuns();
       if (!running || runs.filter((r) => ACTIVE_STATES.includes(r.state)).length >= config.maxActiveRuns) return;
@@ -135,8 +154,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
         worktreePath: join(worktrees, next.id),
       });
       if (!started.ok) return;
-      if (unread === undefined) drive(next.id);
-      else apply(next.id, { type: 'failed', actor: SYSTEM, attempt: started.run.attempt, reason: `the project could not be read: ${unread}` });
+      drive(next.id);
     }
   }
 
@@ -336,6 +354,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
 
     async stop() {
       running = false;
+      clearTimeout(again);
       halt.abort();
       for (const job of jobs.values()) job.abort.abort('stop');
       while (pending.size) await Promise.all(pending);
@@ -373,6 +392,8 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       const { text, cut } = await diff(await ownRepo(), run.baseSha, run.headSha);
       return cut ? `${text}\n[diff cut: only the first ${DIFF_LIMIT} characters are shown]` : text;
     },
+
+    waiting: () => (firstQueued() ? unread : null),
 
     subscribe(listener) {
       listeners.add(listener);

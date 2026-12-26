@@ -36,6 +36,8 @@ const OFF = [
   'submodule.recurse=false',
   // A graph file can say that a commit has another tree than it has.
   'core.commitGraph=false',
+  // Commits and fetches write one list of refs: wait for the other instead of failing.
+  'reftable.lockTimeout=60000',
 ].flatMap((setting) => ['-c', setting]);
 
 /** Faults that old projects really have and that put neither content nor names in doubt. */
@@ -50,20 +52,47 @@ const OLD_FAULTS = [
 
 const UPDATE = "update Apple's command line tools, or install a newer git";
 
+const otherCase = (name: string) => name.replace(/[a-z]/gi, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+
+/** Whether the disk that has, or will have, `path` takes two cases of a name for one. Writes nothing. */
+function ignoresCase(path: string): boolean {
+  let at = path;
+  while (!existsSync(at)) at = dirname(at);
+  // A name inside the folder is on its disk; the folder's own name may be on the disk above a mount.
+  const inside = readdirSync(at).map((name) => join(at, name));
+  for (let above = at; above !== dirname(above); above = dirname(above)) inside.push(above);
+  for (const found of inside) {
+    const name = basename(found);
+    if (otherCase(name) === name) continue;
+    const other = lstatSync(join(dirname(found), otherCase(name)), { throwIfNoEntry: false });
+    return other?.ino === lstatSync(found).ino;
+  }
+  return true;
+}
+
 /**
  * Refuses a git that is too old. Ref names are files by default, and a disk that does not tell `Release`
  * from `release` then takes one branch for the other: ours keeps them in tables (git 2.45), or needs a disk
  * that does tell them apart.
  */
 async function refFormat(made: string): Promise<string[]> {
-  const version = await line(made, ['version']);
+  const version = await ask('/', ['version']);
   const [, major, minor] = /(\d+)\.(\d+)/.exec(version) ?? [];
   const at = Number(major) * 1000 + Number(minor);
   // 2.40: `check-attr --source`.
   if (!(at >= 2040)) throw new Error(`${clean(version)} is too old, git 2.40 or newer is needed: ${UPDATE}`);
+  const apart = !ignoresCase(made);
+  const oneName = 'the disk of the data folder takes "Release" and "release" for one name';
+  // A repository of ours that is there keeps its format: git does not change it.
+  const tables = existsSync(join(made, 'reftable'));
+  if (!tables && existsSync(join(made, 'refs/heads'))) {
+    if (apart) return at >= 2045 ? ['--ref-format=files'] : [];
+    throw new Error(`${oneName}, and ${made} keeps branch names as files: delete that folder, which loses the runs not yet published`);
+  }
   if (at >= 2045) return ['--ref-format=reftable'];
-  if (!existsSync(join(dirname(made), basename(made).toUpperCase()))) return [];
-  throw new Error(`the disk of the data folder takes "Release" and "release" for one name, so git 2.45 or newer is needed: ${UPDATE}`);
+  if (tables) throw new Error(`${clean(version)} cannot read ${made}, which a newer git made: ${UPDATE}`);
+  if (apart) return [];
+  throw new Error(`${oneName}, so git 2.45 or newer is needed: ${UPDATE}`);
 }
 
 function exec(cwd: string, args: string[], signal?: AbortSignal, maxStdout?: number, more?: { env?: Record<string, string>; input?: string; ms?: number }) {
@@ -88,6 +117,16 @@ export function git(cwd: string, ...args: string[]): Promise<string> {
 
 export async function revParse(cwd: string, ref: string, signal?: AbortSignal): Promise<string> {
   return (await must(cwd, ['rev-parse', '--verify', `${ref}^{commit}`], signal)).trim();
+}
+
+/** A first question to the project: a failure says that git could not read it, not what it is. */
+async function ask(project: string, args: string[]): Promise<string> {
+  const failed = (why: string) => new Error(`git could not read this folder: ${clean(why.trim())}`);
+  const result = await exec(project, args).catch((error: unknown) => {
+    throw failed(error instanceof Error ? error.message : String(error));
+  });
+  if (result.exitCode !== 0) throw failed(result.log);
+  return result.stdout.replace(/\n$/, '');
 }
 
 /** Untrusted text for a message: one line, printable, short. */
@@ -130,7 +169,7 @@ const realOrNothing = (path: string): string | undefined => {
  */
 async function assertOwnGitFolder(project: string): Promise<void> {
   const dot = lstatSync(join(project, '.git'), { throwIfNoEntry: false });
-  const gitDir = realpathSync.native(await line(project, ['rev-parse', '--absolute-git-dir']));
+  const gitDir = realpathSync.native(await ask(project, ['rev-parse', '--absolute-git-dir']));
   const here = realpathSync.native(project);
   const redirected = existsSync(join(gitDir, 'commondir'));
   // No `.git`: the project is a bare repository.
@@ -138,7 +177,7 @@ async function assertOwnGitFolder(project: string): Promise<void> {
   if (dot?.isFile()) {
     if (redirected) {
       const back = readFileSync(join(gitDir, 'gitdir'), 'utf8').replace(/\n$/, '');
-      const common = realpathSync.native(await line(project, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
+      const common = realpathSync.native(await ask(project, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
       if (dirname(gitDir) === join(common, 'worktrees') && realOrNothing(resolve(gitDir, back)) === join(here, '.git')) return;
     } else {
       for (let above = dirname(here); above !== dirname(above); above = dirname(above)) {
@@ -157,17 +196,16 @@ function hasLinks(path: string): boolean {
 }
 
 /** The project's own `info/attributes` and `info/exclude`, so that the copies ignore and filter what it does. */
-function takeInfo(common: string, git: string): void {
-  mkdirSync(join(git, 'info'));
-  for (const name of ['attributes', 'exclude']) {
+function infoFiles(common: string): string[] {
+  return ['attributes', 'exclude'].filter((name) => {
     const from = join(common, 'info', name);
     const stat = lstatSync(from, { throwIfNoEntry: false });
-    if (!stat) continue;
+    if (!stat) return false;
     if (!lstatSync(dirname(from)).isDirectory() || !stat.isFile() || stat.size > 1_000_000) {
       throw new Error(`the project's info/${name} must be a plain file of at most 1 MB`);
     }
-    copyFileSync(from, join(git, 'info', name));
-  }
+    return true;
+  });
 }
 
 /** The project's settings of these names, with where each comes from. */
@@ -175,7 +213,7 @@ async function settingsIn(project: string, names: string, signal?: AbortSignal) 
   const listed = await exec(project, ['config', '--show-scope', '-z', '--get-regexp', names], signal);
   // 1: there is none. Anything else than a whole list could hide one.
   if (listed.exitCode !== 0 && listed.exitCode !== 1) {
-    throw new Error(`the project's git settings cannot be read: ${clean(listed.log.trim())}`);
+    throw new Error(`git could not read this folder: its settings cannot be read (${clean(listed.log.trim())})`);
   }
   // Pairs of scope and "name\nvalue".
   const fields = listed.stdout.split('\0');
@@ -213,25 +251,57 @@ async function assertNoOwnFilters(project: string): Promise<void> {
   }
 }
 
-/** Makes our repository for the project, or writes its settings anew. Branches and commits in it stay. */
-export async function openRepo(project: string, dataDir: string): Promise<Repo> {
+/** What a git of ours that was killed leaves behind, and what every later one would stop at. */
+function removeLocks(git: string): void {
+  for (const folder of ['', 'reftable', 'refs']) {
+    if (!existsSync(join(git, folder))) continue;
+    for (const name of readdirSync(join(git, folder), { recursive: folder === 'refs', encoding: 'utf8' })) {
+      if (name.endsWith('.lock')) rmSync(join(git, folder, name), { force: true });
+    }
+  }
+}
+
+/** All that is refused about the project and this git, and what our repository for it is made from. */
+async function examine(project: string, dataDir: string) {
   await assertOwnGitFolder(project);
+  const name = createHash('sha256').update(realpathSync.native(project)).digest('hex').slice(0, 16);
+  const made = join(resolve(dataDir), 'git', `${name}.git`);
+  // First: an old git may not know what is asked below.
+  const refs = await refFormat(made);
   if (await tip(project, [], 'refs/heads/factory')) {
     throw new Error('the project has a branch called "factory", so no branch factory/<run> can be made in it: rename it');
   }
   await assertNoOwnFilters(project);
-  const common = await line(project, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  const format = await line(project, ['rev-parse', '--show-object-format']);
-  const name = createHash('sha256').update(realpathSync.native(project)).digest('hex').slice(0, 16);
-  const repo = { project, common, git: join(resolve(dataDir), 'git', `${name}.git`) };
+  const common = await ask(project, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const format = await ask(project, ['rev-parse', '--show-object-format']);
+  return { repo: { project, common, git: made }, format, refs, info: infoFiles(common) };
+}
+
+/**
+ * Throws what `openRepo` would refuse, in the same sentences, and writes nothing. `dataDir` need not exist
+ * yet. For whoever lets a person choose a project.
+ */
+export async function checkProject(project: string, dataDir: string): Promise<void> {
+  await examine(project, dataDir);
+}
+
+/**
+ * Makes our repository for the project, or writes its settings anew. Branches and commits in it stay.
+ * Only for the one factory of this data folder, before it runs git in it: whoever calls holds the store,
+ * whose lock allows no second one, and the watchdog has ended the git of one that died. So a lock file in
+ * it is nobody's.
+ */
+export async function openRepo(project: string, dataDir: string): Promise<Repo> {
+  const { repo, format, refs, info } = await examine(project, dataDir);
   mkdirSync(repo.git, { recursive: true });
-  const refs = await refFormat(repo.git);
+  removeLocks(repo.git);
   // Without these `init` starts them over.
   for (const made of ['config', 'HEAD', 'info', 'objects/info/alternates']) rmSync(join(repo.git, made), { recursive: true, force: true });
   await must(repo.git, ['init', '-q', '--bare', '--template=', `--object-format=${format}`, ...refs, repo.git]);
-  takeInfo(common, repo.git);
+  mkdirSync(join(repo.git, 'info'));
+  for (const name of info) copyFileSync(join(repo.common, 'info', name), join(repo.git, 'info', name));
   // git-lfs finds the large files the project has, and asks no address for more, whatever `.lfsconfig` says.
-  const large = join(common, 'lfs');
+  const large = join(repo.common, 'lfs');
   if (!hasLinks(large)) await must(repo.git, ours(repo, 'config', 'lfs.storage', large));
   await must(repo.git, ours(repo, 'config', 'lfs.url', 'none://the-factory-fetches-nothing'));
   return repo;
@@ -304,7 +374,6 @@ export function takeIn(
 ): Promise<void> {
   const ref = `refs/heads/${branch}`;
   return fetching(repo, signal, async () => {
-    if (/^0+$/.test(baseSha)) throw new Error('this run has no base commit, because the project could not be read when it started: create a new run');
     if (headSha && (await tip(repo.git, ours(repo), ref)) && (await hasCommit(repo, headSha))) return;
     try {
       await fetchAll(repo, signal);

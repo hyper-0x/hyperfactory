@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import type { Run, RunEvent, Store } from '../src/contract.ts';
@@ -151,18 +151,44 @@ describe('queue', () => {
     assert.equal(order.length, 7);
   });
 
-  test('a base branch that cannot be read fails the run with the reason, and a later run starts', async (t) => {
+  test('a base branch that cannot be read leaves the run QUEUED and says why; a new run tries again', async (t) => {
     const f = makeFactory(t, { config: { baseBranch: 'later' } });
     const run = await f.go();
-    assert.equal(run.state, 'NEEDS_ATTENTION');
-    assert.match(run.reason!, /the project could not be read: .*/);
+    assert.equal(run.state, 'QUEUED');
+    assert.match(f.engine.waiting()!, /^Queued runs wait, because the base branch "later" of the project cannot be read/);
     git(f.repo, 'branch', 'later', 'main');
     const second = f.engine.createRun({ title: 'second', description: '' });
     await f.engine.idle();
-    assert.equal(f.get(second.id).state, 'AWAITING_APPROVAL', f.get(second.id).reason ?? '');
-    await f.engine.act(run.id, { type: 'retry' }, human);
-    await f.engine.idle();
-    assert.match(f.get(run.id).reason ?? f.get(run.id).state, /create a new run/);
+    assert.deepEqual([f.get(run.id).state, f.get(second.id).state, f.engine.waiting()], ['AWAITING_APPROVAL', 'AWAITING_APPROVAL', null]);
+  });
+
+  test('a project folder that is away for a moment fails nothing: the engine tries again by itself', async (t) => {
+    const repo = initRepo(join(tempDir(t), 'repo'));
+    const f = makeFactory(t, { repo });
+    const engine = createEngine({ store: f.store, config: f.config, worker: makeWorker(), dataDir: f.dataDir, retryMs: 100 });
+    cleanup(t, () => engine.stop());
+    let heard = 0;
+    engine.subscribe(() => { heard++; });
+    await engine.start();
+    renameSync(repo, `${repo}-away`);
+    const run = engine.createRun({ title: 't', description: '' });
+    await engine.idle();
+    assert.equal(f.get(run.id).state, 'QUEUED');
+    assert.match(engine.waiting()!, /the folder of the project is not there/);
+    assert.equal(heard, 2, 'the new run, and that it waits');
+    renameSync(`${repo}-away`, repo);
+    for (let i = 0; f.get(run.id).state !== 'AWAITING_APPROVAL'; i++) {
+      assert.ok(i < 600, f.get(run.id).reason ?? f.get(run.id).state);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(engine.waiting(), null);
+  });
+
+  test('a waiting run can be cancelled', async (t) => {
+    const f = makeFactory(t, { config: { baseBranch: 'later' } });
+    const run = await f.go();
+    assert.ok((await f.engine.act(run.id, { type: 'cancel' }, human)).ok);
+    assert.deepEqual([f.get(run.id).state, f.engine.waiting()], ['CANCELLED', null]);
   });
 
   test('subscribers hear of the new run and of every saved event, until they leave; one that throws does no harm', async (t) => {

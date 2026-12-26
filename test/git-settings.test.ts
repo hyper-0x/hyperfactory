@@ -354,9 +354,9 @@ test('a tool\'s git may use no address, fetches nothing, and waits for nobody', 
   const p = project(t);
   const seen = join(p.root, 'seen');
   const names = ['GIT_ALLOW_PROTOCOL', 'GIT_NO_LAZY_FETCH', 'GIT_TERMINAL_PROMPT', 'GIT_PAGER', 'GIT_EDITOR'];
-  const worker = claude(t, `fs.writeFileSync(${JSON.stringify(seen)}, [...${JSON.stringify(names)}.map((n) => process.env[n]), git('config', 'core.hooksPath').trim(), git('config', 'core.fsmonitor').trim(), git('config', 'diff.ignoreSubmodules').trim()].join(' '));`);
+  const worker = claude(t, `fs.writeFileSync(${JSON.stringify(seen)}, [...${JSON.stringify(names)}.map((n) => process.env[n]), git('config', 'core.hooksPath').trim(), git('config', 'core.fsmonitor').trim(), git('config', 'diff.ignoreSubmodules').trim(), git('config', 'reftable.lockTimeout').trim()].join(' '));`);
   await makeFactory(t, { repo: p.repo, worker }).go();
-  assert.equal(readFileSync(seen, 'utf8'), 'none 1 0 cat : /dev/null false all');
+  assert.equal(readFileSync(seen, 'utf8'), 'none 1 0 cat : /dev/null false all 60000');
 });
 
 test('no kept output is without a limit', async () => {
