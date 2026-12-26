@@ -59,9 +59,12 @@ function Has($line) { Check "says: $line" ($text -match "(?m)^$line\r?$") }
 $bytes = [IO.File]::ReadAllText("$kit\1-look.ps1")
 Check 'script has Windows line ends' ($bytes -match "`r`n" -and $bytes -notmatch "(?<!`r)`n")
 Check 'script is plain ASCII' ($bytes -notmatch '[^\x00-\x7f]')
-# The promise that no program is started, held against the source without its comments.
-$code = (Get-Content "$kit\1-look.ps1" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
-Check 'script starts no program' ($code -notmatch '(?i)Start-Process|Invoke-Expression|Invoke-CimMethod|Diagnostics\.Process|(^|[;|({&]\s*)(wsl|wsl\.exe|dism|bcdedit|cmd)(\s|$)|&\s*[''"$][^{\r\n]*\.exe')
+# The promise that no program is started: every command the script runs is one of these, none of them a program.
+$allowed = 'Cim', 'Feature', 'ForEach-Object', 'Get-ChildItem', 'Get-CimInstance', 'Get-Content', 'Get-Item', 'Get-ItemProperty', 'Get-Process', 'Get-Service', 'Has-Service', 'Join-Path', 'Look', 'New-Object', 'Processes', 'Reg', 'Remove-Names', 'Select-Object', 'Set-Content', 'Short', 'Sort-Object', 'Test-Path', 'Title', 'Where-Object', 'Write-Host', 'YesNo'
+$tree = [Management.Automation.Language.Parser]::ParseFile("$kit\1-look.ps1", [ref]$null, [ref]$null)
+$used = @($tree.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $name = $_.GetCommandName(); if ($name) { $name } else { "computed: $($_.Extent.Text)" } } | Sort-Object -Unique)
+$extra = @($used | Where-Object { $allowed -notcontains $_ -and $_ -ne 'computed: & $read' })
+Check "script starts no program $($extra -join ', ')" (-not $extra)
 
 # 1. A fresh machine: WSL there, nothing imported.
 Look 'before anything is imported'
