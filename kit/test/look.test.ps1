@@ -53,6 +53,17 @@ Check 'script is plain ASCII' ($bytes -notmatch '[^\x00-\x7f]')
 $code = (Get-Content "$kit\1-look.ps1" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
 Check 'script starts no program' ($code -notmatch '(?i)Start-Process|Invoke-Expression|Invoke-CimMethod|Diagnostics\.Process|(^|[;|({&]\s*)(wsl|wsl\.exe|dism|bcdedit|cmd)(\s|$)|&\s*[''"$][^{]*\.exe')
 
+# What do reads of this kind start by themselves? Shown with the on-demand service stopped.
+foreach ($what in 'nothing', 'features', 'files and services') {
+    Stop-Service TrustedInstaller -Force; Start-Sleep 5
+    switch ($what) {
+        'features' { Get-CimInstance -Query "SELECT InstallState FROM Win32_OptionalFeature WHERE Name='VirtualMachinePlatform'" | Out-Null }
+        'files and services' { Get-Service vmms, vmcompute, LxssManager, WSLService -ErrorAction SilentlyContinue | ForEach-Object { "  service there: $($_.Name) $($_.Status)" }; "  sandbox file: $(Test-Path "$env:SystemRoot\System32\WindowsSandbox.exe")" }
+    }
+    Start-Sleep 5
+    "after reading $what, TrustedInstaller is $((Get-Service TrustedInstaller).Status)"
+}
+
 # 1. A fresh machine: WSL there, nothing imported.
 Look 'before anything is imported'
 Has 'Linux systems of this Windows account: 0'
@@ -85,7 +96,7 @@ Check 'the busy Linux system still runs' (-not $busy.HasExited -and (wsl.exe --l
 
 # 3. An ordinary user without administrator rights.
 '---- as an ordinary user'
-$password = "Aa1!$([guid]::NewGuid().ToString('N').Substring(0, 12))"
+$password = "Aa1!$([guid]::NewGuid().ToString('N').Substring(0, 10))"
 net.exe user kitlook $password /add | Out-Null
 $folder = 'C:\kitlook'
 New-Item -ItemType Directory $folder | Out-Null
