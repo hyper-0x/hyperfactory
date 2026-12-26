@@ -160,3 +160,7 @@ Paperclip runs unmodified as a second program on this computer. **It may only as
 GET /api/events also sends `data: {"paperclip": true}` when the status changes.
 
 **Known limit:** in its no-login mode any program of this user can use Paperclip, so it could also ask for a run. Agents and checks cannot: our sandbox refuses them this computer's addresses. Newer Paperclip versions can require a credential (`PAPERCLIP_LOCAL_OPERATOR_CREDENTIAL`); use it when we move to one.
+
+## Mac app (scripts/package)
+
+`scripts/package/mac.sh` makes `Hyperfactory.app` for Apple chips in a `.dmg` from the committed state, and `scripts/package/check-mac.sh <dmg>` checks it. The app holds the window (`Contents/MacOS/hyperfactory`), the service (`Contents/Resources/service`: `package.json` and `src/`), its own Node and npm (`Contents/Resources/node`, version and SHA-256 fixed in the script) and the notices (`Contents/Resources/licenses`). Signed ad hoc only. **Nothing inside the app is ever written at run time**, so the window gives the service a data folder outside it. The computer needs git (Apple's command line tools).
