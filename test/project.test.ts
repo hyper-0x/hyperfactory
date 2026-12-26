@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { describe, test, type TestContext } from 'node:test';
+import { parseConfig } from '../src/core/guards.ts';
+import { git, initRepo, node, put, tempDir } from './helpers.ts';
+
+/** Runs src/project.ts as the desktop app does, with its own app data folder. */
+function factory(t: TestContext) {
+  const root = realpathSync.native(tempDir(t));
+  const appData = join(root, 'app data');
+  const call = (args: string[], input?: unknown, env: NodeJS.ProcessEnv = {}) => {
+    const done = spawnSync(node, [join(import.meta.dirname, '../src/project.ts'), ...args], {
+      env: { PATH: process.env.PATH, HOME: root, FACTORY_APP_DATA: appData, ...env },
+      input: input === undefined ? '' : JSON.stringify(input),
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    assert.equal(done.status, 0, done.stderr);
+    assert.match(done.stdout, /^[^\n]*\n$/, 'one line');
+    return JSON.parse(done.stdout);
+  };
+  const look = (folder: string) => call(['look', folder]);
+  const save = (folder: string, more: object = {}) =>
+    call(['save'], { folder, baseBranch: 'main', checks: ['npm test'], protectedPaths: [], ...more });
+  return { root, appData, call, look, save };
+}
+
+const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));
+
+describe('look', { concurrency: 4 }, () => {
+  for (const name of ['with spaces', `it's "quoted"`, 'café-éàü', '-dash', '$(touch x);&']) {
+    test(`a project in a folder named ${name}`, (t) => {
+      const f = factory(t);
+      const repo = initRepo(join(f.root, name));
+      const seen = f.look(repo);
+      assert.deepEqual(seen, { ok: true, folder: repo, branches: ['main'], branch: 'main', checks: [], protectedPaths: [], saved: null });
+      const done = f.save(repo);
+      assert.equal(done.ok, true, done.why);
+      assert.ok(parseConfig(read(done.config)).ok);
+      assert.match(basename(dirname(done.config)), /^[a-z0-9-]+-[0-9a-f]{16}$/);
+      assert.equal(f.look(repo).saved, done.config);
+    });
+  }
+
+  test('not a folder, not a project, git\'s own folder', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'));
+    put(f.root, { 'plain/a': 'x' });
+    for (const [path, why] of [
+      [join(f.root, 'nope'), /not a folder/],
+      [join(repo, 'README.md'), /not a folder/],
+      ['relative', /not a folder/],
+      [join(f.root, 'plain'), /not a git project/],
+      [join(repo, '.git'), /git's own folder/],
+    ] as const) {
+      const seen = f.look(path);
+      assert.equal(seen.ok, false, path);
+      assert.match(seen.why, why);
+    }
+  });
+
+  test('a subfolder offers the top', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r x'));
+    const seen = f.look(join(repo, 'src'));
+    assert.equal(seen.ok, false);
+    assert.equal(seen.top, repo);
+    assert.equal(f.save(join(repo, 'src')).ok, false);
+  });
+
+  test('no commit yet', (t) => {
+    const f = factory(t);
+    mkdirSync(join(f.root, 'r'));
+    git(join(f.root, 'r'), 'init', '-q', '-b', 'main');
+    assert.match(f.look(join(f.root, 'r')).why, /no commit yet/);
+  });
+
+  test('a symlink is the folder it points to', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'));
+    symlinkSync(repo, join(f.root, 'link'));
+    assert.equal(f.look(join(f.root, 'link')).folder, repo);
+    assert.equal(f.save(join(f.root, 'link')).config, f.save(repo).config);
+  });
+
+  test('a linked worktree and a bare repository', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'));
+    git(repo, 'worktree', 'add', '-q', '-b', 'side', join(f.root, 'w'));
+    const tree = f.look(join(f.root, 'w'));
+    assert.equal(tree.folder, join(f.root, 'w'));
+    assert.equal(tree.branch, 'side');
+    assert.deepEqual(tree.branches.sort(), ['main', 'side']);
+    git(f.root, 'clone', '-q', '--bare', repo, join(f.root, 'bare.git'));
+    const bare = f.look(join(f.root, 'bare.git'));
+    assert.equal(bare.ok, true, bare.why);
+    assert.equal(bare.branch, 'main');
+  });
+
+  test('a detached HEAD takes main', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'));
+    git(repo, 'checkout', '-q', '--detach');
+    git(repo, 'branch', 'aaa');
+    assert.equal(f.look(repo).branch, 'main');
+  });
+
+  test('runs nothing the project names', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'));
+    const ran = join(f.root, 'ran');
+    const program = join(f.root, 'program.sh');
+    writeFileSync(program, `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o755 });
+    for (const key of ['core.fsmonitor', 'core.pager', 'core.sshCommand', 'core.editor']) git(repo, 'config', key, program);
+    mkdirSync(join(f.root, 'hooks'));
+    git(repo, 'config', 'core.hooksPath', join(f.root, 'hooks'));
+    assert.equal(f.look(repo).ok, true);
+    assert.equal(f.save(repo).ok, true);
+    assert.equal(existsSync(ran), false);
+  });
+
+  test('suggests checks by the files there', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'), { 'package.json': '{"scripts":{"test":"node --test"}}', 'Cargo.toml': '', 'go.mod': '' });
+    assert.deepEqual(f.look(repo).checks, ['npm test', 'cargo test', 'go test ./...']);
+    for (const pkg of ['{"scripts":{"test":"echo \\"Error: no test specified\\" && exit 1"}}', '{"scripts":{}}', 'not json', 'null']) {
+      const other = initRepo(join(f.root, `p${pkg.length}`), { 'package.json': pkg });
+      assert.deepEqual(f.look(other).checks, [], pkg);
+    }
+    const endless = initRepo(join(f.root, 'z'));
+    symlinkSync('/dev/zero', join(endless, 'package.json'));
+    symlinkSync('Cargo.toml', join(endless, 'Cargo.toml'));
+    assert.deepEqual(f.look(endless).checks, []);
+  });
+
+  test('without git it says what to do', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'));
+    const seen = f.call(['look', repo], undefined, { PATH: join(f.root, 'empty') });
+    assert.match(seen.why, /xcode-select --install/);
+  });
+});
+
+describe('save', { concurrency: 4 }, () => {
+  test('splits a check into words, never through a shell', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'));
+    const lines = ['npm   test', `sh -c "a && b"`, `node -e 'say("x y")'`, `echo $HOME;ls "it's" a"b c"d`];
+    const done = f.save(repo, { checks: [...lines, '  '] });
+    const commands = read(done.config).checks.map((c: { command: string[] }) => c.command);
+    assert.deepEqual(commands, [
+      ['npm', 'test'], ['sh', '-c', 'a && b'], ['node', '-e', 'say("x y")'], ['echo', '$HOME;ls', "it's", 'ab cd'],
+    ]);
+    // What the form shows reads back as the same commands.
+    const shown = f.look(repo).checks;
+    assert.deepEqual(read(f.save(repo, { checks: shown }).config).checks.map((c: { command: string[] }) => c.command), commands);
+    const awkward = ['x', `both "and' here`, 'two  spaces', ''.padEnd(1, '"')];
+    const file = read(done.config);
+    writeFileSync(done.config, JSON.stringify({ ...file, checks: [{ name: 'a', command: awkward }] }));
+    assert.deepEqual(read(f.save(repo, { checks: f.look(repo).checks }).config).checks, [{ name: 'a', command: awkward }]);
+  });
+
+  test('refuses in plain words and writes nothing', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'));
+    for (const [more, why] of [
+      [{ checks: [] }, /at least one check/],
+      [{ checks: ['  '] }, /at least one check/],
+      [{ checks: ['say "x'] }, /quote is not closed/],
+      [{ checks: ['say ""'] }, /empty part/],
+      [{ checks: ['a b', 'a  b'] }, /listed twice/],
+      [{ baseBranch: 'nope' }, /no branch/],
+      [{ baseBranch: '--all' }, /no branch/],
+      [{ protectedPaths: ['/etc'] }, /from the project's top folder/],
+      [{ protectedPaths: ['../x'] }, /from the project's top folder/],
+    ] as const) {
+      const done = f.save(repo, more);
+      assert.equal(done.ok, false, JSON.stringify(more));
+      assert.match(done.why, why);
+    }
+    assert.equal(existsSync(f.appData), false);
+  });
+
+  test('keeps the limits and names the person set, and writes nothing else', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'));
+    const first = f.save(repo, { protectedPaths: ['docs/', ' ', 'src/a.ts'] });
+    assert.deepEqual(read(first.config), {
+      repoPath: repo, baseBranch: 'main', checks: [{ name: 'npm test', command: ['npm', 'test'] }],
+      protectedPaths: ['docs/', 'src/a.ts'], maxAttempts: 3, maxActiveRuns: 2, stageTimeoutMs: 1_800_000,
+    });
+    writeFileSync(first.config, JSON.stringify({ ...read(first.config), maxAttempts: 7, checks: [{ name: 'Tests', command: ['npm', 'test'] }] }));
+    const before = readFileSync(first.config, 'utf8');
+    f.look(repo);
+    assert.equal(readFileSync(first.config, 'utf8'), before, 'looking changes nothing');
+    f.save(repo, { checks: ['npm test', 'Tests'] });
+    assert.equal(read(first.config).maxAttempts, 7);
+    assert.deepEqual(read(first.config).checks.map((c: { name: string }) => c.name), ['Tests', 'Tests (2)']);
+    assert.deepEqual(readdirSync(dirname(first.config)).sort(), ['config.json', 'data']);
+  });
+
+  test('a setup that cannot be used is not opened as it is', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'));
+    git(repo, 'branch', 'work');
+    const done = f.save(repo, { baseBranch: 'work' });
+    git(repo, 'branch', '-q', '-D', 'work');
+    const gone = f.look(repo);
+    assert.equal(gone.saved, null);
+    assert.equal(gone.branch, 'main');
+    assert.deepEqual(gone.checks, ['npm test']);
+    assert.match(gone.note, /work/);
+    writeFileSync(done.config, '{ half');
+    const damaged = f.look(repo);
+    assert.equal(damaged.saved, null);
+    assert.match(damaged.note, /cannot be read/);
+  });
+});

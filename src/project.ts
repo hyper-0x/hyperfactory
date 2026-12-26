@@ -1,0 +1,242 @@
+// What the desktop app asks about a project folder, and how it saves the person's choice (SPEC.md,
+// "Projects"). `look <folder>` and `save` (the choice as JSON on stdin) each print one line of JSON.
+// The app's data folder is FACTORY_APP_DATA. The folder may be hostile.
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { basename, delimiter, isAbsolute, join } from 'node:path';
+import { text } from 'node:stream/consumers';
+import { executable } from './connections/detect.ts';
+import { parseConfig } from './core/guards.ts';
+import { run } from './engine/process.ts';
+import type { FactoryConfig } from './contract.ts';
+
+const LIMITS = { maxAttempts: 3, maxActiveRuns: 2, stageTimeoutMs: 1_800_000 };
+const GIT_TIMEOUT_MS = 20_000;
+const FILE_LIMIT = 1_000_000;
+const NO_GIT = 'This Mac has no git yet. Open Terminal, run "xcode-select --install", finish the installation, then choose the folder again.';
+
+/** A reason the person is shown. */
+class No extends Error {
+  top: string | undefined;
+  constructor(why: string, top?: string) {
+    super(why);
+    this.top = top;
+  }
+}
+
+/** As careful as src/engine/git.ts: no hooks, no fsmonitor, no lazy fetch. Null when git says no. */
+async function git(folder: string, ...args: string[]) {
+  const command = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args];
+  const env = { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
+  const result = await run(command, { cwd: folder, env, keepStdout: true, maxStdout: FILE_LIMIT, signal: AbortSignal.timeout(GIT_TIMEOUT_MS) });
+  if (result.log.includes('dubious ownership')) throw new No('Git does not trust this folder, because another user owns it.');
+  return result.exitCode === 0 ? result.stdout.replace(/\n$/, '') : null;
+}
+
+/** Without Apple's command line tools, running /usr/bin/git opens an install dialog. So look first. */
+async function needGit() {
+  const found = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).map((d) => join(d, 'git')).find(executable);
+  if (!found) throw new No(NO_GIT);
+  if (found !== '/usr/bin/git' || process.platform !== 'darwin') return;
+  const tools = await run(['/usr/bin/xcode-select', '-p'], { cwd: '/', signal: AbortSignal.timeout(GIT_TIMEOUT_MS) });
+  if (tools.exitCode !== 0) throw new No(NO_GIT);
+}
+
+/** The folder as the file system spells it, if it is the top folder of a git project. */
+async function topFolder(folder: string): Promise<string> {
+  if (!isAbsolute(folder) || !statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new No('This is not a folder.');
+  await needGit();
+  const real = realpathSync.native(folder);
+  const where = await git(real, 'rev-parse', '--is-inside-work-tree', '--is-bare-repository', '--absolute-git-dir', '--show-prefix');
+  if (where === null) throw new No('This folder is not a git project. Choose a folder that git already tracks.');
+  const [inWorkTree, bare, gitDir = '', prefix] = where.split('\n');
+  if (inWorkTree === 'true') {
+    if (!prefix) return real;
+    const top = await git(real, 'rev-parse', '--show-toplevel');
+    throw new No(`This is a folder inside a project. Choose the project's top folder: ${top}`, top ?? undefined);
+  }
+  if (bare === 'true' && realpathSync.native(gitDir) === real) return real;
+  throw new No("This is inside git's own folder. Choose the project folder itself.");
+}
+
+/** A check as typed, split on spaces; quotes keep spaces together. Never a shell. */
+function words(line: string): string[] {
+  const all: string[] = [];
+  let word: string | null = null;
+  let quote = '';
+  for (const c of line) {
+    if (quote) {
+      if (c === quote) quote = '';
+      else word += c;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      word ??= '';
+    } else if (/\s/.test(c)) {
+      if (word !== null) all.push(word);
+      word = null;
+    } else word = (word ?? '') + c;
+  }
+  if (quote) throw new No(`A quote is not closed in this check: ${line}`);
+  if (word !== null) all.push(word);
+  return all;
+}
+
+/** The line that `words` reads back as this command. */
+const unwords = (command: string[]) =>
+  command
+    .map((w) => {
+      if (/^[^\s"']+$/.test(w)) return w;
+      if (!w.includes('"')) return `"${w}"`;
+      return w.split('"').map((part) => `"${part}"`).join(`'"'`);
+    })
+    .join(' ');
+
+/** A regular, small file in the project's top folder; anything else is as if it were not there. */
+function projectFile(folder: string, name: string): string | null {
+  try {
+    const path = join(folder, name);
+    const stat = statSync(path);
+    return stat.isFile() && stat.size <= FILE_LIMIT ? path : null;
+  } catch {
+    return null;
+  }
+}
+
+function suggestedChecks(folder: string): string[] {
+  const checks: string[] = [];
+  const pkg = projectFile(folder, 'package.json');
+  try {
+    const script: unknown = pkg && JSON.parse(readFileSync(pkg, 'utf8'))?.scripts?.test;
+    // What `npm init` writes is not a test.
+    if (typeof script === 'string' && script.trim() && !script.includes('no test specified')) checks.push('npm test');
+  } catch {
+    // A package.json that cannot be read suggests nothing.
+  }
+  if (projectFile(folder, 'Cargo.toml')) checks.push('cargo test');
+  if (projectFile(folder, 'go.mod')) checks.push('go test ./...');
+  return checks;
+}
+
+function appData(): string {
+  const folder = process.env.FACTORY_APP_DATA;
+  if (!folder || !isAbsolute(folder)) throw new Error('FACTORY_APP_DATA must be an absolute path');
+  return folder;
+}
+
+/** `<app data>/projects/<short readable name>-<hash of path>` */
+function projectFolder(folder: string): string {
+  const name = basename(folder).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'project';
+  return join(appData(), 'projects', `${name}-${createHash('sha256').update(folder).digest('hex').slice(0, 16)}`);
+}
+
+/** The config saved for this folder; 'damaged' if there is one that cannot be used. */
+function saved(folder: string): FactoryConfig | 'damaged' | null {
+  try {
+    const parsed = parseConfig(JSON.parse(readFileSync(join(projectFolder(folder), 'config.json'), 'utf8')));
+    return parsed.ok && parsed.config.repoPath === folder ? parsed.config : 'damaged';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'damaged';
+  }
+}
+
+const hasBranch = async (folder: string, branch: string) =>
+  (await git(folder, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`)) !== null;
+
+async function look(chosen: string) {
+  const folder = await topFolder(chosen);
+  const list = await git(folder, 'for-each-ref', '--count=500', '--format=%(refname)', 'refs/heads');
+  if (list === null) throw new No('Git cannot list the branches of this project.');
+  const branches = list.split('\n').filter(Boolean).map((ref) => ref.slice('refs/heads/'.length));
+  if (branches.length === 0) throw new No('This project has no commit yet. Make a first commit, then choose the folder again.');
+  const head = (await git(folder, 'symbolic-ref', '-q', 'HEAD'))?.slice('refs/heads/'.length);
+  const current = head && (await hasBranch(folder, head)) ? head : (['main', 'master'].find((b) => branches.includes(b)) ?? branches[0]!);
+  if (!branches.includes(current)) branches.unshift(current);
+
+  const old = saved(folder);
+  const config = old === 'damaged' ? null : old;
+  // Only a setup that still works is opened as it is.
+  const usable = config !== null && (await hasBranch(folder, config.baseBranch));
+  let note: string | undefined;
+  if (old === 'damaged') note = 'The saved setup of this project cannot be read. Saving replaces it.';
+  else if (config && !usable) note = `The base branch of the saved setup, ${config.baseBranch}, is not there any more.`;
+  return {
+    ok: true,
+    folder,
+    branches,
+    branch: usable ? config.baseBranch : current,
+    checks: config ? config.checks.map((c) => unwords(c.command)) : suggestedChecks(folder),
+    protectedPaths: config?.protectedPaths ?? [],
+    saved: usable ? join(projectFolder(folder), 'config.json') : null,
+    note,
+  };
+}
+
+interface Choice {
+  folder: string;
+  baseBranch: string;
+  checks: string[];
+  protectedPaths: string[];
+}
+
+const isList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+
+async function save(choice: Choice) {
+  if (typeof choice?.folder !== 'string' || typeof choice.baseBranch !== 'string' || !isList(choice.checks) || !isList(choice.protectedPaths)) {
+    throw new Error('not a choice');
+  }
+  const folder = await topFolder(choice.folder);
+  if (!(await hasBranch(folder, choice.baseBranch))) throw new No(`There is no branch "${choice.baseBranch}" with a commit in this project.`);
+  const old = saved(folder);
+  const before = old === 'damaged' ? null : old;
+
+  const checks: FactoryConfig['checks'] = [];
+  const names = new Set<string>();
+  const seen = new Set<string>();
+  for (const line of choice.checks.map((c) => c.trim()).filter(Boolean)) {
+    const command = words(line);
+    if (command.includes('')) throw new No(`A check cannot have an empty part: ${line}`);
+    const same = JSON.stringify(command);
+    if (seen.has(same)) throw new No(`The same check is listed twice: ${line}`);
+    seen.add(same);
+    // A name the person gave in the file stays with its command.
+    const wanted = before?.checks.find((c) => JSON.stringify(c.command) === same)?.name ?? line;
+    let name = wanted;
+    for (let i = 2; names.has(name); i++) name = `${wanted} (${i})`;
+    names.add(name);
+    checks.push({ name, command });
+  }
+  if (checks.length === 0) throw new No('Add at least one check: a command that tests the project.');
+
+  const protectedPaths = choice.protectedPaths.map((p) => p.trim()).filter(Boolean);
+  const outside = protectedPaths.find((p) => p.replace(/\/$/, '').split('/').some((part) => ['', '.', '..'].includes(part)));
+  if (outside !== undefined) {
+    throw new No(`Write protected files and folders from the project's top folder, such as "docs" or "src/keys.ts". This one is not: ${outside}`);
+  }
+
+  const { maxAttempts, maxActiveRuns, stageTimeoutMs } = before ?? LIMITS;
+  const parsed = parseConfig({ repoPath: folder, baseBranch: choice.baseBranch, checks, protectedPaths, maxAttempts, maxActiveRuns, stageTimeoutMs });
+  if (!parsed.ok) throw new No(`This setup cannot be saved: ${parsed.error}`);
+
+  const project = projectFolder(folder);
+  mkdirSync(join(project, 'data'), { recursive: true, mode: 0o700 });
+  const file = join(project, 'config.json');
+  // Written beside it first and then moved over it, so it is never half there.
+  writeFileSync(`${file}.${process.pid}.new`, `${JSON.stringify(parsed.config, null, 2)}\n`);
+  renameSync(`${file}.${process.pid}.new`, file);
+  return { ok: true, folder, config: file };
+}
+
+async function answer() {
+  const [what, folder = ''] = process.argv.slice(2);
+  if (what === 'look') return look(folder);
+  if (what === 'save') return save(JSON.parse(await text(process.stdin)));
+  throw new Error('use: look <folder>, or save with the choice on stdin');
+}
+
+const reply = await answer().catch((error: unknown) => {
+  if (error instanceof No) return { ok: false, why: error.message, top: error.top };
+  const why = error instanceof Error ? error.message : String(error);
+  return { ok: false, why: `The folder could not be read or saved: ${why}` };
+});
+process.stdout.write(`${JSON.stringify(reply)}\n`);
