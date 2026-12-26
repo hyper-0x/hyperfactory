@@ -1,8 +1,9 @@
 HYPERFACTORY TRIAL, STEP 1: a look at your computer
 
-It only looks. It changes nothing, downloads nothing, needs no administrator
-rights and starts no program and no Linux system. It takes under a minute.
-It writes one file, result.txt, in its own folder.
+It only looks. It changes nothing, downloads nothing, starts no other program
+itself and no Linux system. It takes under a minute and writes one file,
+result.txt, in its own folder.
+Use your everyday account. Do not run it "as administrator".
 
 1. Right-click the zip file, choose "Extract All", and open the new folder.
 2. Click the address bar of that window, type  powershell  and press Enter.
@@ -10,6 +11,6 @@ It writes one file, result.txt, in its own folder.
    powershell -NoProfile -ExecutionPolicy Bypass -File .\1-look.ps1
    This allows scripts for this one start only. Your settings stay as they are.
 4. Open result.txt, read it, and send it back.
-
-If Windows refuses to run it, send back the message it shows.
+If Windows refuses to run it, copy its message and send that. It may hold your
+user name: replace your name first, and do not send a screenshot.
 To remove everything: delete the folder and the zip file.

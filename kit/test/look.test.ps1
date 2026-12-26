@@ -69,7 +69,7 @@ Check "script starts no program $($extra -join ', ')" (-not $extra)
 # 1. A fresh machine: WSL there, nothing imported.
 Look 'before anything is imported'
 Has 'Linux systems of this Windows account: 0'
-Has 'WSL running now: no'
+Has 'WSL running now: none seen now \(WSL that is in use can be off while idle\)'
 Has 'settings file \.wslconfig: none'
 
 # 2. WSL in use, with names planted wherever the script reads.
@@ -115,6 +115,48 @@ Has 'WSL running now: yes'
 Check 'nothing was closed to an ordinary user but the lists Windows Server lacks' (@($text -split "`n" | Where-Object { $_ -match 'could not be read' -and $_ -notmatch 'virus scanners|Defender' }).Count -eq 0)
 
 Check 'Windows parts are the same as at the start' (-not (Compare-Object $featuresAtStart (Features)))
+
+# 4. States the runner is not in, brought about inside one PowerShell of their own.
+function LookWith($setup) {
+    Remove-Item "$kit\result.txt" -ErrorAction SilentlyContinue
+    $script:shown = (& $shell -NoProfile -ExecutionPolicy Bypass -Command "$setup; & '$kit\1-look.ps1'; exit `$LASTEXITCODE" | Out-String)
+    $script:code = $LASTEXITCODE
+    $script:text = if (Test-Path "$kit\result.txt") { Get-Content "$kit\result.txt" -Raw } else { '' }
+    $script:shown
+}
+
+'---- Docker Desktop installed for one user'
+$docker = "$env:LOCALAPPDATA\Programs\DockerDesktop"
+Check 'no Docker Desktop there before' (-not (Test-Path $docker))
+New-Item -ItemType Directory $docker | Out-Null
+LookWith '$null = 1'
+Has 'Docker Desktop: installed, not running'
+Remove-Item $docker
+
+'---- every CIM query fails'
+LookWith 'function Get-CimInstance { throw ''broken'' }'
+Has 'hypervisor running: unknown'
+Has 'virtualization on in firmware: unknown'
+Has 'second-level address translation: unknown'
+Has 'this computer is itself a virtual machine: unknown'
+Has 'memory, GB \(total, free now\): could not be read'
+Check 'a failed query is never "no" or 0 in that part' (($text -split '== WSL')[0] -replace 'run as administrator: \S+' -notmatch '(?m): (no|0|0, 0)\r?$')
+
+'---- accounts named like our own words'
+LookWith '$env:USERNAME = ''no''; $env:COMPUTERNAME = ''yes'''
+Has 'run as administrator: yes'
+Has 'Microsoft Defender real-time protection: no'
+Check 'nothing of our own words is removed' ($text -notmatch 'removed')
+
+'---- restricted PowerShell'
+LookWith '$ExecutionContext.SessionState.LanguageMode = ''ConstrainedLanguage'''
+Check 'stops with a plain sentence' ($code -eq 1 -and $shown -match 'restricted kind of PowerShell' -and -not $text)
+
+'---- result.txt cannot be written'
+LookWith 'function Set-Content { throw ''blocked'' }'
+Check 'shows the text and says so' ($code -eq 1 -and $shown -match 'HYPERFACTORY TRIAL' -and $shown -match 'could not be written')
+
+Check 'the guide is under 20 lines' (@(Get-Content "$kit\READ ME FIRST.txt").Count -lt 20)
 
 # A file of the same name that is not ours stays.
 Set-Content "$kit\result.txt" 'mine'
