@@ -151,7 +151,9 @@ jobs:
           export TMPDIR=/srv/factory-tests
           FACTORY_TEST_THROWAWAY=1 node --test test/refusal-linux.test.ts || true
           sudo mv /usr/bin/bwrap.real /usr/bin/bwrap || true
-          node --test test/sandbox-linux.test.ts || true
+          node --test test/sandbox-linux.test.ts test/process.test.ts || true
+          sudo apt-get install -y -q at cron
+          FACTORY_TEST_THROWAWAY=1 node --test test/attacks-linux.test.ts || true
 
   # Ubuntu 24.04 as it comes: the service must refuse to start, and say how to put it right.
   sandbox-refusal:

@@ -134,7 +134,7 @@ describe('the home folder', only, () => {
   test('the limit on crash files cannot be changed, up or down; other limits can', (t) => {
     const work = tempDir(t);
     const { stdout } = inside(work, ['/bin/bash', '-c', 'show() { grep -E "core file|open files" /proc/self/limits | tr -s " "; }; show; ulimit -c 0; echo $?; prlimit --core=0:0 --pid $$; echo $?; prlimit --core=unlimited:unlimited --pid $$; ulimit -n 100; show; prlimit --core --pid $$ --noheadings -o SOFT,HARD | tr -s " "']);
-    assert.match(stdout, /^Max core file size 1 1 bytes\nMax open files .*\n0\n0\nMax core file size 1 1 bytes\nMax open files 100 100 files\n *1 1\n$/);
+    assert.match(stdout, /^Max core file size 1 1 bytes \nMax open files .*\n0\n0\nMax core file size 1 1 bytes \nMax open files 100 100 files \n *1 1\n$/);
   });
 
   test('a folder in PATH that cannot be looked at is left out', (t) => {

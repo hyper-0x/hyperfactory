@@ -75,7 +75,7 @@ test('every reason not to start, and the way out of each', { skip: (!linux || !p
     assert.match(await start(t) ?? '', new RegExp(`/usr/bin/${program} is missing.*"${name}"`));
   });
   await t.test('a limit of 0 on crash files', async (t) => {
-    assert.match(await start(t, undefined, ['prlimit', '--core=0:0']) ?? '', /crash files .* LimitCORE=1/);
+    assert.match(await start(t, undefined, ['prlimit', '--core=0:0']) ?? '', /crash files .*LimitCORE=1/);
   });
   await t.test('a data folder where no socket can be made', async (t) => {
     const dir = tempDir(t);
