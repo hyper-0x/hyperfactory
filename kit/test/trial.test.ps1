@@ -72,7 +72,14 @@ if ($Case -eq 'from-nothing') {
     Check 'asked, and stopped on no' ($global:code -eq 3 -and $shown -match 'wsl.exe --install --no-distribution')
     Check 'still no WSL' (-not (Test-Path "$env:ProgramFiles\WSL\wsl.exe"))
     Trial '-Place', 'RealComputer', '-TestAnswers', 'begin=yes;turn-on=yes;sleep=no;clean-up=yes'
-    if ($global:code -ne 4) { 'what the command itself says:'; (& "$env:SystemRoot\System32\wsl.exe" --install --no-distribution 2>&1 | Out-String) -replace "`0", ''; "exit $LASTEXITCODE" }
+    if ($global:code -ne 4) {
+        'what this machine offers instead:'
+        $env:WSL_UTF8 = '1'; $ErrorActionPreference = 'Continue'
+        foreach ($more in @('--status'), @('--install', '--no-distribution'), @('--install', '--no-distribution', '--web-download'), @('--update')) {
+            "> wsl $more"; (& "$env:SystemRoot\System32\wsl.exe" @more 2>&1 | ForEach-Object { "$_" -replace "`0", '' }) -join "`n"; "exit $LASTEXITCODE; program there: $(Test-Path "$env:ProgramFiles\WSL\wsl.exe")"
+        }
+        $ErrorActionPreference = 'Stop'
+    }
     Check 'installed and asked for a restart' ($global:code -eq 4)
     Check 'the WSL program is there again' (Test-Path "$env:ProgramFiles\WSL\wsl.exe")
     '---- started again, without the restart a real computer may need'
