@@ -121,6 +121,33 @@ describe('look', { concurrency: 4 }, () => {
     assert.equal(existsSync(ran), false);
   });
 
+  /** A `git` first in PATH: it notes what it may fetch with, and can fail in place of the real one. */
+  function standIn(f: ReturnType<typeof factory>, then: string) {
+    const bin = join(f.root, 'bin');
+    const seen = join(f.root, 'seen');
+    mkdirSync(bin);
+    const real = spawnSync('/usr/bin/which', ['git'], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\necho "$GIT_ALLOW_PROTOCOL $GIT_NO_LAZY_FETCH" >> '${seen}'\n${then.replace('REAL', `'${real}'`)}\n`, { mode: 0o755 });
+    return { env: { PATH: `${bin}:${process.env.PATH}` }, seen: () => readFileSync(seen, 'utf8').trim().split('\n') };
+  }
+
+  test('git may fetch from nowhere', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'));
+    const git = standIn(f, 'exec REAL "$@"');
+    assert.equal(f.call(['look', repo], undefined, git.env).ok, true);
+    assert.equal(f.call(['save'], { folder: repo, baseBranch: 'main', checks: ['x'], protectedPaths: [] }, git.env).ok, true);
+    assert.deepEqual([...new Set(git.seen())], ['none 1']);
+  });
+
+  test('a git that fails is not called "no git project"', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'));
+    const seen = f.call(['look', repo], undefined, standIn(f, 'echo "fatal: unable to read tree" >&2; exit 128').env);
+    assert.match(seen.why, /git could not read this folder/i);
+    assert.doesNotMatch(seen.why, /not a git project/);
+  });
+
   test('suggests checks by the files there', (t) => {
     const f = factory(t);
     const repo = initRepo(join(f.root, 'r'), { 'package.json': '{"scripts":{"test":"node --test"}}', 'Cargo.toml': '', 'go.mod': '' });

@@ -7,11 +7,12 @@ import { basename, delimiter, isAbsolute, join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { executable } from './connections/detect.ts';
 import { parseConfig } from './core/guards.ts';
+import { git } from './engine/git.ts';
 import { run } from './engine/process.ts';
 import type { FactoryConfig } from './contract.ts';
 
 const LIMITS = { maxAttempts: 3, maxActiveRuns: 2, stageTimeoutMs: 1_800_000 };
-const GIT_TIMEOUT_MS = 20_000;
+const XCODE_TIMEOUT_MS = 20_000;
 const FILE_LIMIT = 1_000_000;
 const NO_GIT = 'This Mac has no git yet. Open Terminal, run "xcode-select --install", finish the installation, then choose the folder again.';
 
@@ -24,13 +25,19 @@ class No extends Error {
   }
 }
 
-/** As careful as src/engine/git.ts: no hooks, no fsmonitor, no lazy fetch. Null when git says no. */
-async function git(folder: string, ...args: string[]) {
-  const command = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args];
-  const env = { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
-  const result = await run(command, { cwd: folder, env, keepStdout: true, maxStdout: FILE_LIMIT, signal: AbortSignal.timeout(GIT_TIMEOUT_MS) });
-  if (result.log.includes('dubious ownership')) throw new No('Git does not trust this folder, because another user owns it.');
-  return result.exitCode === 0 ? result.stdout.replace(/\n$/, '') : null;
+// git's own words are read below.
+process.env.LC_ALL = 'C';
+
+/** git as the engine runs it (src/engine/git.ts), with its last line end off. A failure is said plainly. */
+async function ask(folder: string, ...args: string[]) {
+  try {
+    return (await git(folder, ...args)).replace(/\n$/, '');
+  } catch (error) {
+    const said = error instanceof Error ? error.message : String(error);
+    if (said.includes('dubious ownership')) throw new No('Git does not trust this folder, because another user owns it.');
+    if (said.includes('not a git repository')) throw new No('This folder is not a git project. Choose a folder that git already tracks.');
+    throw new No('Git could not read this folder. Try again.');
+  }
 }
 
 /** Without Apple's command line tools, running /usr/bin/git opens an install dialog. So look first. */
@@ -38,22 +45,23 @@ async function needGit() {
   const found = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).map((d) => join(d, 'git')).find(executable);
   if (!found) throw new No(NO_GIT);
   if (found !== '/usr/bin/git' || process.platform !== 'darwin') return;
-  const tools = await run(['/usr/bin/xcode-select', '-p'], { cwd: '/', signal: AbortSignal.timeout(GIT_TIMEOUT_MS) });
+  const tools = await run(['/usr/bin/xcode-select', '-p'], { cwd: '/', signal: AbortSignal.timeout(XCODE_TIMEOUT_MS) });
   if (tools.exitCode !== 0) throw new No(NO_GIT);
 }
 
 /** The folder as the file system spells it, if it is the top folder of a git project. */
 async function topFolder(folder: string): Promise<string> {
-  if (!isAbsolute(folder) || !statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new No('This is not a folder.');
+  if (!isAbsolute(folder) || !statSync(folder, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new No(`This is not a folder, or it is not there any more: ${folder}`);
+  }
   await needGit();
   const real = realpathSync.native(folder);
-  const where = await git(real, 'rev-parse', '--is-inside-work-tree', '--is-bare-repository', '--absolute-git-dir', '--show-prefix');
-  if (where === null) throw new No('This folder is not a git project. Choose a folder that git already tracks.');
+  const where = await ask(real, 'rev-parse', '--is-inside-work-tree', '--is-bare-repository', '--absolute-git-dir', '--show-prefix');
   const [inWorkTree, bare, gitDir = '', prefix] = where.split('\n');
   if (inWorkTree === 'true') {
     if (!prefix) return real;
-    const top = await git(real, 'rev-parse', '--show-toplevel');
-    throw new No(`This is a folder inside a project. Choose the project's top folder: ${top}`, top ?? undefined);
+    const top = await ask(real, 'rev-parse', '--show-toplevel');
+    throw new No(`This is a folder inside a project. Choose the project's top folder: ${top}`, top);
   }
   if (bare === 'true' && realpathSync.native(gitDir) === real) return real;
   throw new No("This is inside git's own folder. Choose the project folder itself.");
@@ -140,16 +148,17 @@ function saved(folder: string): FactoryConfig | 'damaged' | null {
   }
 }
 
+/** A branch there is has a commit. */
 const hasBranch = async (folder: string, branch: string) =>
-  (await git(folder, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`)) !== null;
+  (await ask(folder, 'for-each-ref', '--format=%(refname)', `refs/heads/${branch}`)).split('\n').includes(`refs/heads/${branch}`);
 
 async function look(chosen: string) {
   const folder = await topFolder(chosen);
-  const list = await git(folder, 'for-each-ref', '--count=500', '--format=%(refname)', 'refs/heads');
-  if (list === null) throw new No('Git cannot list the branches of this project.');
+  const list = await ask(folder, 'for-each-ref', '--count=500', '--format=%(refname)', 'refs/heads');
   const branches = list.split('\n').filter(Boolean).map((ref) => ref.slice('refs/heads/'.length));
   if (branches.length === 0) throw new No('This project has no commit yet. Make a first commit, then choose the folder again.');
-  const head = (await git(folder, 'symbolic-ref', '-q', 'HEAD'))?.slice('refs/heads/'.length);
+  // Fails when HEAD is on no branch.
+  const head = (await git(folder, 'symbolic-ref', '-q', 'HEAD').catch(() => '')).trim().slice('refs/heads/'.length);
   const current = head && (await hasBranch(folder, head)) ? head : (['main', 'master'].find((b) => branches.includes(b)) ?? branches[0]!);
   if (!branches.includes(current)) branches.unshift(current);
 
