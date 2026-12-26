@@ -45,11 +45,9 @@ function YesNo($value) { if ($null -eq $value) { 'unknown' } elseif ($value) { '
 # Three parts only: four would look like a network address and be removed.
 function Short($version) { (("$version" -split '[^0-9]+') | Select-Object -First 3) -join '.' }
 
-function Feature($name) {
-    $found = Cim "SELECT InstallState FROM Win32_OptionalFeature WHERE Name='$name'"
-    if (-not $found) { return 'not offered by this Windows' }
-    switch ($found.InstallState) { 1 { 'on' } 2 { 'off (can be turned on)' } 3 { 'not there' } default { 'unknown' } }
-}
+# Whether Windows has a service of this name. A part of Windows that is off has none.
+# (Asking CIM for the list of Windows parts was tried: it starts the service "Windows Modules Installer".)
+function Has-Service($name) { [bool](Get-Service -Name $name -ErrorAction SilentlyContinue) }
 
 function Processes($names) { @(Get-Process -Name $names -ErrorAction SilentlyContinue) }
 
@@ -95,8 +93,10 @@ Look 'WSL inside a virtual machine here (nested)' {
         default { 'unknown for this processor' }
     }
 }
-foreach ($pair in @(('Hyper-V', 'Microsoft-Hyper-V-All'), ('Windows Sandbox', 'Containers-DisposableClientVM'), ('Hypervisor platform', 'HypervisorPlatform'))) {
-    Look $pair[0] { Feature $pair[1] }
+$homeEdition = $windows.EditionID -like 'Core*'
+Look 'Hyper-V' { if (Has-Service 'vmms') { 'on' } elseif ($homeEdition) { 'not offered by the Home edition' } else { 'off (this edition offers it)' } }
+Look 'Windows Sandbox' {
+    if (Test-Path -LiteralPath "$env:SystemRoot\System32\WindowsSandbox.exe") { 'on' } elseif ($homeEdition) { 'not offered by the Home edition' } else { 'off or not offered' }
 }
 Look 'memory, GB (total, free now)' {
     $free = (Cim 'SELECT FreePhysicalMemory FROM Win32_OperatingSystem').FreePhysicalMemory
@@ -108,8 +108,8 @@ Look 'free disk, GB (drive of this folder)' { '{0:N0}' -f ((New-Object IO.DriveI
 # ---- WSL
 
 Title 'WSL (Linux inside Windows)'
-Look 'Windows part "Subsystem for Linux"' { Feature 'Microsoft-Windows-Subsystem-Linux' }
-Look 'Windows part "Virtual Machine Platform"' { Feature 'VirtualMachinePlatform' }
+Look 'Windows part "Virtual Machine Platform" (WSL 2 needs it)' { if (Has-Service 'vmcompute') { 'on' } else { 'off' } }
+Look 'WSL service' { if ((Has-Service 'WSLService') -or (Has-Service 'LxssManager')) { 'there' } else { 'not there' } }
 Look 'WSL program' {
     $program = Join-Path $programs 'WSL\wsl.exe'
     if (Test-Path -LiteralPath $program) { "installed, version $(Short (Get-Item -LiteralPath $program).VersionInfo.ProductVersion)" } else { 'the current one is not installed' }
@@ -197,7 +197,8 @@ Look 'VPN network adapters' {
 # ---- Clean and write
 
 # A second safety net: only chosen lines are written above, and these are removed from them all the same.
-function Clean([string]$text) {
+# (Not named "Clean": that word means something else to PowerShell 7.)
+function Remove-Names([string]$text) {
     foreach ($secret in @($env:USERPROFILE, $env:COMPUTERNAME, $env:USERDNSDOMAIN, $env:USERDOMAIN, $env:USERNAME)) {
         if ($secret -and $secret.Length -ge 2) {
             $text = $text -replace "(?<![A-Za-z0-9])$([regex]::Escape($secret))(?![A-Za-z0-9])", '(removed)'
@@ -208,7 +209,7 @@ function Clean([string]$text) {
     $text -replace '\b[0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{0,4}){3,7}', '(removed)'
 }
 
-$clean = @($lines | ForEach-Object { Clean $_ })
+$clean = @($lines | ForEach-Object { Remove-Names $_ })
 Set-Content -LiteralPath $result -Value $clean -Encoding UTF8
 $clean | ForEach-Object { Write-Host $_ }
 Write-Host ''

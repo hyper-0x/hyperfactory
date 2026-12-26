@@ -25,6 +25,8 @@ $programs = $env:ProgramFiles
 function Look($when) {
     "---- $when"
     Remove-Item "$kit\result.txt" -ErrorAction SilentlyContinue
+    # Stopped first, so that a read that starts it shows.
+    Stop-Service TrustedInstaller -Force; Start-Sleep 5
     $before = Snapshot
     $watch = [Diagnostics.Stopwatch]::StartNew()
     & $shell -NoProfile -ExecutionPolicy Bypass -File "$kit\1-look.ps1" | Out-Null
@@ -34,6 +36,10 @@ function Look($when) {
     Check 'ran to the end' ($code -eq 0)
     foreach ($part in 'services', 'features', 'linux', 'machine', 'files') {
         $diff = @(Compare-Object @($before[$part]) @($after[$part]) | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" })
+        # Windows' own updaters start and stop by themselves; shown, not counted.
+        $noise = @($diff | Where-Object { $part -eq 'services' -and $_ -match ' (BITS|WaaSMedicSvc|wuauserv|UsoSvc) ' })
+        if ($noise) { "        background: $($noise -join '; ')" }
+        $diff = @($diff | Where-Object { $noise -notcontains $_ })
         Check "unchanged: $part $($diff -join '; ')" (-not $diff)
     }
     $script:text = Get-Content "$kit\result.txt" -Raw
@@ -52,17 +58,6 @@ Check 'script is plain ASCII' ($bytes -notmatch '[^\x00-\x7f]')
 # The promise that no program is started, held against the source without its comments.
 $code = (Get-Content "$kit\1-look.ps1" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
 Check 'script starts no program' ($code -notmatch '(?i)Start-Process|Invoke-Expression|Invoke-CimMethod|Diagnostics\.Process|(^|[;|({&]\s*)(wsl|wsl\.exe|dism|bcdedit|cmd)(\s|$)|&\s*[''"$][^{]*\.exe')
-
-# What do reads of this kind start by themselves? Shown with the on-demand service stopped.
-foreach ($what in 'nothing', 'features', 'files and services') {
-    Stop-Service TrustedInstaller -Force; Start-Sleep 5
-    switch ($what) {
-        'features' { Get-CimInstance -Query "SELECT InstallState FROM Win32_OptionalFeature WHERE Name='VirtualMachinePlatform'" | Out-Null }
-        'files and services' { Get-Service vmms, vmcompute, LxssManager, WSLService -ErrorAction SilentlyContinue | ForEach-Object { "  service there: $($_.Name) $($_.Status)" }; "  sandbox file: $(Test-Path "$env:SystemRoot\System32\WindowsSandbox.exe")" }
-    }
-    Start-Sleep 5
-    "after reading $what, TrustedInstaller is $((Get-Service TrustedInstaller).Status)"
-}
 
 # 1. A fresh machine: WSL there, nothing imported.
 Look 'before anything is imported'
@@ -103,7 +98,7 @@ New-Item -ItemType Directory $folder | Out-Null
 Copy-Item "$kit\1-look.ps1" $folder
 icacls.exe $folder /grant 'kitlook:(OI)(CI)M' | Out-Null
 $credential = New-Object Management.Automation.PSCredential 'kitlook', (ConvertTo-SecureString $password -AsPlainText -Force)
-$run = Start-Process $shell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$folder\1-look.ps1" -Credential $credential -LoadUserProfile -UseNewEnvironment -WorkingDirectory $folder -Wait -PassThru -RedirectStandardOutput "$folder\out.txt" -RedirectStandardError "$folder\err.txt"
+$run = Start-Process $shell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$folder\1-look.ps1" -Credential $credential -LoadUserProfile -WorkingDirectory $folder -Wait -PassThru -RedirectStandardOutput "$folder\out.txt" -RedirectStandardError "$folder\err.txt"
 Get-Content "$folder\err.txt"
 $text = Get-Content "$folder\result.txt" -Raw
 $text
