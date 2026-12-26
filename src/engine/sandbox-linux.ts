@@ -114,16 +114,14 @@ function real(path: string): string {
   }
 }
 
-/** Null for anything else, and where it cannot be looked at: a closed folder on the way, a server that is gone. */
-function kind(path: string): 'folder' | 'file' | null {
+/** False also where it cannot be looked at: a closed folder on the way, a server that is gone. */
+function isFolder(path: string): boolean {
   try {
-    const stat = statSync(path);
-    return stat.isDirectory() ? 'folder' : stat.isFile() ? 'file' : null;
+    return statSync(path).isDirectory();
   } catch {
-    return null;
+    return false;
   }
 }
-const isFolder = (path: string) => kind(path) === 'folder';
 
 /** The user's home folder, by the environment and by the system's own list. */
 function homes(): string[] {
@@ -164,8 +162,11 @@ function writableByUs(path: string): boolean {
 
 const outermost = (paths: string[]) => paths.filter((path, i) => paths.indexOf(path) === i && !paths.some((other) => other !== path && within(path, other)));
 
+const BORROWED_LINES = 1000; // over all lists together
 /** The folders of other repositories from which this one borrows objects (`git clone --shared`), and those borrow in turn. */
 function borrowed(gitFolder: string): string[] {
+  const tooMany = () => new Error(`the repository borrows objects through more than ${BORROWED_LINES} lines (${join(gitFolder, 'objects/info/alternates')}, and the lists it leads to), too many for the sandbox; "git repack -a -d" makes it stand alone, and that file can then be deleted`);
+  let lines = 0;
   const found: string[] = [];
   let level = [real(join(gitFolder, 'objects'))];
   const seen = new Set(level); // by where they really are: links could lead round for ever
@@ -173,13 +174,24 @@ function borrowed(gitFolder: string): string[] {
     const next: string[] = [];
     for (const objects of level) {
       const list = join(objects, 'info/alternates');
-      // A repository from elsewhere may have anything there, also a pipe that never answers.
-      if (kind(list) !== 'file' || statSync(list).size > 1_000_000) continue;
-      for (const line of readFileSync(list, 'utf8').split('\n')) {
+      let text = '';
+      try {
+        const stat = statSync(list);
+        // A repository from elsewhere may have anything there, also a pipe that never answers.
+        if (!stat.isFile()) continue;
+        if (stat.size > 1_000_000) throw tooMany();
+        text = readFileSync(list, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code) continue; // it borrows nothing, or git cannot read it either
+        throw error;
+      }
+      const named = text.split('\n').filter(Boolean);
+      if ((lines += named.length) > BORROWED_LINES) throw tooMany();
+      for (const line of named) {
         const folder = resolve(objects, line);
         const at = real(folder);
         // Only what git itself writes there: not any folder that such a repository may name, nor behind a link.
-        if (!line || basename(at) !== 'objects' || seen.has(at)) continue;
+        if (basename(at) !== 'objects' || seen.has(at)) continue;
         seen.add(at);
         next.push(at);
         found.push(folder);
@@ -200,7 +212,7 @@ function view({ writable, gitFolder }: Places, secrets: Secrets): string[] {
   const mounts = mounted();
   const kept = [...own, ...own.flatMap((home) => elsewhere(home, mounts))];
   // Whole folders: a hidden file would come back when its owner replaces it during a check.
-  const linked = secrets.paths.map(real).filter(kind).map((path) => {
+  const linked = secrets.paths.map(real).filter((path) => existsSync(path) && !within(path, '/dev')).map((path) => {
     const folder = dirname(path);
     if (isFolder(path) || !writableByUs(folder)) return path;
     const inHome = (it: string) => kept.some((home) => within(it, home));
@@ -285,10 +297,9 @@ export function linuxCannot(): string | null {
   for (const [program, name] of [[SETPRIV, 'util-linux'], [PRLIMIT, 'util-linux'], [NICE, 'coreutils']] as const) {
     if (!existsSync(program)) return `${program} is missing, which the sandbox for checks needs; install the package "${name}" and start again`;
   }
-  // systemd-coredump keeps nothing at 0, but only where it is told the limit (%c). Debian and Ubuntu tell it a fixed, huge one.
-  const pattern = readFileSync('/proc/sys/kernel/core_pattern', 'utf8').trim();
-  if (crashesOff() && pattern.startsWith('|') && !/^\|\s*\S*\/systemd-coredump\s(.*\s)?%c(\s|$)/.test(pattern)) {
-    return 'the limit on crash files (core) is 0 for this service, and with 0 the crash program of this system (in /proc/sys/kernel/core_pattern) may still keep the memory of a check that crashes; start it with 1 or more as the hard limit, for a systemd service with "LimitCORE=1", elsewhere in /etc/security/limits.conf';
+  // With 0 a program (|) or a server (@) is still told of the crash, and may keep the memory or note the command line.
+  if (crashesOff() && /^[|@]/.test(readFileSync('/proc/sys/kernel/core_pattern', 'utf8'))) {
+    return 'the limit on crash files (core) is 0 for this service, and with 0 the crash program of this system (in /proc/sys/kernel/core_pattern) may still keep the memory or the command line of a check that crashes; start it with 1 or more as the hard limit, for a systemd service with "LimitCORE=1", elsewhere in /etc/security/limits.conf';
   }
   return null;
 }

@@ -150,6 +150,46 @@ describe('the home folder', only, () => {
     assert.equal(spawnSync(node, ['--input-type=module', '-e', code], { timeout: 10_000, stdio: 'inherit' }).status, 0);
   });
 
+  test('borrowed objects have one limit over all lists, and too many are refused with the reason', async (t) => {
+    const home = folder(join(tempDir(t), 'home'));
+    setEnv(t, { HOME: home });
+    const f = makeFactory(t, { root: home, config: { checks: [js('look', `const fs = require('node:fs'); console.log(fs.readdirSync(${JSON.stringify(home)} + '/many').length)`)] } });
+    const list = (at: string, ...names: string[]) => put(at, { 'info/alternates': names.map((name) => `${join(home, 'many', name, 'objects')}\n`).join('') });
+    const names = Array.from({ length: 1000 }, (_, i) => `n${i}`);
+    for (const name of names) folder(join(home, 'many', name, 'objects'));
+    list(join(f.repo, '.git/objects'), ...names.slice(0, 500));
+    list(join(home, 'many/n0/objects'), ...names.slice(500));
+    const before = performance.now();
+    const run = await f.go();
+    assert.equal(run.state, 'AWAITING_APPROVAL', run.reason ?? '');
+    assert.equal(f.log(run.id), '1000\n');
+    t.diagnostic(`a run with 1000 borrowed folders: ${Math.round(performance.now() - before)} ms`);
+    // The same folder again is a line too.
+    list(join(home, 'many/n1/objects'), 'n2');
+    const refused = await f.go();
+    assert.equal(refused.state, 'NEEDS_ATTENTION');
+    assert.match(refused.reason ?? '', /borrows objects through more than 1000 lines/);
+  });
+
+  test('a list of borrowed objects that cannot be read counts as none', (t) => {
+    const root = tempDir(t);
+    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
+    setEnv(t, { HOME: home });
+    const gitFolder = join(initRepo(join(home, 'repo')), '.git');
+    put(gitFolder, { 'objects/info/alternates': '/x/objects\n' });
+    chmodSync(join(gitFolder, 'objects/info/alternates'), 0);
+    assert.equal(inside(work, ['echo', 'OVER'], { gitFolder }).stdout, 'OVER\n');
+  });
+
+  test('a sign-in linked to a pipe outside the home folder is hidden there', (t) => {
+    const root = tempDir(t);
+    const [home, work, other] = [folder(join(root, 'home')), folder(join(root, 'work')), folder(join(root, 'other'))];
+    setEnv(t, { HOME: home });
+    execFileSync('mkfifo', [join(other, 'pipe')]);
+    symlinkSync(join(other, 'pipe'), join(home, '.netrc'));
+    assert.equal(inside(work, ['/bin/sh', '-c', 'test -p "$1" && echo PIPE; echo OVER', 'sh', join(other, 'pipe')]).stdout, 'OVER\n');
+  });
+
   test('objects are borrowed through as many repositories as git itself follows', (t) => {
     const root = tempDir(t);
     const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
