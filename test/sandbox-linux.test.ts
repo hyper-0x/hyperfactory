@@ -155,20 +155,20 @@ describe('the home folder', only, () => {
     setEnv(t, { HOME: home });
     const f = makeFactory(t, { root: home, config: { checks: [js('look', `const fs = require('node:fs'); console.log(fs.readdirSync(${JSON.stringify(home)} + '/many').length)`)] } });
     const list = (at: string, ...names: string[]) => put(at, { 'info/alternates': names.map((name) => `${join(home, 'many', name, 'objects')}\n`).join('') });
-    const names = Array.from({ length: 1000 }, (_, i) => `n${i}`);
+    const names = Array.from({ length: 100 }, (_, i) => `n${i}`);
     for (const name of names) folder(join(home, 'many', name, 'objects'));
-    list(join(f.repo, '.git/objects'), ...names.slice(0, 500));
-    list(join(home, 'many/n0/objects'), ...names.slice(500));
+    list(join(f.repo, '.git/objects'), ...names.slice(0, 50));
+    list(join(home, 'many/n0/objects'), ...names.slice(50));
     const before = performance.now();
     const run = await f.go();
     assert.equal(run.state, 'AWAITING_APPROVAL', run.reason ?? '');
-    assert.equal(f.log(run.id), '1000\n');
-    t.diagnostic(`a run with 1000 borrowed folders: ${Math.round(performance.now() - before)} ms`);
+    assert.equal(f.log(run.id), '100\n');
+    t.diagnostic(`a run with 100 borrowed folders: ${Math.round(performance.now() - before)} ms`);
     // The same folder again is a line too.
     list(join(home, 'many/n1/objects'), 'n2');
     const refused = await f.go();
     assert.equal(refused.state, 'NEEDS_ATTENTION');
-    assert.match(refused.reason ?? '', /borrows objects through more than 1000 lines/);
+    assert.match(refused.reason ?? '', /borrows objects through more than 100 lines .*repack -A -d/);
   });
 
   test('a list of borrowed objects that cannot be read counts as none', (t) => {

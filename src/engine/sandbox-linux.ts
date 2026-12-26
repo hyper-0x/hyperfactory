@@ -162,10 +162,10 @@ function writableByUs(path: string): boolean {
 
 const outermost = (paths: string[]) => paths.filter((path, i) => paths.indexOf(path) === i && !paths.some((other) => other !== path && within(path, other)));
 
-const BORROWED_LINES = 1000; // over all lists together
+const BORROWED_LINES = 100; // over all lists together
 /** The folders of other repositories from which this one borrows objects (`git clone --shared`), and those borrow in turn. */
 function borrowed(gitFolder: string): string[] {
-  const tooMany = () => new Error(`the repository borrows objects through more than ${BORROWED_LINES} lines (${join(gitFolder, 'objects/info/alternates')}, and the lists it leads to), too many for the sandbox; "git repack -a -d" makes it stand alone, and that file can then be deleted`);
+  const tooMany = () => new Error(`the repository borrows objects through more than ${BORROWED_LINES} lines (${join(gitFolder, 'objects/info/alternates')}, and the lists it leads to), too many for the sandbox; make it stand alone with "git repack -A -d", then delete that file`);
   let lines = 0;
   const found: string[] = [];
   let level = [real(join(gitFolder, 'objects'))];
@@ -297,8 +297,12 @@ export function linuxCannot(): string | null {
   for (const [program, name] of [[SETPRIV, 'util-linux'], [PRLIMIT, 'util-linux'], [NICE, 'coreutils']] as const) {
     if (!existsSync(program)) return `${program} is missing, which the sandbox for checks needs; install the package "${name}" and start again`;
   }
-  // With 0 a program (|) or a server (@) is still told of the crash, and may keep the memory or note the command line.
-  if (crashesOff() && /^[|@]/.test(readFileSync('/proc/sys/kernel/core_pattern', 'utf8'))) {
+  const crashes = readFileSync('/proc/sys/kernel/core_pattern', 'utf8');
+  if (crashes.startsWith('@')) { // the kernel asks no limit there
+    return 'this system sends the memory of every program that crashes to a server (/proc/sys/kernel/core_pattern begins with "@"), where the next check may read it, and no limit stops that; have an administrator set another core_pattern, for example "core", and start again';
+  }
+  // With 0 a crash program is still started, and may keep the memory or note the command line.
+  if (crashesOff() && crashes.startsWith('|')) {
     return 'the limit on crash files (core) is 0 for this service, and with 0 the crash program of this system (in /proc/sys/kernel/core_pattern) may still keep the memory or the command line of a check that crashes; start it with 1 or more as the hard limit, for a systemd service with "LimitCORE=1", elsewhere in /etc/security/limits.conf';
   }
   return null;

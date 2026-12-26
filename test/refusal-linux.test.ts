@@ -74,14 +74,19 @@ test('every reason not to start, and the way out of each', { skip: (!linux || !p
     cleanup(t, () => { root(`mv /usr/bin/${program}.away /usr/bin/${program}`); });
     assert.match(await start(t) ?? '', new RegExp(`/usr/bin/${program} is missing.*"${name}"`));
   });
-  await t.test('a limit of 0 on crash files', async (t) => {
+  await t.test('crash files: a limit of 0, and a server that takes them', async (t) => {
     const file = '/proc/sys/kernel/core_pattern';
     const before = root(`cat ${file}`).trim();
     cleanup(t, () => { root(`printf %s "$1" > ${file}`, before); });
-    const with0 = async (pattern: string) => { root(`printf %s "$1" > ${file}`, pattern); return await start(t, undefined, ['prlimit', '--core=0:0']); };
+    const set = (pattern: string) => root(`printf %s "$1" > ${file}`, pattern);
+    const with0 = async (pattern: string) => { set(pattern); return await start(t, undefined, ['prlimit', '--core=0:0']); };
     assert.match(await with0('|/usr/share/apport/apport -p%p') ?? '', /crash files .*LimitCORE=1/);
     assert.match(await with0('|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h') ?? '', /LimitCORE=1/, 'it notes the command line');
     assert.equal(await with0('core'), null);
+    // A server is asked at every limit. Older kernels do not take such a pattern, or take it as a file name.
+    set('@/run/crashes.socket');
+    if (root(`cat ${file}`).startsWith('@')) assert.match(await start(t) ?? '', /begins with "@"/);
+    else t.diagnostic('this kernel does not take "@" in core_pattern');
   });
   await t.test('a data folder where no socket can be made', async (t) => {
     const dir = tempDir(t);
