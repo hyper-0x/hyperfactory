@@ -1,0 +1,115 @@
+// The service refuses to start where checks cannot be kept in. This changes the computer it runs on (it removes and
+// replaces bubblewrap and system settings), so it runs only on a throwaway one: ci.yml says so with FACTORY_TEST_THROWAWAY.
+// It must begin without bubblewrap and without Ubuntu's profile for it.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { cleanup, initRepo, linux, makeConfig, node, put, tempDir } from './helpers.ts';
+
+const BWRAP = '/usr/bin/bwrap';
+const root = (command: string, ...args: string[]) => execFileSync('sudo', ['/bin/sh', '-c', command, 'sh', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+/** Starts the service; its refusal, or null when it started. */
+async function start(t: TestContext): Promise<string | null> {
+  const dir = tempDir(t);
+  put(dir, { 'config.json': JSON.stringify(makeConfig(initRepo(join(dir, 'repo')))) });
+  const child = spawn(node, [join(import.meta.dirname, '../src/main.ts')], { env: { ...process.env, PORT: '0', FACTORY_CONFIG: join(dir, 'config.json'), FACTORY_DATA: join(dir, 'data') }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let [out, err] = ['', ''];
+  child.stdout.on('data', (d) => { out += d; child.kill('SIGTERM'); });
+  child.stderr.on('data', (d) => { err += d; });
+  const [code] = await once(child, 'close');
+  if (out) { assert.match(out, /"factory":1/); return null; }
+  t.diagnostic(err.trim());
+  assert.equal(code, 1);
+  assert.match(err, /^factory: [^\n]{20,900}\n$/, 'one line');
+  assert.deepEqual(readdirSync(homedir()).filter((name) => name.startsWith('.factory-self-test')), []);
+  return err;
+}
+
+test('every reason not to start, and the way out of each', { skip: (!linux || !process.env['FACTORY_TEST_THROWAWAY']) && 'only on a throwaway computer' }, async (t) => {
+  const commands = (text: string) => [...text.matchAll(/"(sudo [^"]+)"/g)].map((m) => m[1]!);
+  const follow = (text: string) => { for (const command of commands(text)) execFileSync('/bin/sh', ['-c', command.replace('apt install', 'apt-get install -y')], { stdio: ['ignore', 'ignore', 'inherit'] }); };
+
+  await t.test('bubblewrap is not installed', async (t) => {
+    assert.equal(existsSync(BWRAP), false);
+    const refusal = await start(t);
+    assert.match(refusal ?? '', /not installed/);
+    follow(refusal!);
+    assert.ok(existsSync(BWRAP));
+  });
+  await t.test('it is setuid', async (t) => {
+    root(`chmod u+s ${BWRAP}`);
+    const refusal = await start(t);
+    assert.match(refusal ?? '', /setuid/);
+    follow(refusal!);
+  });
+  await t.test('Ubuntu blocks it, until its own profile is there', async (t) => {
+    const refusal = await start(t);
+    assert.match(refusal ?? '', /Ubuntu/);
+    assert.equal(commands(refusal!).length, 3);
+    follow(refusal!);
+    assert.equal(await start(t), null, 'the commands it gives are enough');
+  });
+  await t.test('the Windows Subsystem for Linux', async (t) => {
+    const file = '/proc/sys/kernel/osrelease';
+    const fake = join(tempDir(t), 'osrelease');
+    put(join(fake, '..'), { osrelease: '6.6.87.2-microsoft-standard-WSL2\n' });
+    root(`mount --bind "$1" ${file}`, fake);
+    cleanup(t, () => { root(`umount ${file}`); });
+    assert.match(await start(t) ?? '', /Windows Subsystem/);
+  });
+  await t.test('no namespaces at all', async (t) => {
+    const before = root('cat /proc/sys/user/max_user_namespaces').trim();
+    root('echo 0 > /proc/sys/user/max_user_namespaces');
+    cleanup(t, () => { root(`echo ${before} > /proc/sys/user/max_user_namespaces`); });
+    assert.match(await start(t) ?? '', /does not start on this system/);
+  });
+
+  // From here a bubblewrap that leaves something out. The setting and the profile, which goes by the name of the program,
+  // are off so that the real one works under another name.
+  root(`apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns; mv ${BWRAP} ${BWRAP}.real`);
+  const broken: Record<string, [change: string, says: RegExp]> = {
+    'no filter': [`drop = {'--seccomp': 1}`, /socket file/],
+    'the network of the computer': [`swap = lambda a: ['--unshare-user', '--unshare-pid', '--unshare-ipc'] if a == ['--unshare-all'] else a`, /127\.0\.0\.1/],
+    'a home folder that is there': [`swap = lambda a: ['--ro-bind', home, home] if a == ['--tmpfs', home] else [] if a == ['--remount-ro', home] else a`, /read a file in the home folder/],
+    'a home folder that can be written': [`swap = lambda a: ['--bind', home, home] if a == ['--tmpfs', home] else [] if a == ['--remount-ro', home] else a`, /write in the home folder/],
+    'a system that can be written': [`swap = lambda a: ['--bind', '/', '/'] if a == ['--ro-bind', '/', '/'] else a`, /write in the data folder/],
+    'a git folder that can be written': [`swap = lambda a: a + ['--bind', a[1][:-3] + 'repo/.git', a[1][:-3] + 'repo/.git'] if a[0] == '--bind' and a[1].endswith('/self-test/tmp') else a`, /git folder/],
+    'a copy that can be moved': [`swap = lambda a: ['--bind', a[1].rsplit('/', 1)[0], a[1].rsplit('/', 1)[0]] if a[0] == '--bind' and '/copies/' in a[1] else a`, /move its own folder/],
+    'processes that stay': [`drop = {'--as-pid-1': 0, '--die-with-parent': 0}; swap = lambda a: ['--unshare-user', '--unshare-net', '--unshare-ipc'] if a == ['--unshare-all'] else a`, /leave a process behind/],
+    'no sandbox at all': [`real = None`, /does not protect/],
+  };
+  cleanup(t, () => { root(`mv ${BWRAP}.real ${BWRAP}`); });
+  await t.test('control: the same stand-in that leaves nothing out', async (t) => {
+    standIn('');
+    assert.equal(await start(t), null);
+  });
+  for (const [name, [change, says]] of Object.entries(broken)) await t.test(`a sandbox with ${name}`, async (t) => {
+    standIn(change);
+    assert.match(await start(t) ?? 'it started', says);
+  });
+
+  function standIn(change: string) {
+    root(`printf '%s' "$1" > ${BWRAP}; chmod 755 ${BWRAP}`, `#!/usr/bin/python3
+import os, sys
+real, drop, swap, home = '${BWRAP}.real', {}, (lambda a: a), os.path.expanduser('~')
+${change}
+args = sys.argv[1:]
+if args == ['--version']: os.execv('${BWRAP}.real', ['bwrap', '--version'])
+at = args.index('--')
+if real is None: os.execvp(args[at + 1], args[at + 1:])
+size = {'--ro-bind': 2, '--bind': 2, '--dev': 1, '--proc': 1, '--tmpfs': 1, '--remount-ro': 1, '--cap-drop': 1, '--seccomp': 1}
+out, i = [], 0
+while i < at:
+    one = args[i:i + 1 + size.get(args[i], 0)]
+    i += len(one)
+    if one[0] not in drop: out += swap(one)
+os.set_inheritable(3, True)
+os.execv(real, ['bwrap'] + out + args[at:])
+`);
+  }
+});
