@@ -1,0 +1,15 @@
+HYPERFACTORY TRIAL, STEP 1: a look at your computer
+
+It only looks. It changes nothing, downloads nothing, needs no administrator
+rights and starts no program and no Linux system. It takes under a minute.
+It writes one file, result.txt, in its own folder.
+
+1. Right-click the zip file, choose "Extract All", and open the new folder.
+2. Click the address bar of that window, type  powershell  and press Enter.
+3. Type this line and press Enter:
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\1-look.ps1
+   This allows scripts for this one start only. Your settings stay as they are.
+4. Open result.txt, read it, and send it back.
+
+If Windows refuses to run it, send back the message it shows.
+To remove everything: delete the folder and the zip file.
