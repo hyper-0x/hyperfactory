@@ -76,11 +76,11 @@ describe('a run that cannot go on says why', () => {
   }
   test('nothing selected, or a broken selection file', async (t) => {
     const w = workshop(t);
-    await plain(w, /select/i);
+    await plain(w, /No tool is chosen.*Connections/);
     for (const text of ['', '{', '{"tool":"evil"}', 'null', '{"tool":"pi","auth":"key","provider":"openai","model":null}', '{"tool":"opencode","auth":"own","provider":null,"model":null}']) {
       writeFileSync(join(w.dataDir, 'connections.json'), text);
       assert.equal((await w.connections.list()).selected, null, text);
-      await plain(w, /select/i);
+      await plain(w, /No tool is chosen.*Connections/);
     }
   });
   test('tool missing', async (t) => {
