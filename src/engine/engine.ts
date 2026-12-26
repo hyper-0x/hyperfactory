@@ -135,9 +135,11 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
           revParse(config.repoPath, `refs/heads/${config.baseBranch}`),
         );
       } catch (error) {
-        console.error('factory engine:', error);
         const what = existsSync(config.repoPath) ? `the base branch "${config.baseBranch}" of the project cannot be read` : 'the folder of the project is not there';
-        if (running) wait(`Queued runs wait, because ${what}; the factory tries again by itself.`);
+        const why = `Queued runs wait, because ${what}; the factory tries again by itself.`;
+        // Said once, not at every try.
+        if (why !== unread) console.error('factory engine:', error);
+        if (running) wait(why);
         return;
       }
       if (running) wait(null);

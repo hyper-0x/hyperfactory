@@ -26,6 +26,8 @@ mkdir -p "$SRC" "$WORK/download" "$WORK/node" "$WORK/image"
 # The committed state only, so uncommitted changes would silently be left out. -m: cargo sees the files as new.
 changed=$(git -C "$ROOT" status --porcelain --untracked-files=no)
 [ -z "$changed" ] || { printf 'mac.sh: commit or undo these first, only HEAD is built:\n%s\n' "$changed" >&2; exit 1; }
+new=$(git -C "$ROOT" status --porcelain)
+[ -z "$new" ] || printf 'mac.sh: warning, not in git and so not in the app:\n%s\n' "$new" >&2
 COMMIT=$(git -C "$ROOT" rev-parse HEAD)
 git -C "$ROOT" archive "$COMMIT" | tar -x -m -C "$SRC"
 
