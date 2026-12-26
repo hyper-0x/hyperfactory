@@ -31,7 +31,7 @@ const server = http.createServer((req, res) => {
     if (path === 'GET /api/state') {
       return send(200, {
         config: { repoPath: '/r', baseBranch: 'main', checks: [{ name: 'Tests', command: ['node'] }], protectedPaths: [], maxAttempts: 3, maxActiveRuns: 2, stageTimeoutMs: 1000, extra: 1 },
-        runs: [run, { ...run, id: 'r2', state: 'SOMETHING_NEW' }],
+        runs: [run, { ...run, id: 'r2', state: 'SOMETHING_NEW', source: { kind: 'paperclip', taskId: 't1', label: 'HYP-4' } }],
       });
     }
     if (path === 'GET /api/runs/r1') {
@@ -57,6 +57,7 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write(': connected\n\n');
       res.write('data: {"runId":"r1"}\n\ndata: {"connections":true}\n\nevent: new\ndata: nonsense\n\n');
+      res.write('data: {"fromTheFuture":true}\n\ndata: {"paperclip":true}\n\n');
       setTimeout(() => res.end('data: {"runId":"r2"}\n\n'), 100);
       return;
     }
@@ -74,6 +75,14 @@ const server = http.createServer((req, res) => {
       tools: [tool, { ...tool, id: 'demo', signIn: 'not-needed', install: null }, { ...tool, id: 'claude', signIn: 'unsupported' }],
       providers: [{ id: 'openai', name: 'OpenAI', hasKey: false }], selected,
     });
+    const paperclip = (state: string) => ({ state, url: null, version: '1.2.3', detail: null, extra: 1 });
+    if (path === 'GET /api/paperclip') {
+      return send(200, { ...paperclip('on'), url: 'http://127.0.0.1:3100' });
+    }
+    if (path === 'POST /api/paperclip/on') {
+      return body === '{}' ? send(202, paperclip('starting')) : send(400, { error: 'empty object' });
+    }
+    if (path === 'POST /api/paperclip/off') return send(409, { error: 'already off' });
     if (path === 'GET /api/connections') return send(200, connections(null));
     if (req.method === 'POST' && req.url!.startsWith('/api/connections/')) {
       const sent = JSON.parse(body);

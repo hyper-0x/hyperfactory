@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import type { HumanAction } from '../src/contract.ts';
+import { createPaperclip } from '../src/paperclip/paperclip.ts';
 import { createServer } from '../src/server/server.ts';
 import { makeFactory, noConnections } from './factory.ts';
 import { cleanup, dirty, git, goodReview, human, initRepo, js, makeWorker, marker, node, put, sh, tempDir, userState, victimIn, withMarker } from './helpers.ts';
@@ -35,7 +36,7 @@ test('a check cannot reach the factory\'s own server and approve a run; the same
   const token = 'ab'.repeat(32); // given to the attacker, so that only the sandbox stands in its way
   const hits: string[] = [];
   const listen = async (where: object) => {
-    const server = createServer({ engine: f.engine, store: f.store, config: f.config, connections: noConnections(t), webDir: root, token });
+    const server = createServer({ engine: f.engine, store: f.store, config: f.config, connections: noConnections(t), paperclip: createPaperclip(f), webDir: root, token });
     server.on('request', (request) => hits.push(`${request.method} ${request.url}`));
     cleanup(t, () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
     await new Promise<void>((resolve, reject) => { server.on('error', reject); server.listen(where, resolve); });

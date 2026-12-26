@@ -47,6 +47,12 @@ fn happy_path() {
     let state = client.state().unwrap();
     assert_eq!(state.runs[0].state, RunState::AwaitingApproval);
     assert_eq!(state.runs[1].state, RunState::Other);
+    assert_eq!(state.runs[0].source, None);
+    let source = state.runs[1].source.as_ref().unwrap();
+    assert_eq!(
+        (source.kind, source.task_id.as_str(), source.label.as_str()),
+        (SourceKind::Paperclip, "t1", "HYP-4")
+    );
 
     let detail = client.run("r1").unwrap();
     assert!(matches!(detail.events[0].event, RunEvent::Start { .. }));
@@ -88,6 +94,7 @@ fn happy_path() {
         [
             Change::Run("r1".into()),
             Change::Connections,
+            Change::Paperclip,
             Change::Run("r2".into())
         ]
     );
@@ -176,6 +183,24 @@ fn connections() {
         Error::Refused("already installed".into())
     );
     client.sign_in(ToolId::Claude).unwrap();
+}
+
+#[test]
+fn paperclip() {
+    let service = Service::start(options("ok")).unwrap();
+    let client = service.client();
+    let status = client.paperclip().unwrap();
+    assert_eq!(status.state, PaperclipState::On);
+    assert_eq!(status.url.as_deref(), Some("http://127.0.0.1:3100"));
+    assert_eq!(status.version.as_deref(), Some("1.2.3"));
+    assert_eq!(
+        client.paperclip_on().unwrap().state,
+        PaperclipState::Starting
+    );
+    assert_eq!(
+        client.paperclip_off().unwrap_err(),
+        Error::Refused("already off".into())
+    );
 }
 
 #[test]

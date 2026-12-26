@@ -129,3 +129,33 @@ How agents run is chosen on the Connections screen, not in the config file (`wor
 | POST /api/connections/sign-in `{tool}` | 202 `Connections`; 409 when the tool is not found |
 
 GET /api/events also sends `data: {"connections": true}` when an install ends or the selection changes.
+
+## Paperclip (src/paperclip)
+
+Paperclip runs unmodified as a second program on this computer. **It may only ask for a run.** Nothing it says or sends can approve, reject, retry, cancel or publish one, or choose the tool. Off until the user switches it on in the app; the choice is remembered.
+
+**Program.** `<dataDir>/tools/paperclip/node_modules/.bin/paperclipai`; we do not install it yet, so without it the state is `missing`. Started with `onboard --yes --no-install-service --bind loopback --data-dir <dataDir>/paperclip`, a free port in `PORT`, and only these variables: PATH (our own node first), LANG, `HOME=<dataDir>/paperclip/home`, `PAPERCLIP_HOME`, `DO_NOT_TRACK=1`, `PAPERCLIP_TELEMETRY_DISABLED=1`, `PAPERCLIP_NO_BROWSER=true`, `PAPERCLIP_HTTP_ADAPTER_PRIVATE_ENDPOINT_ALLOWLIST=<our own address>`. So it never sees the user's sign-ins or keys. It is `on` when `/api/health` answers and the company and agent below are ready; 2 minutes at most, else `failed`. If it stops by itself: `failed`, never restarted in a loop. It never outlives the service, also when the service is killed: neither it nor its database. A failure to start never stops the service or a run. A first start that was cut off can leave a half-made database that never starts again: so when no company was ever saved and `<dataDir>/paperclip` already exists, that folder is first renamed to `<dataDir>/paperclip-unfinished-<time>`. Nothing is deleted. A `paperclip.json` that is there but cannot be read is not "never saved": that is `failed`, and nothing is moved.
+
+**Company and agent.** One company "Hyperfactory" and in it one agent "Factory" of type `http`; their ids are kept in `<dataDir>/paperclip.json` and made again only when Paperclip no longer has them. At every start the agent gets our current address, `<our address>/paperclip/call`, and a new random secret in the header `x-factory-secret`. The secret is never logged, printed, or put in our files or an argument list.
+
+**The call.** `POST /paperclip/call` is the only route that does not need the app's token; it needs the secret (compared in constant time, 401 without it), and the secret opens nothing else. Host and Origin rules stay. Body limit 1 MB. `HEAD` answers 405 (Paperclip's own connection test accepts that). While Paperclip is not on: 503. From the body only `agentId` (must be our agent, else 400), `runId` and `context.issueId` are used; title and description are read from Paperclip's API, never taken from the call. We answer 200 at once and work afterwards, one task at a time.
+
+**From task to run.** The task must be assigned to our agent at that moment, else nothing happens. Then:
+- No run for this task: make one, with `source`. The link is saved with the run, in one write.
+- Its newest run is open (not in `TERMINAL_STATES`): no new run; only the hand-over.
+- Its newest run has ended: a new run, but only if Paperclip was already told of that end; otherwise only tell it.
+- Title cut to 200 characters. A description over 20000 characters, or an empty title: no run; the task goes to the person as `in_review` with a comment that says why.
+
+**Hand-over.** First wait until Paperclip shows its own run `runId` as finished (10 s at most), then give the task to the person: `assigneeAgentId: null, assigneeUserId: 'local-board'`. In this order, because handing over during the call blocks the task for later use, and a task left with the agent is called again without end. The assignee is changed only while it is our agent. When Paperclip comes on, tasks of open runs that are still with our agent are handed over the same way, so a restart in between loses nothing.
+
+**Telling Paperclip.** When the status for a run's state changes, the task gets the new status with one short comment in the same request. `in_progress`: QUEUED, BUILDING, CHECKING, REVIEWING, PUBLISHING. `in_review`: AWAITING_APPROVAL (the comment says: approve it in Hyperfactory) and NEEDS_ATTENTION (the comment says only that it needs attention in Hyperfactory; reasons can hold paths and tool output, so they are never sent). `done`: DONE. `cancelled`: CANCELLED. What was last told for each run is kept in `<dataDir>/paperclip.json`, so nothing is told twice and changes made while Paperclip was off are told when it is on again. A status the person sets in Paperclip changes nothing in the run, and is not fought over: we write only when our own state changes. A deleted task is ignored. A failed write is tried again at the next change and at the next start; it never touches the run. Comments hold no code, logs, keys or local paths.
+
+| Route (needs the app's token) | Reply |
+|---|---|
+| GET /api/paperclip | `PaperclipStatus` |
+| POST /api/paperclip/on `{}` | 202 `PaperclipStatus`; 409 when missing, starting or on |
+| POST /api/paperclip/off `{}` | 202 `PaperclipStatus`; 409 when off or missing |
+
+GET /api/events also sends `data: {"paperclip": true}` when the status changes.
+
+**Known limit:** in its no-login mode any program of this user can use Paperclip, so it could also ask for a run. Agents and checks cannot: our sandbox refuses them this computer's addresses. Newer Paperclip versions can require a credential (`PAPERCLIP_LOCAL_OPERATOR_CREDENTIAL`); use it when we move to one.

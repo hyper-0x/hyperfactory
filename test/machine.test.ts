@@ -13,7 +13,7 @@ const STATES: RunState[] = ['QUEUED', 'BUILDING', 'CHECKING', 'REVIEWING', 'AWAI
 function runIn(state: RunState, changes: Partial<Run> = {}): Run {
   const base: Run = {
     id: 'r1', title: 't', description: 'd', state, attempt: 5, triesUsed: 2, baseSha: 'base', branch: 'factory/r1', worktreePath: '/w/r1',
-    headSha: 'head', checkedSha: null, reviewedSha: null, approvedSha: null, feedback: 'old feedback', reason: null,
+    headSha: 'head', checkedSha: null, reviewedSha: null, approvedSha: null, feedback: 'old feedback', reason: null, source: null,
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
   };
   if (state === 'QUEUED') Object.assign(base, { attempt: 0, triesUsed: 0, baseSha: null, branch: null, worktreePath: null, headSha: null, feedback: null });

@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::{Action, Connections, Error, ProviderId, Run, RunDetail, Selection, State, ToolId};
+use crate::{
+    Action, Connections, Error, PaperclipStatus, ProviderId, Run, RunDetail, Selection, State,
+    ToolId,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REPLY: u64 = 64 << 20;
@@ -146,6 +149,19 @@ impl Client {
             "/api/connections/sign-in",
             &serde_json::json!({ "tool": tool }),
         )
+    }
+
+    pub fn paperclip(&self) -> Result<PaperclipStatus, Error> {
+        self.call("GET", "/api/paperclip", None)
+    }
+
+    /// Returns at once; `Change::Paperclip` says when the state has moved on.
+    pub fn paperclip_on(&self) -> Result<PaperclipStatus, Error> {
+        self.post("/api/paperclip/on", &serde_json::json!({}))
+    }
+
+    pub fn paperclip_off(&self) -> Result<PaperclipStatus, Error> {
+        self.post("/api/paperclip/off", &serde_json::json!({}))
     }
 
     /// What changes. Ends when the connection does; call again to reconnect,
@@ -295,6 +311,8 @@ pub enum Change {
     Run(String),
     /// The selection changed or an install ended.
     Connections,
+    /// Paperclip's status changed.
+    Paperclip,
 }
 
 pub struct Events {
@@ -310,6 +328,7 @@ impl Iterator for Events {
         struct Data {
             run_id: Option<String>,
             connections: Option<bool>,
+            paperclip: Option<bool>,
         }
         loop {
             let Ok(line) = line(self.reader.as_mut()?) else {
@@ -328,6 +347,10 @@ impl Iterator for Events {
                     connections: Some(true),
                     ..
                 }) => return Some(Change::Connections),
+                Some(Data {
+                    paperclip: Some(true),
+                    ..
+                }) => return Some(Change::Paperclip),
                 _ => {}
             }
         }

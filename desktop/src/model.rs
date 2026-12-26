@@ -3,8 +3,8 @@
 
 use chrono::{DateTime, Local, TimeZone};
 use factory_client::{
-    Auth, Billing, CheckResult, ProviderId, Review, RunDetail, RunEvent, RunState, Selection,
-    Severity, StoredEvent, ToolId, ToolUse,
+    Auth, Billing, CheckResult, PaperclipState, ProviderId, Review, Run, RunDetail, RunEvent,
+    RunState, Selection, Severity, SourceKind, StoredEvent, ToolId, ToolUse,
 };
 use factory_ui::Status;
 
@@ -47,6 +47,59 @@ pub fn state_word(state: RunState) -> (Status, &'static str) {
         RunState::Cancelled => (Status::Cancelled, "Cancelled"),
         RunState::Other => (Status::Idle, "Unknown state"),
     }
+}
+
+pub fn paperclip_word(state: PaperclipState) -> (Status, &'static str) {
+    match state {
+        PaperclipState::Missing => (Status::Idle, "Not installed in this version yet"),
+        PaperclipState::Off => (Status::Idle, "Switched off"),
+        PaperclipState::Starting => (Status::Working, "Starting"),
+        PaperclipState::On => (Status::Done, "On"),
+        PaperclipState::Stopping => (Status::Working, "Stopping"),
+        PaperclipState::Failed => (Status::NeedsPerson, "Failed"),
+        PaperclipState::Other => (Status::Idle, "Unknown state"),
+    }
+}
+
+/// The card's switch: its word, and whether a press switches Paperclip on (or
+/// off). `None` for the press: shown but disabled. A start can be called off.
+pub fn paperclip_switch(state: PaperclipState) -> Option<(&'static str, Option<bool>)> {
+    match state {
+        PaperclipState::Off | PaperclipState::Failed => Some(("Switch on", Some(true))),
+        PaperclipState::Starting | PaperclipState::On => Some(("Switch off", Some(false))),
+        PaperclipState::Stopping => Some(("Stopping", None)),
+        PaperclipState::Missing | PaperclipState::Other => None,
+    }
+}
+
+/// Whether an address is a plain http page of this computer, the only kind the
+/// app hands to the browser for another program.
+pub fn local_url(url: &str) -> bool {
+    // Browsers read some of these differently from us.
+    if url
+        .chars()
+        .any(|c| c == '\\' || c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    matches!(host, "127.0.0.1" | "localhost")
+        && port.is_none_or(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok())
+}
+
+/// The task's short name, for a run that was asked for in Paperclip.
+pub fn from_paperclip(run: &Run) -> Option<&str> {
+    run.source
+        .as_ref()
+        .filter(|s| s.kind == SourceKind::Paperclip)
+        .map(|s| s.label.as_str())
 }
 
 /// The actions that make sense in a state. The service still decides.
@@ -366,6 +419,58 @@ mod tests {
         assert_eq!(of(RunState::Building), (false, false, true));
         assert_eq!(of(RunState::Done), (false, false, false));
         assert_eq!(of(RunState::Cancelled), (false, false, false));
+    }
+
+    #[test]
+    fn only_a_page_of_this_computer_is_opened() {
+        for good in [
+            "http://127.0.0.1:3100",
+            "http://127.0.0.1:3100/HYP/issues",
+            "http://localhost:3100/",
+            "http://localhost",
+        ] {
+            assert!(local_url(good), "{good}");
+        }
+        for bad in [
+            "",
+            "https://127.0.0.1:3100",
+            "file:///etc/hosts",
+            "http://example.com",
+            "http://127.0.0.1.example.com",
+            "http://localhost.example.com:80",
+            "http://127.0.0.1@example.com",
+            "http://127.0.0.1:80@example.com",
+            "http://example.com\\@127.0.0.1",
+            "http://example.com/#http://127.0.0.1",
+            "http://127.0.0.1:99999",
+            "http://127.0.0.1:+80",
+            "http://127.0.0.1 /",
+        ] {
+            assert!(!local_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn paperclip_can_be_switched_off_while_it_starts() {
+        use PaperclipState::*;
+        let off = Some(("Switch off", Some(false)));
+        assert_eq!(paperclip_switch(Starting), off);
+        assert_eq!(paperclip_switch(On), off);
+        assert_eq!(paperclip_switch(Stopping), Some(("Stopping", None)));
+        assert_eq!(paperclip_switch(Off), Some(("Switch on", Some(true))));
+        assert_eq!(paperclip_switch(Failed), paperclip_switch(Off));
+        assert_eq!(paperclip_switch(Missing), None);
+    }
+
+    #[test]
+    fn a_run_says_when_it_came_from_paperclip() {
+        let mut run = detail(1, serde_json::json!([])).run;
+        assert_eq!(from_paperclip(&run), None);
+        run.source = serde_json::from_value(serde_json::json!(
+            { "kind": "paperclip", "taskId": "t", "label": "HYP-4" }
+        ))
+        .unwrap();
+        assert_eq!(from_paperclip(&run), Some("HYP-4"));
     }
 
     #[test]

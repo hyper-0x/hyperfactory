@@ -4,8 +4,11 @@ import { readFile, realpath } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
 import { ConnectionsError, type ConnectionsService } from '../connections/connections.ts';
 import type { Actor, Engine, FactoryConfig, HumanAction, Store } from '../contract.ts';
+import { PaperclipError, type PaperclipService } from '../paperclip/paperclip.ts';
 
 const BODY_LIMIT = 64 * 1024;
+/** Paperclip's calls carry the whole task's context. */
+const CALL_LIMIT = 1024 * 1024;
 const ACTOR: Actor = { kind: 'human', name: 'local-user' };
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 const TYPES: Record<string, string> = {
@@ -26,11 +29,12 @@ class HttpError extends Error {
   }
 }
 
-export function createServer({ engine, store, config, connections, webDir, token }: {
+export function createServer({ engine, store, config, connections, paperclip, webDir, token }: {
   engine: Engine;
   store: Store;
   config: FactoryConfig;
   connections: ConnectionsService;
+  paperclip: PaperclipService;
   webDir: string;
   token: string;
 }): http.Server {
@@ -66,6 +70,13 @@ export function createServer({ engine, store, config, connections, webDir, token
       });
       return void res.end();
     }
+    // The one route without the app's token: Paperclip has its own secret, which opens nothing else.
+    if (path === '/paperclip/call') {
+      if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed');
+      paperclip.authorize(req.headers['x-factory-secret']);
+      paperclip.call(await readJson(req, CALL_LIMIT));
+      return send(res, 200, {});
+    }
     if (!signedIn(req)) throw new HttpError(401, 'Not signed in');
     if (path === undefined) throw new HttpError(400, 'Bad URL');
     const run = /^\/api\/runs\/([^/]+)(\/diff|\/actions)?$/.exec(path);
@@ -91,6 +102,10 @@ export function createServer({ engine, store, config, connections, webDir, token
       if (path === '/api/connections/sign-in') {
         return send(res, 202, await connections.signIn(strings(await readJson(req), ['tool']).tool));
       }
+      if (path === '/api/paperclip/on' || path === '/api/paperclip/off') {
+        strings(await readJson(req), []);
+        return send(res, 202, path.endsWith('/on') ? paperclip.on() : paperclip.off());
+      }
       if (path === '/api/runs') {
         const input = newRun(await readJson(req));
         return send(res, 201, { run: engine.createRun(input) });
@@ -108,6 +123,7 @@ export function createServer({ engine, store, config, connections, webDir, token
     if (path === '/api/state') return send(res, 200, { config, runs: store.listRuns() });
     if (path === '/api/events') return events(req, res);
     if (path === '/api/connections') return send(res, 200, await connections.list());
+    if (path === '/api/paperclip') return send(res, 200, paperclip.status());
     if (id !== undefined && sub === undefined) {
       return send(res, 200, { run: requireRun(id), events: store.events(id) });
     }
@@ -129,9 +145,11 @@ export function createServer({ engine, store, config, connections, webDir, token
     res.write(': connected\n\n');
     const unsubscribe = engine.subscribe((runId) => res.write(`data: ${JSON.stringify({ runId })}\n\n`));
     const unwatch = connections.subscribe(() => res.write(`data: ${JSON.stringify({ connections: true })}\n\n`));
+    const unfollow = paperclip.subscribe(() => res.write(`data: ${JSON.stringify({ paperclip: true })}\n\n`));
     res.on('close', () => {
       unsubscribe();
       unwatch();
+      unfollow();
     });
   }
 
@@ -163,7 +181,7 @@ export function createServer({ engine, store, config, connections, webDir, token
   return http.createServer((req, res) => {
     handle(req, res).catch((error: unknown) => {
       if (res.headersSent) return void res.destroy();
-      if (error instanceof HttpError || error instanceof ConnectionsError) {
+      if (error instanceof HttpError || error instanceof ConnectionsError || error instanceof PaperclipError) {
         return send(res, error.status, { error: error.message });
       }
       console.error(error);
@@ -177,14 +195,14 @@ function send(res: http.ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-function readJson(req: http.IncomingMessage): Promise<unknown> {
+function readJson(req: http.IncomingMessage, limit = BODY_LIMIT): Promise<unknown> {
   return new Promise((done, fail) => {
     const chunks: Buffer[] = [];
     let size = 0;
     // Past the limit the rest is still read and dropped, so the client gets the 413 and not a reset.
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
-      if (size <= BODY_LIMIT) chunks.push(chunk);
+      if (size <= limit) chunks.push(chunk);
       else fail(new HttpError(413, 'Body too large'));
     });
     req.on('end', () => {

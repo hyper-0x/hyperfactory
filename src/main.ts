@@ -7,6 +7,7 @@ import { createConnections } from './connections/connections.ts';
 import { parseConfig } from './core/guards.ts';
 import { createEngine } from './engine/engine.ts';
 import { git, revParse } from './engine/git.ts';
+import { createPaperclip } from './paperclip/paperclip.ts';
 import { createServer } from './server/server.ts';
 import { openStore } from './store/store.ts';
 
@@ -74,10 +75,11 @@ try {
   const store = openStore(join(dataDir, 'factory.db'));
   const connections = createConnections({ dataDir });
   const engine = createEngine({ store, config, worker: connections.worker(), dataDir });
+  const paperclip = createPaperclip({ dataDir, engine, store });
   const webDir = fileURLToPath(new URL('../web/dist', import.meta.url));
   // Kept in memory only: whoever started the service reads it from the line printed below.
   const token = randomBytes(32).toString('hex');
-  const server = createServer({ engine, store, config, connections, webDir, token });
+  const server = createServer({ engine, store, config, connections, paperclip, webDir, token });
 
   // Listen before starting the engine: a taken port usually means another factory owns these runs.
   await new Promise<void>((done, reject) => {
@@ -92,7 +94,8 @@ try {
     server.close();
     server.closeAllConnections();
     try {
-      await engine.stop();
+      // Together: the app waits only a few seconds for us.
+      await Promise.all([engine.stop(), paperclip.stop()]);
       store.close();
       process.exit(0);
     } catch (error) {
@@ -108,6 +111,7 @@ try {
   const address = server.address();
   const url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : port}`;
   process.stdout.write(`${JSON.stringify({ factory: 1, url, token })}\n`);
+  if (!stopping) paperclip.boot(url);
 } catch (error) {
   fail(message(error));
 }

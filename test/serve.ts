@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { ConnectionsService } from '../src/connections/connections.ts';
+import { createPaperclip } from '../src/paperclip/paperclip.ts';
 import { createServer } from '../src/server/server.ts';
 import { makeFactory, noConnections } from './factory.ts';
 import { cleanup, makeWorker, put, tempDir } from './helpers.ts';
@@ -21,7 +22,7 @@ export async function serve(t: TestContext, options: { web?: boolean; connection
   put(root, { 'secret.txt': 'SECRET', 'web-secret/secret.txt': 'SECRET', 'other/secret.txt': 'SECRET' });
   const f = makeFactory(t, { root, worker: makeWorker() });
   await f.engine.start();
-  const server = createServer({ engine: f.engine, store: f.store, config: f.config, connections: options.connections ?? noConnections(t), webDir, token });
+  const server = createServer({ engine: f.engine, store: f.store, config: f.config, connections: options.connections ?? noConnections(t), paperclip: createPaperclip(f), webDir, token });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   cleanup(t, () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
   const { port } = server.address() as AddressInfo;

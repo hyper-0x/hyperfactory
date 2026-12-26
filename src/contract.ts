@@ -38,8 +38,17 @@ export interface Run {
   feedback: string | null;
   /** Why the run is in NEEDS_ATTENTION. */
   reason: string | null;
+  /** Where the request came from; null: typed in the app. No transition reads it. */
+  source: RunSource | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** A task in Paperclip. `label` is its short name there, such as "HYP-4". */
+export interface RunSource {
+  kind: 'paperclip';
+  taskId: string;
+  label: string;
 }
 
 export interface Actor {
@@ -116,7 +125,7 @@ export interface StoredEvent {
 
 /** Implemented by src/store/store.ts: `openStore(file: string): Store` (":memory:" allowed). */
 export interface Store {
-  createRun(input: { title: string; description: string }, now: string): Run;
+  createRun(input: { title: string; description: string; source?: RunSource | null }, now: string): Run;
   getRun(id: string): Run | null;
   /** Newest first. */
   listRuns(): Run[];
@@ -161,7 +170,7 @@ export interface Engine {
   start(): Promise<void>;
   /** Aborts children and waits for them. */
   stop(): Promise<void>;
-  createRun(input: { title: string; description: string }): Run;
+  createRun(input: { title: string; description: string; source?: RunSource | null }): Run;
   act(runId: string, action: HumanAction, actor: Actor): Promise<TransitionResult>;
   /** Diff from baseSha to headSha; empty before the first build. */
   diff(runId: string): Promise<string>;
@@ -223,4 +232,16 @@ export interface Connections {
   tools: ToolStatus[];
   providers: { id: ProviderId; name: string; hasKey: boolean }[];
   selected: Selection | null;
+}
+
+// ---- Paperclip: tasks that ask for runs. Behaviour: SPEC.md, "Paperclip". ----
+
+export interface PaperclipStatus {
+  /** missing: not installed. off: installed, switched off. failed: `detail` says why; it can be switched on again. */
+  state: 'missing' | 'off' | 'starting' | 'on' | 'stopping' | 'failed';
+  /** Address of its own pages; only when on. */
+  url: string | null;
+  version: string | null;
+  /** One plain sentence, or null. */
+  detail: string | null;
 }

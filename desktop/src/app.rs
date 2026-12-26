@@ -4,8 +4,8 @@
 use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 
 use factory_client::{
-    Action, Change, Client, Connections, Error, Options, ProviderId, RunDetail, Selection, Service,
-    State, ToolId,
+    Action, Change, Client, Connections, Error, Options, PaperclipStatus, ProviderId, RunDetail,
+    Selection, Service, State, ToolId,
 };
 use factory_ui::{
     InputEvent, InputState, TextareaState,
@@ -82,6 +82,7 @@ pub struct App {
     /// The run on screen and its diff.
     pub detail: Option<Result<(RunDetail, String), String>>,
     pub connections: Option<Result<Connections, String>>,
+    pub paperclip: Option<Result<PaperclipStatus, String>>,
     /// The choice the cards were last set to.
     shown_choice: Option<Selection>,
     pub ask: Option<Ask>,
@@ -107,6 +108,7 @@ pub struct App {
     state_slot: Slot,
     detail_slot: Slot,
     connections_slot: Slot,
+    paperclip_slot: Slot,
 }
 
 /// The service's own words when it refuses; ours around them otherwise.
@@ -160,6 +162,7 @@ impl App {
         cx.observe_window_activation(window, |app, window, cx| {
             if window.is_window_active() && app.screen == Screen::Connections {
                 app.refresh_connections(cx);
+                app.refresh_paperclip(cx);
             }
         })
         .detach();
@@ -177,6 +180,7 @@ impl App {
             state: None,
             detail: None,
             connections: None,
+            paperclip: None,
             shown_choice: None,
             ask: None,
             asked: 0,
@@ -194,6 +198,7 @@ impl App {
             state_slot: Slot::default(),
             detail_slot: Slot::default(),
             connections_slot: Slot::default(),
+            paperclip_slot: Slot::default(),
         };
         app.apply_theme(window, cx);
         if missing.is_empty() {
@@ -229,6 +234,7 @@ impl App {
         self.state = None;
         self.detail = None;
         self.connections = None;
+        self.paperclip = None;
         self.shown_choice = None;
         self.close_question();
         self.busy = false;
@@ -236,6 +242,7 @@ impl App {
         self.state_slot = Slot::default();
         self.detail_slot = Slot::default();
         self.connections_slot = Slot::default();
+        self.paperclip_slot = Slot::default();
         let options = self.options.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -308,6 +315,7 @@ impl App {
                             }
                         }
                         Heard::Change(Change::Connections) => app.refresh_connections(cx),
+                        Heard::Change(Change::Paperclip) => app.refresh_paperclip(cx),
                         Heard::Stopped(why) => {
                             app.link = Link::Down(why);
                             app.close_question();
@@ -369,6 +377,7 @@ impl App {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.refresh_state(cx);
         self.refresh_connections(cx);
+        self.refresh_paperclip(cx);
         if matches!(self.screen, Screen::Run(_)) {
             self.refresh_run(cx);
         }
@@ -439,6 +448,53 @@ impl App {
         );
     }
 
+    fn refresh_paperclip(&mut self, cx: &mut Context<Self>) {
+        if self.paperclip_slot.loading {
+            self.paperclip_slot.again = true;
+            return;
+        }
+        self.paperclip_slot.loading = true;
+        self.request(
+            cx,
+            |client| client.paperclip(),
+            |app, result, cx| {
+                app.paperclip = Some(result);
+                app.paperclip_slot.loading = false;
+                if std::mem::take(&mut app.paperclip_slot.again) {
+                    app.refresh_paperclip(cx);
+                }
+            },
+        );
+    }
+
+    /// Switches Paperclip on or off.
+    pub fn switch_paperclip(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.failures.forget(&Screen::Connections);
+        self.request(
+            cx,
+            move |client| {
+                if on {
+                    client.paperclip_on()
+                } else {
+                    client.paperclip_off()
+                }
+            },
+            |app, result, cx| {
+                app.busy = false;
+                if let Err(error) = result {
+                    app.failures.put(
+                        Screen::Connections,
+                        format!("Paperclip was not switched: {error}"),
+                    );
+                }
+                // It may have moved on since the reply was made.
+                app.refresh_paperclip(cx);
+            },
+        );
+        cx.notify();
+    }
+
     pub fn saw_end(&mut self, commit: String, cx: &mut Context<Self>) {
         if self.seen_end.insert(commit) {
             cx.notify();
@@ -466,7 +522,10 @@ impl App {
                 self.refresh_run(cx);
             }
             // Tools may have been installed or signed in to meanwhile.
-            Screen::Connections => self.refresh_connections(cx),
+            Screen::Connections => {
+                self.refresh_connections(cx);
+                self.refresh_paperclip(cx);
+            }
             // What failed before may work now.
             Screen::Runs => self.refresh_state(cx),
             _ => {}

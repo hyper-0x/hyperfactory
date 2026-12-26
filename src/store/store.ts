@@ -17,6 +17,13 @@ const SCHEMA = `
     BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 `;
 
+// Rows saved before runs had a source read back without one.
+function parse(data: string): Run {
+  const run = JSON.parse(data) as Run;
+  run.source ??= null;
+  return run;
+}
+
 export function openStore(file: string): Store {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file, { timeout: 10_000 });
@@ -35,16 +42,16 @@ export function openStore(file: string): Store {
 
   const getRun = (id: string): Run | null => {
     const row = db.prepare('SELECT data FROM runs WHERE id = ?').get(id);
-    return row ? (JSON.parse(row.data as string) as Run) : null;
+    return row ? parse(row.data as string) : null;
   };
 
   return {
-    createRun({ title, description }, now) {
+    createRun({ title, description, source = null }, now) {
       const run: Run = {
         id: randomUUID(), title, description, state: 'QUEUED', attempt: 0, triesUsed: 0,
         baseSha: null, branch: null, worktreePath: null,
         headSha: null, checkedSha: null, reviewedSha: null, approvedSha: null,
-        feedback: null, reason: null, createdAt: now, updatedAt: now,
+        feedback: null, reason: null, source, createdAt: now, updatedAt: now,
       };
       db.prepare('INSERT INTO runs (id, created_at, data) VALUES (?, ?, ?)').run(run.id, now, JSON.stringify(run));
       return run;
@@ -54,7 +61,7 @@ export function openStore(file: string): Store {
 
     listRuns() {
       const rows = db.prepare('SELECT data FROM runs ORDER BY created_at DESC, rowid DESC').all();
-      return rows.map((row) => JSON.parse(row.data as string) as Run);
+      return rows.map((row) => parse(row.data as string));
     },
 
     apply(runId, event, transition, config, now) {

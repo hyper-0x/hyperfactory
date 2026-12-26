@@ -20,7 +20,7 @@ test('a new run', (t) => {
   assert.match(run.id, /^[A-Za-z0-9_-]+$/); // used in a folder and a branch name
   assert.deepEqual(run, {
     id: run.id, title: 'T', description: 'D', state: 'QUEUED', attempt: 0, triesUsed: 0, baseSha: null, branch: null, worktreePath: null, headSha: null,
-    checkedSha: null, reviewedSha: null, approvedSha: null, feedback: null, reason: null, createdAt: T0, updatedAt: T0,
+    checkedSha: null, reviewedSha: null, approvedSha: null, feedback: null, reason: null, source: null, createdAt: T0, updatedAt: T0,
   });
   assert.deepEqual(store.getRun(run.id), run);
   assert.deepEqual(store.events(run.id), []);

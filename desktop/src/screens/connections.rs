@@ -1,6 +1,6 @@
 //! Which tool does the work, and how it signs in.
 
-use factory_client::{Connections, SignIn, ToolId, ToolStatus};
+use factory_client::{Connections, PaperclipState, SignIn, ToolId, ToolStatus};
 use factory_ui::{
     Button, ButtonKind, Card, ErrorNote, KeyValue, PageHeader, Spinner, Status, StatusBadge, Tabs,
     TextInput, h_flex, tokens, v_flex,
@@ -43,6 +43,7 @@ impl App {
         }
         body.extend(all.tools.iter().map(|tool| self.tool(tool, all, cx)));
         body.push(self.key_card(all, cx));
+        body.push(self.paperclip_card(cx));
         page("connections", header, body)
     }
 
@@ -185,6 +186,61 @@ impl App {
             .disabled(!usable)
             .on_click(on(&me, move |app, _, cx| app.choose(id, cx))),
         );
+        card.child(actions).into_any_element()
+    }
+
+    fn paperclip_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let me = cx.entity();
+        let card = Card::new()
+            .title("Paperclip")
+            .child(div().child(
+                "Assign a task to Factory in Paperclip and it becomes a run here. Only you can approve it, here.",
+            ))
+            .child(div().child(
+                "While it is on, other programs on this computer can use Paperclip too, and could ask for runs.",
+            ));
+        let status = match &self.paperclip {
+            None => {
+                return card
+                    .child(h_flex().child(Spinner::new()))
+                    .into_any_element();
+            }
+            Some(Err(error)) => {
+                return card.child(failed(&me, error)).into_any_element();
+            }
+            Some(Ok(status)) => status,
+        };
+        let (badge, word) = model::paperclip_word(status.state);
+        let mut card = card.child(h_flex().child(StatusBadge::new(badge, word)));
+        if let Some(version) = &status.version {
+            card = card.child(KeyValue::new("Version", version.clone()));
+        }
+        if status.state == PaperclipState::Failed
+            && let Some(detail) = &status.detail
+        {
+            card = card.child(ErrorNote::new(detail.clone()));
+        }
+        let Some((label, press)) = model::paperclip_switch(status.state) else {
+            return card.into_any_element();
+        };
+        let mut switch = Button::new("paperclip-switch", label).disabled(press.is_none());
+        if let Some(turn_on) = press {
+            switch = switch
+                .busy(self.busy)
+                .on_click(on(&me, move |app, _, cx| app.switch_paperclip(turn_on, cx)));
+            if turn_on {
+                switch = switch.kind(ButtonKind::Primary);
+            }
+        }
+        let mut actions = h_flex().flex_wrap().gap(tokens::space::S).child(switch);
+        let url = status.url.clone().filter(|url| model::local_url(url));
+        if let Some(url) = url.filter(|_| status.state == PaperclipState::On) {
+            actions = actions.child(
+                Button::new("paperclip-open", "Open Paperclip")
+                    .kind(ButtonKind::Primary)
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+        }
         card.child(actions).into_any_element()
     }
 

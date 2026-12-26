@@ -107,6 +107,9 @@ impl App {
                     StatusBadge::new(status, format!("{name}: {word}"))
                 })),
         );
+        if let Some(label) = model::from_paperclip(run) {
+            about = about.child(KeyValue::new("From Paperclip", visible_line(label)));
+        }
         if let Some(reason) = &run.reason {
             about = about.child(KeyValue::new("Reason", reason.clone()));
         }

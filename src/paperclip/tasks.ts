@@ -1,0 +1,159 @@
+// From task to run and back. Nothing read here can do more than ask for a run.
+import { setTimeout as sleep } from 'node:timers/promises';
+import { TERMINAL_STATES } from '../contract.ts';
+import type { Engine, Run, RunState, Store } from '../contract.ts';
+import { ok, type Api } from './api.ts';
+import type { Saved } from './state.ts';
+
+const HANDOVER_MS = 10_000;
+const STILL_RUNNING = ['queued', 'running', 'scheduled_retry'];
+const TITLE_LIMIT = 200;
+const DESCRIPTION_LIMIT = 20_000;
+
+const STATUS: Record<RunState, string> = {
+  QUEUED: 'in_progress',
+  BUILDING: 'in_progress',
+  CHECKING: 'in_progress',
+  REVIEWING: 'in_progress',
+  PUBLISHING: 'in_progress',
+  AWAITING_APPROVAL: 'in_review',
+  NEEDS_ATTENTION: 'in_review',
+  DONE: 'done',
+  CANCELLED: 'cancelled',
+};
+
+/** Fixed sentences only: a run's reason can hold paths and tool output, so it is never sent. */
+function comment(state: RunState): string {
+  if (state === 'AWAITING_APPROVAL') return 'Factory: ready for your approval. Approve it in Hyperfactory.';
+  if (state === 'NEEDS_ATTENTION') return 'Factory: this run needs your attention in Hyperfactory.';
+  if (state === 'DONE') return 'Factory: done.';
+  if (state === 'CANCELLED') return 'Factory: cancelled.';
+  return 'Factory: working on it.';
+}
+
+/** One connection to a running Paperclip. `signal` ends it. */
+export interface Link {
+  api: Api;
+  agentId: string;
+  signal: AbortSignal;
+}
+
+export function createTasks({ engine, store, saved, save }: { engine: Engine; store: Store; saved: Saved; save(): void }) {
+  /** One task at a time: everything that is written to Paperclip waits its turn here. */
+  let turn: Promise<void> = Promise.resolve();
+  let syncWaiting = false;
+
+  /** A link that has ended is the reason for whatever failed on it. */
+  const report = (link: Link) => (error: unknown) => {
+    if (!link.signal.aborted) console.error('factory paperclip:', error instanceof Error ? error.message : error);
+  };
+
+  function queue(link: Link, job: () => Promise<void>): void {
+    turn = turn.then(job).catch(report(link));
+  }
+
+  async function task(link: Link, id: string): Promise<any> {
+    const reply = await link.api('GET', `/issues/${id}`);
+    return reply.status === 404 ? null : ok(reply, 'reading a task');
+  }
+
+  /** Handing over during a call blocks the task for later, so Paperclip's own run has to end first. */
+  async function ended(link: Link, path: string, over: (body: any) => boolean): Promise<void> {
+    const end = Date.now() + HANDOVER_MS;
+    while (Date.now() < end) {
+      const reply = await link.api('GET', path).catch(() => null);
+      if (reply && (reply.status === 404 || (reply.status === 200 && over(reply.body)))) return;
+      await sleep(200, undefined, { signal: link.signal });
+    }
+  }
+
+  const running = (run: { status?: string } | null) => STILL_RUNNING.includes(run?.status ?? '');
+
+  const finished = (link: Link, paperclipRun: string) => ended(link, `/heartbeat-runs/${paperclipRun}`, (run) => !running(run));
+
+  async function handOver(link: Link, taskId: string, also: Record<string, string> = {}): Promise<void> {
+    if ((await task(link, taskId))?.assigneeAgentId !== link.agentId) return;
+    const change = { assigneeAgentId: null, assigneeUserId: 'local-board', ...also };
+    ok(await link.api('PATCH', `/issues/${taskId}`, change), 'handing a task over');
+  }
+
+  async function tell(link: Link, run: Run): Promise<void> {
+    const status = STATUS[run.state];
+    if (!run.source || saved.told[run.id] === status) return;
+    const reply = await link.api('PATCH', `/issues/${run.source.taskId}`, { status, comment: comment(run.state) });
+    if (reply.status !== 404) ok(reply, 'writing a task'); // 404: the task was deleted
+    saved.told[run.id] = status;
+    save();
+  }
+
+  async function called(link: Link, paperclipRun: string, taskId: string): Promise<void> {
+    const issue = await task(link, taskId);
+    if (issue?.assigneeAgentId !== link.agentId || link.signal.aborted) return;
+    const latest = store.listRuns().find((run) => run.source?.taskId === issue.id);
+    const over = latest !== undefined && TERMINAL_STATES.includes(latest.state);
+    if (over && saved.told[latest.id] !== STATUS[latest.state]) {
+      await finished(link, paperclipRun);
+      return tell(link, latest);
+    }
+    if (!latest || over) {
+      const title = String(issue.title ?? '').trim().slice(0, TITLE_LIMIT);
+      const description = String(issue.description ?? '');
+      const wrong = !title ? 'the title is empty'
+        : description.length > DESCRIPTION_LIMIT ? `the description is longer than ${DESCRIPTION_LIMIT} characters`
+        : null;
+      if (wrong) {
+        await finished(link, paperclipRun);
+        return handOver(link, issue.id, { status: 'in_review', comment: `Factory: no run was started, ${wrong}.` });
+      }
+      const source = { kind: 'paperclip' as const, taskId: String(issue.id), label: String(issue.identifier ?? issue.id) };
+      engine.createRun({ title, description, source });
+    }
+    await finished(link, paperclipRun);
+    await handOver(link, issue.id);
+  }
+
+  /** A restart between our answer and the hand-over leaves an open run's task with the agent: hand it over. */
+  async function resume(link: Link): Promise<void> {
+    const seen = new Set<string>();
+    for (const { source, state } of store.listRuns()) { // newest first
+      if (!source || seen.has(source.taskId) || link.signal.aborted) continue;
+      seen.add(source.taskId);
+      if (TERMINAL_STATES.includes(state)) continue;
+      try {
+        if ((await task(link, source.taskId))?.assigneeAgentId !== link.agentId) continue;
+        await ended(link, `/issues/${source.taskId}/runs`, (runs) => !runs.some(running));
+        await handOver(link, source.taskId);
+      } catch (error) {
+        report(link)(error); // one task does not hold back the others
+      }
+    }
+  }
+
+  return {
+    resume(link: Link): void {
+      queue(link, () => resume(link));
+    },
+
+    called(link: Link, paperclipRun: string, taskId: string): void {
+      queue(link, async () => {
+        if (!link.signal.aborted) await called(link, paperclipRun, taskId);
+      });
+    },
+
+    /** Writes every run's state that Paperclip has not been told, also what failed before. */
+    sync(link: Link): void {
+      if (syncWaiting) return;
+      syncWaiting = true;
+      queue(link, async () => {
+        syncWaiting = false;
+        for (const run of store.listRuns().reverse()) {
+          if (link.signal.aborted) return;
+          await tell(link, run).catch(report(link)); // one failed write does not hold back the others
+        }
+      });
+    },
+
+    /** Resolves when nothing is waiting its turn. */
+    idle: () => turn,
+  };
+}

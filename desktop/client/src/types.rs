@@ -37,8 +37,26 @@ pub struct Run {
     pub approved_sha: Option<String>,
     pub feedback: Option<String>,
     pub reason: Option<String>,
+    pub source: Option<RunSource>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceKind {
+    Paperclip,
+    #[serde(other)]
+    Other,
+}
+
+/// Where a run was asked for. `label` is the task's short name there.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSource {
+    pub kind: SourceKind,
+    pub task_id: String,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -317,6 +335,28 @@ pub struct Connections {
     pub tools: Vec<ToolStatus>,
     pub providers: Vec<Provider>,
     pub selected: Option<Selection>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PaperclipState {
+    Missing,
+    Off,
+    Starting,
+    On,
+    Stopping,
+    Failed,
+    #[serde(other)]
+    Other,
+}
+
+/// GET /api/paperclip
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PaperclipStatus {
+    pub state: PaperclipState,
+    pub url: Option<String>,
+    pub version: Option<String>,
+    pub detail: Option<String>,
 }
 
 /// `HumanAction` in the contract.
