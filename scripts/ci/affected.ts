@@ -27,6 +27,7 @@ export const MAC_ONLY = [
   'test/hostile-worker.test.ts',
   'test/key-rule.test.ts',
   'test/main.test.ts',
+  'test/prepare.test.ts',
   'test/process.test.ts',
   'test/sandbox.test.ts',
   'test/server.test.ts',
