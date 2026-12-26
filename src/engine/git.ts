@@ -120,7 +120,7 @@ export async function deleteFolder(path: string): Promise<void> {
       await run(['/usr/bin/chflags', '-R', '-P', '0', path], { cwd: '/' });
       await run(['/bin/chmod', '-R', '-P', '-N', path], { cwd: '/' });
       await run(['/bin/chmod', '-R', '-P', 'u+rwX', path], { cwd: '/' });
-    } else await run(['chmod', '-R', 'u+rwX', path], { cwd: '/' }); // follows no link inside it
+    } else await run(['/bin/chmod', '-R', 'u+rwX', path], { cwd: '/' }); // follows no link inside it
     await rm(path, { recursive: true, force: true });
   }
 }

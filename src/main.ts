@@ -7,10 +7,14 @@ import { createConnections } from './connections/connections.ts';
 import { parseConfig } from './core/guards.ts';
 import { createEngine } from './engine/engine.ts';
 import { git, revParse } from './engine/git.ts';
+import { closeInherited } from './engine/inherited.ts';
 import { selfTest } from './engine/self-test.ts';
 import { createPaperclip } from './paperclip/paperclip.ts';
 import { createServer } from './server/server.ts';
 import { openStore } from './store/store.ts';
+
+// Before any other program is started.
+closeInherited();
 
 // Checks can read this process's environment, and the sandbox cannot stop that (SPEC.md, "No secret
 // in a process a check can look at"). So start again, in place, with only these.

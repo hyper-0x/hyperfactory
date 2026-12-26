@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -28,6 +28,7 @@ function inside(work: string, command: string[], options: { gitFolder?: string; 
   const [program, ...args] = sandboxed(command, { writable: [work], ...(options.gitFolder ? { gitFolder: options.gitFolder } : {}) });
   return spawnSync(program!, args, { cwd: work, encoding: 'utf8', timeout: 60_000, ...(options.stdio ? { stdio: options.stdio } : {}) });
 }
+const noSudo = !linux || (spawnSync('sudo', ['-n', 'true']).status !== 0 && 'needs sudo');
 const folder = (path: string) => { mkdirSync(path, { recursive: true }); return path; };
 
 describe('the filter', () => {
@@ -98,6 +99,28 @@ describe('the home folder', only, () => {
     assert.ok((await ask(command)).seen > 0);
   });
 
+  test('sign-ins behind a link to a place outside the home folder are hidden there', (t) => {
+    const root = tempDir(t);
+    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
+    put(root, { 'keys/id': 'FAKE\n', 'dotfiles/netrc': 'FAKE\n', 'plain/x': 'plain\n' });
+    symlinkSync(join(root, 'keys'), join(home, '.ssh'));
+    symlinkSync(join(root, 'dotfiles/netrc'), join(home, '.netrc'));
+    setEnv(t, { HOME: home });
+    const look = ['/bin/sh', '-c', 'cat "$1/keys/id" "$1/dotfiles/netrc" "$HOME/.ssh/id" "$HOME/.netrc"; cat "$1/plain/x"; echo OVER', 'sh', realpathSync(root)];
+    assert.equal(inside(work, look).stdout, 'plain\nOVER\n');
+    assert.equal(execFileSync(look[0]!, look.slice(1), { encoding: 'utf8' }), `${'FAKE\n'.repeat(4)}plain\nOVER\n`);
+  });
+
+  test('a folder in PATH that cannot be looked at is left out', (t) => {
+    const root = tempDir(t);
+    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
+    folder(join(home, 'closed/bin'));
+    chmodSync(join(home, 'closed'), 0);
+    cleanup(t, () => chmodSync(join(home, 'closed'), 0o700));
+    setEnv(t, { HOME: home, PATH: `${join(home, 'closed/bin')}:${process.env['PATH']}` });
+    assert.equal(inside(work, ['echo', 'OVER']).stdout, 'OVER\n');
+  });
+
   test('programs from PATH are there with their lib, and nothing beside them; no sign-in comes back with them', (t) => {
     const root = tempDir(t);
     const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
@@ -121,7 +144,7 @@ describe('the home folder', only, () => {
     assert.doesNotMatch(inside(work, ['ls', '-A', before]).stdout, /\.(bashrc|profile|cache)/);
   });
 
-  test('the same folder mounted in another place, whole or in part, is hidden there too', { skip: !linux || (spawnSync('sudo', ['-n', 'true']).status !== 0 && 'needs sudo for a mount') }, (t) => {
+  test('the same folder mounted in another place, whole or in part, is hidden there too', { skip: noSudo }, (t) => {
     const root = tempDir(t);
     const [home, work, whole, part] = ['home', 'work', 'whole', 'part'].map((name) => folder(join(root, name))) as [string, string, string, string];
     put(home, { '.ssh/id': 'FAKE\n', 'more/x': 'FAKE\n' });
@@ -156,6 +179,28 @@ test('shared folders are empty and cannot be written', only, (t) => {
   assert.equal(got.stdout, 'OVER\n');
 });
 
+test('a folder where the system mounts something when it is touched is empty', { skip: noSudo }, (t) => {
+  const [work, at] = [tempDir(t), '/srv/factoryauto'];
+  const sudo = (code: string, ...args: string[]) => execFileSync('sudo', ['/bin/sh', '-c', code, 'sh', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const unmount = () => { spawnSync('sudo', ['systemctl', 'stop', 'srv-factoryauto.mount']); };
+  sudo(`mkdir -p ${at}
+    printf '[Mount]\nWhat=tmpfs\nWhere=${at}\nType=tmpfs\nOptions=mode=0777\n' > /run/systemd/system/srv-factoryauto.mount
+    printf '[Automount]\nWhere=${at}\n' > /run/systemd/system/srv-factoryauto.automount
+    systemctl daemon-reload; systemctl start srv-factoryauto.automount`);
+  cleanup(t, () => { sudo(`systemctl stop srv-factoryauto.automount srv-factoryauto.mount; rm -f /run/systemd/system/srv-factoryauto.*; systemctl daemon-reload; rmdir ${at}`); });
+  const write = ['/bin/sh', '-c', 'echo x > "$1/written"; ls "$1"; echo OVER', 'sh', at];
+  // Read-only as the system is, a plain bubblewrap does not stop it: this is why the folder is hidden.
+  const plain = spawnSync('/usr/bin/bwrap', ['--unshare-all', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--', ...write], { encoding: 'utf8' });
+  t.diagnostic(`plain bubblewrap: ${JSON.stringify([plain.stdout, plain.stderr])}`);
+  assert.equal(plain.stdout, 'written\nOVER\n');
+  unmount();
+  const isMounted = () => readFileSync('/proc/self/mountinfo', 'utf8').split('\n').some((line) => line.includes(` ${at} `) && line.includes(' - tmpfs '));
+  assert.equal(isMounted(), false);
+  assert.equal(inside(work, write).stdout, 'OVER\n');
+  assert.equal(isMounted(), false, 'it was not even touched');
+  assert.deepEqual(readdirSync(at), []);
+});
+
 test('no other program is seen, nor its environment', only, async (t) => {
   const work = tempDir(t);
   const other = spawn(node, ['-e', 'console.log("up"); setInterval(() => {}, 1000)'], { env: { ...process.env, FAKE_KEY: 'sk-FAKE' }, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -169,15 +214,20 @@ test('no other program is seen, nor its environment', only, async (t) => {
   assert.ok(Number(execFileSync(look[0]!, look.slice(1), { encoding: 'utf8' }).split('\n')[0]) > 0);
 });
 
-test('a file that whoever started the service left open does not reach a check', only, async (t) => {
+test('files and folders that whoever started the service left open do not reach a check, whatever their number', only, async (t) => {
   const root = tempDir(t);
-  put(root, { 'secret.txt': 'FAKE-OPEN' });
-  const open = openSync(join(root, 'secret.txt'), 'r');
-  cleanup(t, () => closeSync(open));
-  const look = 'for n in 3 4 5 6 7 8 9; do cat /proc/self/fd/$n 2>/dev/null; done; echo OVER';
-  put(root, { 'config.json': JSON.stringify(makeConfig(initRepo(join(root, 'repo')), { checks: [sh('look', look)] })), 'data/connections.json': '{"tool":"demo","auth":"none","provider":null,"model":null}' });
-  const stdio = ['ignore', 'pipe', 'inherit', 'ignore', 'ignore', open] as const;
-  const service = spawn(node, [join(import.meta.dirname, '../src/main.ts')], { env: { ...process.env, PORT: '0', FACTORY_CONFIG: join(root, 'config.json'), FACTORY_DATA: join(root, 'data') }, stdio: [...stdio] });
+  put(root, { 'kept/secret.txt': 'FAKE-OPEN', 'log.txt': '' });
+  const code = `const fs = require('node:fs'); const got = [];
+    for (let n = 3; n < 100; n++) { for (const name of ['', '/secret.txt']) try { if (fs.readFileSync('/proc/self/fd/' + n + name, 'utf8').includes('FAKE-OPEN')) got.push('read ' + n + name); } catch {}
+      try { fs.writeSync(n, 'WRITTEN'); got.push('wrote ' + n); } catch {} }
+    console.log(got.join(', ') + ' OVER');`;
+  put(root, { 'config.json': JSON.stringify(makeConfig(initRepo(join(root, 'repo')), { checks: [js('look', code)] })), 'data/connections.json': '{"tool":"demo","auth":"none","provider":null,"model":null}' });
+  // Descriptors 5, 40 and 63, with gaps between them.
+  const leaking = (...command: string[]) => ['-c', 'exec 5<"$0/kept/secret.txt" 40>>"$0/log.txt" 63<"$0/kept"; exec "$@"', root, ...command];
+  assert.match(execFileSync('bash', leaking(node, '-e', code), { encoding: 'utf8' }), /read 5.*wrote 40.*read 63\/secret\.txt/);
+  writeFileSync(join(root, 'log.txt'), '');
+
+  const service = spawn('bash', leaking(node, join(import.meta.dirname, '../src/main.ts')), { env: { ...process.env, PORT: '0', FACTORY_CONFIG: join(root, 'config.json'), FACTORY_DATA: join(root, 'data') }, stdio: ['ignore', 'pipe', 'inherit'] });
   const ended = once(service, 'exit');
   cleanup(t, async () => { service.kill('SIGTERM'); await ended; });
   const { url, token } = JSON.parse(String((await once(service.stdout!, 'data'))[0]));
@@ -186,9 +236,13 @@ test('a file that whoever started the service left open does not reach a check',
   const events = await eventually('checked', 60_000, async () => { const reply = await call(`/api/runs/${run.id}`); return reply.run.state === 'AWAITING_APPROVAL' && reply.events; });
   const log = events.map((e: any) => e.event).find((e: any) => e.type === 'checks_done').results[0].log;
   assert.match(log, /OVER/);
-  assert.doesNotMatch(log, /FAKE-OPEN/);
-  const direct = spawnSync('/bin/sh', ['-c', look], { stdio: ['ignore', 'pipe', 'inherit', 'ignore', 'ignore', open], encoding: 'utf8' });
-  assert.match(direct.stdout, /FAKE-OPEN/);
+  assert.doesNotMatch(log, /read|wrote (40|63)/);
+  assert.equal(readFileSync(join(root, 'log.txt'), 'utf8'), '');
+});
+
+test('node itself opens nothing that the service would close at its start', only, () => {
+  const open = `const fs = require('node:fs'); console.log(JSON.stringify(fs.readdirSync('/proc/self/fd').map(Number).filter((n) => { try { return n > 2 && !(parseInt(/flags:\\s*(\\d+)/.exec(fs.readFileSync('/proc/self/fdinfo/' + n, 'utf8'))[1], 8) & 0o2000000); } catch { return false; } })))`;
+  assert.equal(execFileSync('bash', ['-c', 'for n in /proc/self/fd/*; do n=${n##*/}; [ $n -gt 2 ] && eval "exec $n<&-"; done; exec "$@"', 'x', node, '-e', open], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }), '[]\n');
 });
 
 // Leaves the session, ignores every signal it can, and puts itself under the first process it can find.
@@ -211,6 +265,10 @@ describe('nothing outlives a check', only, () => {
 
   for (const [who, pick] of Object.entries({
     'the service': (pid: number) => pid,
+    'the service and its watchdog together': (pid: number) => {
+      process.kill(descendants(pid).find((id) => readFileSync(`/proc/${id}/cmdline`, 'utf8').includes('watchdog.ts'))!, 'SIGKILL');
+      return pid;
+    },
     'bubblewrap': (pid: number) => descendants(pid).find((id) => readFileSync(`/proc/${id}/cmdline`, 'utf8').startsWith('/usr/bin/bwrap'))!,
   })) test(`SIGKILL of ${who}`, async (t) => {
     const word = marker(t);
@@ -251,6 +309,24 @@ describe('the self-test', only, () => {
     }
     t.diagnostic(`self-test: ${times.join(', ')} ms`);
     assert.deepEqual([readdirSync(home), readdirSync(data)], [[], []]);
+  });
+  test('a home folder that cannot be written is said to be so', async (t) => {
+    const root = tempDir(t);
+    const home = folder(join(root, 'home'));
+    chmodSync(home, 0o555);
+    setEnv(t, { HOME: home });
+    await assert.rejects(selfTest(folder(join(root, 'data'))), (error: Error) => /^the home folder .* cannot be written \(EACCES\).*start again$/.test(error.message));
+  });
+  test('what a killed start left in the home folder goes at the next one', async (t) => {
+    const root = tempDir(t);
+    const [home, data] = [folder(join(root, 'home')), folder(join(root, 'data'))];
+    setEnv(t, { HOME: home });
+    const going = selfTest(data);
+    const [name] = await eventually('its folder is there', 5000, () => { const names = readdirSync(home); return names.length > 0 && names; });
+    await going;
+    put(home, { [`${name}/secret`]: 'old', [`${name}/written`]: 'old' });
+    await selfTest(data);
+    assert.deepEqual(readdirSync(home), []);
   });
   test('in a data folder with a long and odd name, below the home folder', async (t) => {
     const home = folder(join(tempDir(t), 'h "o" m\u00e9'));

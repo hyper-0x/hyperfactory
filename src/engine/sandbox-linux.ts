@@ -3,7 +3,7 @@
  * The system is read-only and the home folder empty; only the given folders can be written.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 
@@ -97,6 +97,15 @@ function real(path: string): string {
   }
 }
 
+/** False also where it cannot be looked at: a closed folder on the way, a server that is gone. */
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /** The user's home folder, by the environment and by the system's own list. */
 function homes(): string[] {
   const found = [homedir()];
@@ -108,18 +117,30 @@ function homes(): string[] {
   return [...new Set(found.map(real))].filter((path) => existsSync(path));
 }
 
+interface Mount { device: string; root: string; at: string; type: string }
+const mounted = (): Mount[] => readFileSync('/proc/self/mountinfo', 'utf8').split('\n').filter(Boolean).map((line) => {
+  const fields = line.split(' ').map((field) => field.replace(/\\(\d{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))));
+  const [, , device = '', root = '', at = ''] = fields;
+  return { device, root, at, type: fields[fields.indexOf('-', 6) + 1] ?? '' };
+});
+
 /** Other places where the same folder, or a part of it, is mounted. */
-function elsewhere(home: string): string[] {
-  const mounts = readFileSync('/proc/self/mountinfo', 'utf8').split('\n').filter(Boolean).map((line) => {
-    const [, , device, root = '', at = ''] = line.split(' ').map((field) => field.replace(/\\(\d{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))));
-    return { device, root, at };
-  });
+function elsewhere(home: string, mounts: Mount[]): string[] {
   const own = mounts.filter((mount) => within(home, mount.at)).sort((a, b) => a.at.length - b.at.length).at(-1);
   if (!own) return [];
   const inside = join(own.root, relative(own.at, home));
   return mounts.filter((mount) => mount.device === own.device).flatMap((mount) =>
     within(inside, mount.root) ? [join(mount.at, relative(mount.root, inside))] : within(mount.root, inside) ? [mount.at] : [],
   ).filter((path) => !within(path, home) && existsSync(path));
+}
+
+function writableByUs(path: string): boolean {
+  try {
+    accessSync(path, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const outermost = (paths: string[]) => paths.filter((path, i) => paths.indexOf(path) === i && !paths.some((other) => other !== path && within(path, other)));
@@ -131,9 +152,13 @@ export interface Secrets { paths: string[]; moved: string[] }
 function view({ writable, gitFolder }: Places, secrets: Secrets): string[] {
   const own = homes();
   if (own.includes(sep)) throw new Error('the home folder of this user is /, which cannot be kept from checks');
-  const kept = [...own, ...own.flatMap(elsewhere)];
+  const mounts = mounted();
+  const kept = [...own, ...own.flatMap((home) => elsewhere(home, mounts))];
   // Whole folders: a hidden file would come back when its owner replaces it during a check.
-  const places = outermost([...['/run', '/tmp', '/var/tmp', '/media', '/mnt', ...secrets.moved].filter((path) => existsSync(path)).map(real), ...kept]);
+  const linked = secrets.paths.filter((path) => existsSync(path)).map(real).map((path) => (isFolder(path) || !writableByUs(dirname(path)) ? path : dirname(path)));
+  // Touching such a folder makes the system mount something there, and that would arrive writable. So it is not touched here.
+  const automatic = mounts.filter((mount) => mount.type === 'autofs' && !within(mount.at, '/proc')).map((mount) => mount.at);
+  const places = outermost([...['/run', '/tmp', '/var/tmp', '/media', '/mnt', ...secrets.moved].filter((path) => existsSync(path)).map(real), ...linked, ...kept, ...automatic]);
   const hidden = (path: string) => places.some((place) => within(path, place));
 
   // Programs from PATH that are hidden now, and a `lib` beside them; never what holds the home folder or sign-ins.
@@ -142,18 +167,18 @@ function view({ writable, gitFolder }: Places, secrets: Secrets): string[] {
     // As PATH names it, only with a home folder behind a link resolved, and where it really is.
     .flatMap((folder) => [within(folder, homedir()) ? join(real(homedir()), relative(homedir(), folder)) : join(folder), real(folder)])
     .flatMap((folder) => [folder, join(dirname(folder), 'lib')])
-    .filter((folder) => hidden(folder) && safe(folder) && safe(real(folder)) && statSync(folder, { throwIfNoEntry: false })?.isDirectory());
+    .filter((folder) => hidden(folder) && safe(folder) && safe(real(folder)) && isFolder(folder));
   // Our own node, for the self-test: it may come with the desktop app.
   const back = outermost([...programs, ...[process.execPath, ...(gitFolder ? [gitFolder] : [])].map(real).filter(hidden)]);
 
-  const isFolder = (path: string) => statSync(path).isDirectory();
+  const empty = (path: string) => automatic.includes(path) || isFolder(path);
   const bind = (kind: string) => (path: string) => [kind, path, path];
   return [
-    ...places.flatMap((path) => (isFolder(path) ? ['--tmpfs', path] : ['--ro-bind', '/dev/null', path])),
+    ...places.flatMap((path) => (empty(path) ? ['--tmpfs', path] : ['--ro-bind', '/dev/null', path])),
     ...back.flatMap(bind('--ro-bind')),
     ...writable.map((path) => realpathSync.native(path)).flatMap(bind('--bind')),
     // The empty folders too are for reading only.
-    ...places.filter(isFolder).flatMap((path) => ['--remount-ro', path]),
+    ...places.filter(empty).flatMap((path) => ['--remount-ro', path]),
   ];
 }
 
@@ -170,15 +195,18 @@ function bwrapVersion(): number {
 const START = 'exec 4<&0; printf "$0" | { exec 3<&0 <&4 4<&-; exec "$@"; }';
 // The first process in the sandbox. When it ends the kernel has ended all others before bwrap returns, and the
 // command itself is an ordinary process. `nice` changes nothing: it only says so when the command cannot start.
-// Asked for again after --die-with-parent: Ubuntu's profile makes the kernel forget it when bwrap starts a program.
-const DIES_TOO = ['/usr/bin/setpriv', '--pdeathsig', 'KILL', '--'];
-const FIRST = '/usr/bin/nice -n 0 "$@"; exit $?';
+// Ends with whoever started it. Before the start: also when this service and its watchdog are killed together. And in the
+// sandbox again, after --die-with-parent: Ubuntu's profile makes the kernel forget it when bwrap starts a program.
+const SETPRIV = '/usr/bin/setpriv';
+const NICE = '/usr/bin/nice';
+const DIES_TOO = [SETPRIV, '--pdeathsig', 'KILL', '--'];
+const FIRST = `${NICE} -n 0 "$@"; exit $?`;
 
 export function linuxSandbox(command: string[], places: Places, secrets: Secrets): string[] {
   version ??= bwrapVersion();
   const octal = [...filter()].map((byte) => `\\${byte.toString(8).padStart(3, '0')}`).join('');
   return [
-    '/bin/sh', '-c', START, octal,
+    ...DIES_TOO, '/bin/sh', '-c', START, octal,
     BWRAP, '--unshare-all', '--unshare-user', ...(version >= 8 ? ['--disable-userns'] : []), '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--as-pid-1',
     '--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', '/dev/shm', '--remount-ro', '/dev', '--proc', '/proc',
     ...view(places, secrets),
@@ -195,6 +223,9 @@ export function linuxCannot(): string | null {
   const file = statSync(BWRAP, { throwIfNoEntry: false });
   if (!file) return `bubblewrap (${BWRAP}) is not installed, and checks never run without their sandbox; install it, on Debian and Ubuntu with "sudo apt install bubblewrap", and start again`;
   if (file.mode & 0o4000) return `${BWRAP} is installed setuid, so it runs with administrator rights; take them away with "sudo chmod u-s ${BWRAP}" and start again`;
+  for (const [program, name] of [[SETPRIV, 'util-linux'], [NICE, 'coreutils']] as const) {
+    if (!existsSync(program)) return `${program} is missing, which the sandbox for checks needs; install the package "${name}" and start again`;
+  }
   return null;
 }
 
@@ -205,5 +236,5 @@ export function linuxFailure(log: string): string {
     const profile = 'bwrap-userns-restrict';
     return `Ubuntu does not let bubblewrap make a sandbox yet; an administrator allows it, for bubblewrap only, with "sudo apt install apparmor-profiles", "sudo cp /usr/share/apparmor/extra-profiles/${profile} /etc/apparmor.d/" and "sudo apparmor_parser -r /etc/apparmor.d/${profile}"; then start again`;
   }
-  return `the sandbox for checks does not start on this system (${log.trim().split('\n')[0]?.slice(0, 300) || 'no reason given'}); it needs bubblewrap to be allowed to make user namespaces`;
+  return `the sandbox for checks does not start on this system (${log.trim().split('\n')[0]?.slice(0, 300) || 'no reason given'})${/namespace|uid map|permission|not permitted/i.test(log) ? '; it needs bubblewrap to be allowed to make user namespaces' : ''}`;
 }

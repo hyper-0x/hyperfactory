@@ -1,6 +1,6 @@
 // Started by process.ts. Reads "+pid" and "-pid" lines for process groups; when the pipe
 // closes, the factory is gone and whatever is left is killed.
-import { descendants } from './descendants.ts';
+import { descendants, end } from './descendants.ts';
 
 const groups = new Set<number>();
 let buffer = '';
@@ -18,11 +18,12 @@ process.stdin.on('data', (text: string) => {
 process.stdin.on('close', () => {
   // Linux: a sandbox is a group of its own.
   const inside = [...groups].flatMap(descendants);
-  for (const pid of [...[...groups].map((group) => -group), ...inside]) {
+  for (const pid of groups) {
     try {
-      process.kill(pid, 'SIGKILL');
+      process.kill(-pid, 'SIGKILL');
     } catch {
       // already gone
     }
   }
+  inside.forEach(end);
 });

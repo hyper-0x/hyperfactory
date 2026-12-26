@@ -14,10 +14,10 @@ const BWRAP = '/usr/bin/bwrap';
 const root = (command: string, ...args: string[]) => execFileSync('sudo', ['/bin/sh', '-c', command, 'sh', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
 /** Starts the service; its refusal, or null when it started. */
-async function start(t: TestContext): Promise<string | null> {
+async function start(t: TestContext, data?: string): Promise<string | null> {
   const dir = tempDir(t);
   put(dir, { 'config.json': JSON.stringify(makeConfig(initRepo(join(dir, 'repo')))) });
-  const child = spawn(node, [join(import.meta.dirname, '../src/main.ts')], { env: { ...process.env, PORT: '0', FACTORY_CONFIG: join(dir, 'config.json'), FACTORY_DATA: join(dir, 'data') }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(node, [join(import.meta.dirname, '../src/main.ts')], { env: { ...process.env, PORT: '0', FACTORY_CONFIG: join(dir, 'config.json'), FACTORY_DATA: data ?? join(dir, 'data') }, stdio: ['ignore', 'pipe', 'pipe'] });
   let [out, err] = ['', ''];
   child.stdout.on('data', (d) => { out += d; child.kill('SIGTERM'); });
   child.stderr.on('data', (d) => { err += d; });
@@ -67,6 +67,20 @@ test('every reason not to start, and the way out of each', { skip: (!linux || !p
     root('echo 0 > /proc/sys/user/max_user_namespaces');
     cleanup(t, () => { root(`echo ${before} > /proc/sys/user/max_user_namespaces`); });
     assert.match(await start(t) ?? '', /does not start on this system/);
+  });
+
+  for (const [program, name] of [['setpriv', 'util-linux'], ['nice', 'coreutils']] as const) await t.test(`${program} is missing`, async (t) => {
+    root(`mv /usr/bin/${program} /usr/bin/${program}.away`);
+    cleanup(t, () => { root(`mv /usr/bin/${program}.away /usr/bin/${program}`); });
+    assert.match(await start(t) ?? '', new RegExp(`/usr/bin/${program} is missing.*"${name}"`));
+  });
+  await t.test('a data folder where no socket can be made', async (t) => {
+    const dir = tempDir(t);
+    root('command -v mkfs.vfat > /dev/null || apt-get install -y -q dosfstools; truncate -s 40M "$1/disk"; mkfs.vfat "$1/disk"; mkdir "$1/data"; mount -o "loop,uid=$2" "$1/disk" "$1/data"', dir, String(process.getuid!()));
+    cleanup(t, () => { root('umount "$1/data"; rm -f "$1/disk"', dir); });
+    const refusal = await start(t, join(dir, 'data'));
+    assert.match(refusal ?? '', /data folder .* cannot hold sockets/);
+    assert.doesNotMatch(refusal!, /namespaces/);
   });
 
   // From here a bubblewrap that leaves something out. The setting and the profile, which goes by the name of the program,
