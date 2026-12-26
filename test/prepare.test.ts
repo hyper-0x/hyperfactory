@@ -221,11 +221,11 @@ test('checks cannot read or start anything of the project, by its path or throug
   await passes(t, repo, checks, withFolders);
 });
 
-test('nor of the git folder a linked worktree shares', async (t) => {
+test('nor of the main checkout whose git folder a linked worktree shares', async (t) => {
   const main = project(t);
   const linked = join(tempDir(t), 'linked');
   git(main, 'worktree', 'add', '-q', '-b', 'other', linked);
-  await passes(t, linked, [sh('x', `! cat ${realpathSync(main)}/.git/config && git log -1 && git status`)], { baseBranch: 'other' });
+  await passes(t, linked, [sh('x', `! cat ${realpathSync(main)}/.git/config && ! cat ${realpathSync(main)}/README.md && git log -1 && git status`)], { baseBranch: 'other' });
 });
 
 test('npm, workspaces, make, cargo and git work in a check, also with the data folder inside the project', async (t) => {

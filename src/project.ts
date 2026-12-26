@@ -278,7 +278,7 @@ async function save(choice: Choice) {
     const program = command[0]!;
     if (await canStart(folder, `refs/heads/${choice.baseBranch}`, program, checkFolders)) continue;
     const why = program.includes('/') && !isAbsolute(program)
-      ? `"${program}" cannot be run by a check. It must be an executable file committed on the branch "${choice.baseBranch}": commit it there first.`
+      ? `"${program}" cannot be run by a check. It must be an executable file committed on the branch "${choice.baseBranch}": commit it there first. If it is an installed tool, add its folder under "Folders the checks need".`
       : `There is no program "${program}" for this check. Check the spelling, or install it first.`;
     throw new No(why, { check });
   }

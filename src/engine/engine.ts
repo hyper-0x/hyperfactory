@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
-import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseReview } from '../core/guards.ts';
 import { transition } from '../core/machine.ts';
@@ -246,8 +246,11 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     }
   }
 
-  /** What no check may read: the project and, for a linked worktree, the git folder it shares. */
-  const hidden = async () => [config.repoPath, (await ownRepo()).common];
+  /** What no check may read: the project and, for a linked worktree, the checkout whose git folder it shares. */
+  const hidden = async () => {
+    const { common } = await ownRepo();
+    return [config.repoPath, basename(common) === '.git' ? dirname(common) : common];
+  };
 
   /** Fails, before a build is spent, where the checks could not run at all. */
   async function assertChecksCanRun(run: Run, signal: AbortSignal): Promise<void> {
