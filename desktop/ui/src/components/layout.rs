@@ -269,3 +269,14 @@ impl RenderOnce for ScrollArea {
             .child(Scrollbar::vertical(&handle))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PageHeader;
+
+    #[test]
+    fn a_page_title_writes_out_hidden_characters() {
+        let header = PageHeader::new("a\u{202E}b\nc");
+        assert_eq!(header.title.as_ref(), "a\\u{202E}b\\u{000A}c");
+    }
+}

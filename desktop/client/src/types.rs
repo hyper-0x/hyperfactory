@@ -55,7 +55,10 @@ pub enum SourceKind {
 #[serde(rename_all = "camelCase")]
 pub struct RunSource {
     pub kind: SourceKind,
+    // A later kind of source may have neither.
+    #[serde(default)]
     pub task_id: String,
+    #[serde(default)]
     pub label: String,
 }
 

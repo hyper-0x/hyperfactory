@@ -220,19 +220,23 @@ impl App {
         {
             card = card.child(ErrorNote::new(detail.clone()));
         }
-        let Some((label, press)) = model::paperclip_switch(status.state) else {
+        let switches = model::paperclip_switches(status.state);
+        if switches.is_empty() {
             return card.into_any_element();
-        };
-        let mut switch = Button::new("paperclip-switch", label).disabled(press.is_none());
-        if let Some(turn_on) = press {
-            switch = switch
-                .busy(self.busy)
-                .on_click(on(&me, move |app, _, cx| app.switch_paperclip(turn_on, cx)));
-            if turn_on {
-                switch = switch.kind(ButtonKind::Primary);
-            }
         }
-        let mut actions = h_flex().flex_wrap().gap(tokens::space::S).child(switch);
+        let mut actions = h_flex().flex_wrap().gap(tokens::space::S);
+        for &(label, press) in switches {
+            let mut switch = Button::new(label, label).disabled(press.is_none());
+            if let Some(turn_on) = press {
+                switch = switch
+                    .busy(self.busy)
+                    .on_click(on(&me, move |app, _, cx| app.switch_paperclip(turn_on, cx)));
+                if turn_on {
+                    switch = switch.kind(ButtonKind::Primary);
+                }
+            }
+            actions = actions.child(switch);
+        }
         let url = status.url.clone().filter(|url| model::local_url(url));
         if let Some(url) = url.filter(|_| status.state == PaperclipState::On) {
             actions = actions.child(

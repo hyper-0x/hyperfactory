@@ -204,6 +204,26 @@ fn paperclip() {
 }
 
 #[test]
+fn a_source_from_the_future_needs_no_task() {
+    let source: RunSource = serde_json::from_str(r#"{"kind":"mail","from":"x"}"#).unwrap();
+    assert_eq!(
+        (source.kind, source.task_id.as_str(), source.label.as_str()),
+        (SourceKind::Other, "", "")
+    );
+}
+
+/// What happens today, not what is wanted: one such title loses every run.
+#[test]
+fn a_lone_surrogate_in_one_run_loses_the_whole_state() {
+    let service = Service::start(options("surrogate")).unwrap();
+    let error = service.client().state().unwrap_err();
+    assert!(
+        matches!(&error, Error::Protocol(m) if m.contains("surrogate") || m.contains("escape")),
+        "{error}"
+    );
+}
+
+#[test]
 fn call_timeout() {
     let service = Service::start(options("ok")).unwrap();
     let client = service.client().with_timeout(Duration::from_millis(500));

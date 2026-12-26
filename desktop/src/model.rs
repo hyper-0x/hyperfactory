@@ -61,14 +61,18 @@ pub fn paperclip_word(state: PaperclipState) -> (Status, &'static str) {
     }
 }
 
-/// The card's switch: its word, and whether a press switches Paperclip on (or
-/// off). `None` for the press: shown but disabled. A start can be called off.
-pub fn paperclip_switch(state: PaperclipState) -> Option<(&'static str, Option<bool>)> {
+/// The card's switches: each one's word, and whether a press switches Paperclip
+/// on (or off). `None` for the press: shown but disabled. A start can be called
+/// off, and so can a failed one, or it is tried again at every start.
+pub fn paperclip_switches(state: PaperclipState) -> &'static [(&'static str, Option<bool>)] {
+    const ON: (&str, Option<bool>) = ("Switch on", Some(true));
+    const OFF: (&str, Option<bool>) = ("Switch off", Some(false));
     match state {
-        PaperclipState::Off | PaperclipState::Failed => Some(("Switch on", Some(true))),
-        PaperclipState::Starting | PaperclipState::On => Some(("Switch off", Some(false))),
-        PaperclipState::Stopping => Some(("Stopping", None)),
-        PaperclipState::Missing | PaperclipState::Other => None,
+        PaperclipState::Off => &[ON],
+        PaperclipState::Failed => &[ON, OFF],
+        PaperclipState::Starting | PaperclipState::On => &[OFF],
+        PaperclipState::Stopping => &[("Stopping", None)],
+        PaperclipState::Missing | PaperclipState::Other => &[],
     }
 }
 
@@ -451,15 +455,16 @@ mod tests {
     }
 
     #[test]
-    fn paperclip_can_be_switched_off_while_it_starts() {
+    fn paperclip_can_be_switched_off_while_it_starts_or_after_it_failed() {
         use PaperclipState::*;
-        let off = Some(("Switch off", Some(false)));
-        assert_eq!(paperclip_switch(Starting), off);
-        assert_eq!(paperclip_switch(On), off);
-        assert_eq!(paperclip_switch(Stopping), Some(("Stopping", None)));
-        assert_eq!(paperclip_switch(Off), Some(("Switch on", Some(true))));
-        assert_eq!(paperclip_switch(Failed), paperclip_switch(Off));
-        assert_eq!(paperclip_switch(Missing), None);
+        let on = ("Switch on", Some(true));
+        let off = ("Switch off", Some(false));
+        assert_eq!(paperclip_switches(Off), [on]);
+        assert_eq!(paperclip_switches(Failed), [on, off]);
+        assert_eq!(paperclip_switches(Starting), [off]);
+        assert_eq!(paperclip_switches(On), [off]);
+        assert_eq!(paperclip_switches(Stopping), [("Stopping", None)]);
+        assert!(paperclip_switches(Missing).is_empty());
     }
 
     #[test]

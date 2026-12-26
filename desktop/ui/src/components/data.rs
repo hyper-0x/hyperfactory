@@ -293,3 +293,17 @@ impl RenderOnce for RightToLeftTag {
             .child("right-to-left")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{KeyValue, ListRow};
+
+    /// A title or a description can come from another program.
+    #[test]
+    fn rows_and_values_write_out_hidden_characters() {
+        let row = ListRow::new("r", "a\u{202E}b\nc");
+        assert_eq!(row.title.as_ref(), "a\\u{202E}b\\u{000A}c");
+        let value = KeyValue::new("Request", "a\u{202E}b\nc");
+        assert_eq!(value.value.as_ref(), "a\\u{202E}b\nc");
+    }
+}
