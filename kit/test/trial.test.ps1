@@ -20,6 +20,8 @@ function Trial {
     "-> exit $global:code after $([int]$watch.Elapsed.TotalSeconds) s" | Out-Host
     $global:text = if (Test-Path "$kit\result.txt") { Get-Content "$kit\result.txt" -Raw } else { '' }
 }
+# WSL's virtual machine stays for about a minute after its last use.
+function Wait-Quiet { foreach ($i in 1..60) { if (-not (Get-Process vmmemWSL -ErrorAction SilentlyContinue)) { return }; Start-Sleep 5 }; 'WSL did not go to rest' }
 function Has($pattern) { Check "result says: $pattern" ($text -match "(?m)$pattern") }
 
 # Starts the trial, and kills it and all it started some seconds after it printed a line.
@@ -70,6 +72,7 @@ if ($Case -eq 'from-nothing') {
     Check 'asked, and stopped on no' ($global:code -eq 3 -and $shown -match 'wsl.exe --install --no-distribution')
     Check 'still no WSL' (-not (Test-Path "$env:ProgramFiles\WSL\wsl.exe"))
     Trial '-Place', 'RealComputer', '-TestAnswers', 'begin=yes;turn-on=yes;sleep=no;clean-up=yes'
+    if ($global:code -ne 4) { 'what the command itself says:'; (& "$env:SystemRoot\System32\wsl.exe" --install --no-distribution 2>&1 | Out-String) -replace "`0", ''; "exit $LASTEXITCODE" }
     Check 'installed and asked for a restart' ($global:code -eq 4)
     Check 'the WSL program is there again' (Test-Path "$env:ProgramFiles\WSL\wsl.exe")
     '---- started again, without the restart a real computer may need'
@@ -106,6 +109,7 @@ if ($Case -eq 'real') {
     Check 'nothing changed' (-not (Compare-Object $before @(Others)))
     wsl.exe --unregister other-system
     Remove-Item "$kit\result.txt"
+    Wait-Quiet
     '---- a download that does not have its fingerprint'
     $bad = "$kit\bad-copy.ps1"
     (Get-Content "$kit\2-trial.ps1" -Raw).Replace("Sha = '5ec7", "Sha = '0000") | Set-Content $bad
@@ -114,6 +118,7 @@ if ($Case -eq 'real') {
     Remove-Item $bad, "$kit\result.txt"
     Trial '-CleanUp'
     Trial-Gone
+    Wait-Quiet
     '---- begin not confirmed'
     Trial '-Place', 'RealComputer', '-TestAnswers', 'begin=no'
     Check 'does nothing' ($global:code -eq 3 -and -not (Test-Path "$kit\trial-files"))
@@ -123,6 +128,7 @@ if ($Case -eq 'real') {
     $env:PATH = ($path -split ';' | Where-Object { $_ -notmatch '\\Git(\\|$)' }) -join ';'
     Check 'git is hidden' (-not (Get-Command git.exe -ErrorAction SilentlyContinue))
     $places = @(Shortcuts)
+    Wait-Quiet
     Trial '-Place', 'RealComputer', '-TestAnswers', 'begin=yes;sleep=no;clean-up=yes'
     $env:PATH = $path
     Check 'ran to the end' ($global:code -eq 0)
@@ -145,7 +151,7 @@ if ($Case -eq 'disposable') {
     $before = @(Others); $places = @(Shortcuts)
     $all = @('-Place', 'Disposable', '-TestAnswers', 'begin=yes;sleep=yes;slept=now;clean-up=no')
     Interrupt 'fingerprint right' 2 $all
-    Interrupt 'Set-up of the trial system' 25 $all
+    Interrupt 'Set-up of the trial system' 9 $all
     '---- started again'
     Trial $all
     Check 'ran to the end' ($global:code -eq 0)

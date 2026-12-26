@@ -22,7 +22,7 @@ case $1 in
   # The project comes in as a git bundle on standard input.
   project-in)
     cat > "$trial/in.bundle"
-    git bundle verify -q "$trial/in.bundle" >&2 && rm -rf "$trial/repo" && git clone -q "$trial/in.bundle" "$trial/repo" && echo ok ;;
+    rm -rf "$trial/repo" && git -c transfer.fsckObjects=true clone -q "$trial/in.bundle" "$trial/repo" && echo ok ;;
 
   # Without git on Windows, the project is made here instead.
   project-make)

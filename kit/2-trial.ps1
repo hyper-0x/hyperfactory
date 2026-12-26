@@ -159,10 +159,16 @@ function Write-Marker($system) {
 
 # ---- Removing
 
+# After a stop in the middle of an import, WSL takes a moment before it can remove what is half there.
 function Remove-OurSystem {
-    if (-not (Our-System)) { return }
-    Check-Ownership
-    Must (Native "`"%HF_WSL%`" --unregister $name < NUL" 300) 'removing the trial system'
+    foreach ($try in 1..12) {
+        if (-not (Our-System)) { return }
+        Check-Ownership
+        $removed = Native "`"%HF_WSL%`" --unregister $name < NUL" 300
+        if ($removed.Code -eq 0) { return }
+        Start-Sleep 5
+    }
+    Must $removed 'removing the trial system (restart the computer, then start this again)'
 }
 
 function Remove-Trial {
@@ -207,7 +213,7 @@ if ($real) {
     $docker = (Test-Path -LiteralPath (Join-Path $programs 'Docker\Docker')) -or (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop')) -or
         [bool](Get-Process 'Docker Desktop', 'com.docker.backend' -ErrorAction SilentlyContinue)
     if ((Other-Systems) -or $docker) { Stop-Trial 'this computer has other Linux systems or Docker Desktop, which the trial could disturb. Nothing was done.' 2 }
-    if (-not (Our-System) -and (Get-Process vmmemWSL -ErrorAction SilentlyContinue)) { Stop-Trial 'WSL is running here, perhaps for another account. Nothing was done.' 2 }
+    if (-not (Our-System) -and (Get-Process vmmemWSL -ErrorAction SilentlyContinue)) { Stop-Trial 'WSL is running here: another account may be using it, or it has not gone to rest yet. If nobody uses it, wait two minutes and start again. Nothing was done.' 2 }
 }
 $free = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($PSScriptRoot))).AvailableFreeSpace / 1GB
 if ($free -lt 5) { Stop-Trial 'less than 5 GB of this disk is free' 2 }
@@ -340,10 +346,7 @@ Report (Job 'settings' 180)
 Title 'Self-test of our Linux sandbox'
 Report (Job 'self-test' 200)
 
-Title 'Tries to get out, from inside the sandbox ("refused" is right; there is no comparison outside it)'
-Report (Job 'acts' 200)
-
-Title 'Normal work'
+Title 'The project goes in'
 New-Item -ItemType Directory -Force (Join-Path $work 'project') | Out-Null
 Copy-Item -Path (Join-Path $PSScriptRoot 'inside\project\*') -Destination (Join-Path $work 'project')
 
@@ -362,8 +365,14 @@ if ($git) {
 else { $in = Job 'project-make' 120 }
 Must $in 'getting the project in'
 Say "project in: $(if ($git) { 'as a git bundle from Windows, through a pipe' } else { 'made inside (no git on Windows)' })"
+
+Title 'Tries to get out, from inside the sandbox ("refused" is right; there is no comparison outside it)'
+Report (Job 'acts' 200)
+
+Title 'Normal work'
 Report (Job 'work' 400)
 
+Title 'The branch comes out'
 $out = Native "`"%HF_WSL%`" -d $name --cd / --exec bash /opt/inside/inside.sh branch-out < NUL > out.bundle" 180
 Report $out
 $tip = (Job 'tip' 60).Out | Select-Object -First 1
