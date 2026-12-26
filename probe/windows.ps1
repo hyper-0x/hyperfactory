@@ -12,6 +12,7 @@ wsl --list --verbose; wsl -d $D -u root --exec uname -r
 if($LASTEXITCODE){ 'no version 2 here'; exit 0 }
 Step 'a second, ordinary system (the control; as a customer may have)' { wsl --import ordinary "$dir\disk2" "$dir\ubuntu.tar.gz" --version 2; wsl -d ordinary --exec sh -c 'ls /mnt/c | wc -l; cat /mnt/c/Users/*/.ssh/hf; /mnt/c/Windows/System32/hostname.exe; ls /proc/sys/fs/binfmt_misc' }
 Step 'set-up inside' { wsl -d $D -u root --exec bash /mnt/c/hf/probe/wsl-setup.sh /mnt/c/hf; "exit $LASTEXITCODE" }
+if((wsl -d $D -u root --exec sh -c 'test -s /etc/wsl.conf && echo ready') -ne 'ready'){ 'set-up failed'; exit 1 }
 wsl --terminate $D
 Step 'cold start with drives and Windows programs off' { wsl -d $D --exec sh -c 'id -un; ls -A /mnt; mount | grep -iE "9p|drvfs|virtiofs" ; echo path=$PATH' }
 Step 'image a customer would download' { wsl --terminate $D; wsl --export $D "$dir\out.tar.gz" --format tar.gz; "$([int]((Get-Item "$dir\out.tar.gz").Length/1MB)) MB; disk $([int]((Get-ChildItem "$dir\disk\*.vhdx").Length/1MB)) MB" }
