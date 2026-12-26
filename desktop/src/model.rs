@@ -131,7 +131,7 @@ pub fn stopped(why: &str) -> (String, Option<&str>) {
         let first = letters.next().map(|c| c.to_uppercase().to_string());
         return (first.unwrap_or_default() + letters.as_str(), None);
     }
-    ("The service is not running.".to_owned(), Some(why))
+    (format!("{} stopped working.", brand::NAME), Some(why))
 }
 
 /// Why queued runs are not starting, while there is one.
@@ -352,7 +352,7 @@ pub fn left_out(diff: &str, branch: Option<&str>) -> Option<String> {
     let last = diff.lines().next_back()?;
     last.starts_with("[diff cut:").then(|| {
         format!(
-            "Not all of the change is shown: the diff is too long and the service cut it. \
+            "Not all of the change is shown: it is too long, so it was cut. \
              Read the rest on branch {} before you approve.",
             factory_ui::visible_line(branch.unwrap_or("of this run"))
         )
@@ -404,7 +404,7 @@ pub fn event(stored: &StoredEvent) -> (String, String) {
         RunEvent::Approve { sha, .. } => ("Approved", sha.clone()),
         RunEvent::Reject { comment, .. } => ("Rejected", comment.clone()),
         RunEvent::Published { r#ref, .. } => ("Published", r#ref.clone()),
-        RunEvent::Failed { reason, .. } => ("Failed", reason.clone()),
+        RunEvent::Failed { reason: why, .. } => ("Failed", reason(why)),
         RunEvent::Retry { .. } => ("Retried", String::new()),
         RunEvent::Cancel { .. } => ("Cancelled", String::new()),
         RunEvent::Other => ("Something newer than this app", String::new()),
@@ -421,9 +421,97 @@ pub fn event(stored: &StoredEvent) -> (String, String) {
 
 pub fn exit(code: Option<i64>) -> String {
     match code {
-        Some(code) => format!("exit code {code}"),
+        Some(0) => "finished without errors".to_owned(),
+        Some(code) => format!("failed (error {code})"),
         None => "did not finish".to_owned(),
     }
+}
+
+/// Why a run needs attention, without the config file's names.
+pub fn reason(why: &str) -> String {
+    match why.strip_prefix("Attempt limit reached (maxAttempts ") {
+        Some(rest) => format!(
+            "No attempts left ({} attempts were allowed)",
+            rest.trim_end_matches(')')
+        ),
+        None => why.to_owned(),
+    }
+}
+
+/// What approving does, before it is done.
+pub fn approving(branch: Option<&str>) -> String {
+    let branch = factory_ui::visible_line(branch.unwrap_or("for this run"));
+    format!(
+        "This makes a new branch {branch} in your project. \
+         Your files and the branch you are on stay as they are."
+    )
+}
+
+/// What to do with a published branch.
+pub fn next_step(base: &str, branch: &str) -> String {
+    let (base, branch) = (
+        factory_ui::visible_line(base),
+        factory_ui::visible_line(branch),
+    );
+    format!(
+        "Your files are as they were. To look at the change, run \"git diff {base}...{branch}\" \
+         in your project. To take it in, run \"git merge {branch}\" while on {base}."
+    )
+}
+
+/// The run stopped because no tool was chosen or the chosen one cannot work.
+pub fn needs_connections(detail: &RunDetail) -> bool {
+    if detail.run.state != RunState::NeedsAttention {
+        return false;
+    }
+    // Said by the run itself when no tool is chosen.
+    let reason = detail.run.reason.as_deref();
+    reason.is_some_and(|r| r.contains("Connections screen"))
+        || accepted(detail)
+            .rev()
+            .find_map(|e| match &e.event {
+                RunEvent::WorkerExit {
+                    attempt,
+                    exit_code,
+                    log,
+                    ..
+                } if *attempt == detail.run.attempt => {
+                    Some(exit_code.is_none() && log.contains("Connections screen"))
+                }
+                _ => None,
+            })
+            .unwrap_or(false)
+}
+
+/// The files that say which packages a project uses.
+const PACKAGE_LISTS: [&str; 7] = [
+    "package.json",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+];
+
+/// Checks get copies of the packages installed now: a change to the list of
+/// packages was not tried by them.
+pub fn packages_untried(detail: &RunDetail, check_folders: &[String]) -> Option<String> {
+    let edited: Vec<String> = changed_files(detail)
+        .iter()
+        .filter(|path| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            PACKAGE_LISTS.contains(&name)
+        })
+        .map(|path| factory_ui::visible_line(path).to_string())
+        .collect();
+    (!check_folders.is_empty() && !edited.is_empty()).then(|| {
+        format!(
+            "This change edits {}. The checks ran with the packages that are installed now, \
+             not with changed ones.",
+            edited.join(" and ")
+        )
+    })
 }
 
 /// The rows of `THIRD_PARTY.md`'s table: file, source, licence, changes.
@@ -479,6 +567,21 @@ mod tests {
     }
 
     #[test]
+    fn a_person_is_not_shown_the_config_files_names() {
+        assert_eq!(
+            reason("Attempt limit reached (maxAttempts 3)"),
+            "No attempts left (3 attempts were allowed)"
+        );
+        assert_eq!(
+            reason("interrupted by a restart"),
+            "interrupted by a restart"
+        );
+        assert!(approving(Some("factory/r1")).contains("new branch factory/r1 in your project"));
+        assert_eq!(exit(Some(2)), "failed (error 2)");
+        assert!(next_step("main", "factory/r1").contains("git merge factory/r1"));
+    }
+
+    #[test]
     fn a_refused_start_is_said_as_a_sentence() {
         let why = "the service stopped before it was ready:\n(node:1) Warning\n\
                    factory: baseBranch \"x\" is not a branch with a commit in /p";
@@ -503,7 +606,7 @@ mod tests {
         );
         assert_eq!(
             stopped("boom"),
-            ("The service is not running.".to_owned(), Some("boom"))
+            ("Hyperfactory stopped working.".to_owned(), Some("boom"))
         );
     }
 
@@ -589,6 +692,40 @@ mod tests {
             "createdAt": "", "updatedAt": "",
         });
         serde_json::from_value(serde_json::json!({ "run": run, "events": events })).unwrap()
+    }
+
+    #[test]
+    fn a_changed_package_list_is_said_where_checks_copy_packages() {
+        let changed = |files: &[&str]| {
+            detail(
+                1,
+                serde_json::json!([{
+                    "seq": 1, "runId": "r", "at": "", "accepted": true, "refusal": null,
+                    "from": "building", "to": "checking",
+                    "event": { "type": "worker_exit", "attempt": 1, "exitCode": 0,
+                               "changedFiles": files, "headSha": null, "log": "", "use": null,
+                               "actor": { "kind": "system", "name": "x" } },
+                }]),
+            )
+        };
+        let folders = ["node_modules".to_owned()];
+        let said = packages_untried(&changed(&["src/a.js", "web/package-lock.json"]), &folders);
+        assert_eq!(
+            said.as_deref(),
+            Some(
+                "This change edits web/package-lock.json. The checks ran with the packages \
+                 that are installed now, not with changed ones."
+            )
+        );
+        for name in PACKAGE_LISTS {
+            assert!(
+                packages_untried(&changed(&[name]), &folders).is_some(),
+                "{name}"
+            );
+        }
+        let other = changed(&["my-package.json", "package.json.md", "yarn.lock/x"]);
+        assert_eq!(packages_untried(&other, &folders), None);
+        assert_eq!(packages_untried(&changed(&["package.json"]), &[]), None);
     }
 
     #[test]

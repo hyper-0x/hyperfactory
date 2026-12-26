@@ -46,6 +46,10 @@ pub struct Reply {
     pub branch: String,
     pub checks: Vec<String>,
     pub protected: Vec<String>,
+    /// The folders the checks need.
+    pub folders: Vec<String>,
+    /// Something to do first, which does not stand in the way.
+    pub advice: Option<String>,
     /// The config that can be opened as it is.
     pub config: Option<PathBuf>,
     pub note: Option<String>,
@@ -56,12 +60,15 @@ pub struct Reply {
 pub struct Refusal {
     pub why: String,
     pub top: Option<String>,
+    /// The number of the check it is about, among those sent.
+    pub check: Option<usize>,
 }
 
 pub fn refusal(why: impl ToString) -> Refusal {
     Refusal {
         why: why.to_string(),
         top: None,
+        check: None,
     }
 }
 
@@ -81,6 +88,10 @@ pub fn reply(line: &str) -> Result<Reply, Refusal> {
         return Err(Refusal {
             why: text("why").unwrap_or_else(|| "The folder could not be used.".into()),
             top: text("top"),
+            check: value
+                .get("check")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize),
         });
     }
     Ok(Reply {
@@ -89,6 +100,8 @@ pub fn reply(line: &str) -> Result<Reply, Refusal> {
         branch: text("branch").unwrap_or_default(),
         checks: list("checks"),
         protected: list("protectedPaths"),
+        folders: list("checkFolders"),
+        advice: text("advice"),
         // `look` calls it `saved`, `save` calls it `config`.
         config: text("saved").or_else(|| text("config")).map(PathBuf::from),
         note: text("note"),
@@ -129,10 +142,11 @@ mod tests {
         assert_eq!((seen.folder.as_str(), seen.config), ("/p", None));
         assert_eq!(seen.checks, ["npm test"]);
         assert_eq!(
-            reply(r#"{"ok":false,"why":"No.","top":"/p"}"#),
+            reply(r#"{"ok":false,"why":"No.","top":"/p","check":1}"#),
             Err(Refusal {
                 why: "No.".into(),
-                top: Some("/p".into())
+                top: Some("/p".into()),
+                check: Some(1)
             })
         );
         assert!(reply("nonsense").is_err());

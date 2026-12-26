@@ -45,7 +45,7 @@ impl App {
         if let Some(error) = self.failures.get(&self.screen) {
             body.push(ErrorNote::new(error.to_owned()).into_any_element());
         }
-        if matches!(&self.connections, Some(Ok(all)) if all.selected.is_none()) {
+        if self.no_tool() {
             body.push(
                 ErrorNote::new("No tool is chosen, so nothing can be built. Choose one first.")
                     .action(
@@ -84,7 +84,7 @@ impl App {
                 .reason
                 .as_deref()
                 .and_then(|r| r.lines().next())
-                .map(|r| format!(" · {r}"))
+                .map(|r| format!(" · {}", model::reason(r)))
                 .unwrap_or_default();
             let (me, id) = (me.clone(), run.id.clone());
             ListRow::new(SharedString::from(run.id.clone()), run.title.clone())

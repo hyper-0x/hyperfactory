@@ -23,6 +23,7 @@ pub struct Form {
     pub choosing: bool,
     pub checks: Vec<Entity<InputState>>,
     pub note: Option<String>,
+    pub advice: Option<String>,
 }
 
 /// What stops the service that is running.
@@ -162,6 +163,9 @@ impl App {
         let protected = reply.protected.join("\n");
         self.protected
             .update(cx, |s, cx| s.set_value(protected, window, cx));
+        let folders = reply.folders.join("\n");
+        self.folders
+            .update(cx, |s, cx| s.set_value(folders, window, cx));
         self.go(Screen::Project, cx);
         self.form = Some(Form {
             folder: reply.folder,
@@ -170,6 +174,7 @@ impl App {
             choosing: false,
             checks,
             note: reply.note,
+            advice: reply.advice,
         });
     }
 
@@ -229,11 +234,13 @@ impl App {
             .map(|c| c.read(cx).value().to_string())
             .collect();
         let protected = self.protected.read(cx).value().to_string();
+        let folders = self.folders.read(cx).value().to_string();
         let choice = json!({
             "folder": form.folder,
             "baseBranch": form.branch,
             "checks": checks,
             "protectedPaths": protected.lines().collect::<Vec<_>>(),
+            "checkFolders": folders.lines().collect::<Vec<_>>(),
         });
         self.project_call(
             vec!["save".to_owned()],

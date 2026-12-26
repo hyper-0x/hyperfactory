@@ -17,7 +17,7 @@ impl App {
             Ask::NewRequest => ("New request".to_owned(), "Start", ButtonKind::Primary),
             Ask::Approve { .. } => (
                 "Approve and publish?".to_owned(),
-                "Approve this commit",
+                "Approve",
                 ButtonKind::Primary,
             ),
             Ask::Reject(_) => ("Reject".to_owned(), "Reject", ButtonKind::Danger),
@@ -48,7 +48,8 @@ impl App {
             ),
         };
         let close = me.clone();
-        let mut dialog = Dialog::new("ask", title, true, move |_, cx| {
+        // Each question is a new box, which takes the focus.
+        let mut dialog = Dialog::new(("ask", self.asked), title, true, move |_, cx| {
             close.update(cx, |app, cx| app.dismiss(cx))
         });
         match ask {
@@ -65,9 +66,19 @@ impl App {
                 {
                     dialog = dialog.child(ErrorNote::new(warning));
                 }
+                if let Some(Ok((detail, _))) = &self.detail
+                    && detail.run.id == *run
+                    && let Some(note) = self.packages_untried(detail)
+                {
+                    dialog = dialog.child(ErrorNote::new(note));
+                }
+                let branch = match &self.detail {
+                    Some(Ok((d, _))) if d.run.id == *run => d.run.branch.clone(),
+                    _ => None,
+                };
                 dialog = dialog
-                    .child("This commit, and no other, will be published:")
-                    .child(KeyValue::new("Commit", sha.clone()).mono());
+                    .child(model::approving(branch.as_deref()))
+                    .child(KeyValue::new("Change id", sha.clone()).mono());
                 let diff = matches!(&self.detail, Some(Ok((d, diff)))
                     if d.run.id == *run && !diff.is_empty());
                 if diff && !self.seen_end.contains(sha) {
@@ -77,6 +88,7 @@ impl App {
             Ask::Reject(_) => {
                 dialog = dialog
                     .first_focus(self.comment.read(cx).focus_handle(cx))
+                    .child("This starts a new build with your comment.")
                     .child(TextArea::new("Comment (required)", &self.comment));
             }
             Ask::Cancel(_) => {
@@ -100,7 +112,8 @@ impl App {
             }
             Ask::Switch(_) | Ask::Quit => {
                 dialog = dialog.child(
-                    "The service stops, and runs that are working now are marked as failed.",
+                    "Work stops. Runs that are working now are marked \"Needs attention\", \
+                     and you can retry them.",
                 );
             }
             Ask::DeleteKey(_) => {

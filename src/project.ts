@@ -2,12 +2,13 @@
 // "Projects"). `look <folder>` and `save` (the choice as JSON on stdin) each print one line of JSON.
 // The app's data folder is FACTORY_APP_DATA. The folder may be hostile.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, isAbsolute, join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { executable } from './connections/detect.ts';
 import { parseConfig } from './core/guards.ts';
 import { checkProject, git } from './engine/git.ts';
+import { findCheckFolders, hasProgram } from './engine/prepare.ts';
 import { run } from './engine/process.ts';
 import type { FactoryConfig } from './contract.ts';
 
@@ -19,9 +20,12 @@ const NO_GIT = 'This Mac has no git yet. Open Terminal, run "xcode-select --inst
 /** A reason the person is shown. */
 class No extends Error {
   top: string | undefined;
-  constructor(why: string, top?: string) {
+  /** The number of the check it is about, among those that are not empty. */
+  check: number | undefined;
+  constructor(why: string, about: { top?: string; check?: number } = {}) {
     super(why);
-    this.top = top;
+    this.top = about.top;
+    this.check = about.check;
   }
 }
 
@@ -77,7 +81,7 @@ async function topFolder(folder: string): Promise<string> {
   if (inWorkTree === 'true') {
     if (!prefix) return real;
     const top = await ask(real, 'rev-parse', '--show-toplevel');
-    throw new No(`This is a folder inside a project. Choose the project's top folder: ${top}`, top);
+    throw new No(`This is a folder inside a project. Choose the project's top folder: ${top}`, { top });
   }
   if (bare === 'true' && realpathSync.native(gitDir) === real) return real;
   throw new No("This is inside git's own folder. Choose the project folder itself.");
@@ -141,6 +145,18 @@ function suggestedChecks(folder: string): string[] {
   return checks;
 }
 
+/** Checks of a project whose named packages are not installed cannot pass. */
+function packagesMissing(folder: string, found: string[]): boolean {
+  const pkg = projectFile(folder, 'package.json');
+  try {
+    const json = pkg && JSON.parse(readFileSync(pkg, 'utf8'));
+    const named = Object.keys({ ...json?.dependencies, ...json?.devDependencies }).length;
+    return named > 0 && found.length === 0 && !existsSync(join(folder, 'node_modules'));
+  } catch {
+    return false;
+  }
+}
+
 function appData(): string {
   const folder = process.env.FACTORY_APP_DATA;
   if (!folder || !isAbsolute(folder)) throw new Error('FACTORY_APP_DATA must be an absolute path');
@@ -185,6 +201,7 @@ async function look(chosen: string) {
   let note: string | undefined;
   if (old === 'damaged') note = 'The saved setup of this project cannot be read. Saving replaces it.';
   else if (config && !usable) note = `The base branch of the saved setup, ${config.baseBranch}, is not there any more.`;
+  const found = await findCheckFolders(folder);
   return {
     ok: true,
     folder,
@@ -192,8 +209,11 @@ async function look(chosen: string) {
     branch: usable ? config.baseBranch : current,
     checks: config ? config.checks.map((c) => unwords(c.command)) : suggestedChecks(folder),
     protectedPaths: config?.protectedPaths ?? [],
+    // What was saved, none included, is kept.
+    checkFolders: config?.checkFolders ?? found,
     saved: usable ? join(projectFolder(folder), 'config.json') : null,
     note,
+    advice: packagesMissing(folder, found) ? "Install the project's packages first (npm install), otherwise its checks cannot pass." : undefined,
   };
 }
 
@@ -202,12 +222,13 @@ interface Choice {
   baseBranch: string;
   checks: string[];
   protectedPaths: string[];
+  checkFolders?: string[];
 }
 
 const isList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 
 async function save(choice: Choice) {
-  if (typeof choice?.folder !== 'string' || typeof choice.baseBranch !== 'string' || !isList(choice.checks) || !isList(choice.protectedPaths)) {
+  if (typeof choice?.folder !== 'string' || typeof choice.baseBranch !== 'string' || !isList(choice.checks) || !isList(choice.protectedPaths) || !isList(choice.checkFolders ?? [])) {
     throw new Error('not a choice');
   }
   const folder = await usableFolder(choice.folder);
@@ -239,8 +260,15 @@ async function save(choice: Choice) {
     throw new No(`Write protected files and folders from the project's top folder, such as "docs" or "src/keys.ts". This one is not: ${outside}`);
   }
 
+  const missing = checks.findIndex((c) => !hasProgram(c.command[0]!, folder));
+  if (missing >= 0) {
+    const program = checks[missing]!.command[0]!;
+    throw new No(`There is no program "${program}" for this check. Check the spelling, or install it first.`, { check: missing });
+  }
+  const checkFolders = (choice.checkFolders ?? []).map((p) => p.trim()).filter(Boolean);
+
   const { maxAttempts, maxActiveRuns, stageTimeoutMs } = before ?? LIMITS;
-  const parsed = parseConfig({ repoPath: folder, baseBranch: choice.baseBranch, checks, protectedPaths, maxAttempts, maxActiveRuns, stageTimeoutMs });
+  const parsed = parseConfig({ repoPath: folder, baseBranch: choice.baseBranch, checks, protectedPaths, checkFolders, maxAttempts, maxActiveRuns, stageTimeoutMs });
   if (!parsed.ok) throw new No(`This setup cannot be saved: ${parsed.error}`);
 
   const project = projectFolder(folder);
@@ -260,7 +288,7 @@ async function answer() {
 }
 
 const reply = await answer().catch((error: unknown) => {
-  if (error instanceof No) return { ok: false, why: error.message, top: error.top };
+  if (error instanceof No) return { ok: false, why: error.message, top: error.top, check: error.check };
   const why = error instanceof Error ? error.message : String(error);
   return { ok: false, why: `The folder could not be read or saved: ${why}` };
 });

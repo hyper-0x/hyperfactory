@@ -9,7 +9,7 @@ mod settings;
 
 use factory_ui::{
     Button, ButtonKind, EmptyState, ErrorNote, IconName, PageHeader, ScrollArea, Sidebar, Spinner,
-    h_flex,
+    brand, h_flex,
     theme::{self},
     tokens::{self, Type as _},
     v_flex,
@@ -81,12 +81,12 @@ impl App {
         match &self.link {
             Link::Up(_) => None,
             Link::NoProject | Link::Gone(_) => Some(self.without_project(header, cx)),
-            Link::Starting => Some(loading(header, "Starting the service")),
+            Link::Starting => Some(loading(header, "Getting ready")),
             Link::Missing(missing) => Some(whole(
                 header,
                 EmptyState::new(
                     IconName::Alert,
-                    "The factory is not set up",
+                    format!("{} is not set up", brand::NAME),
                     missing.join("\n"),
                 ),
             )),

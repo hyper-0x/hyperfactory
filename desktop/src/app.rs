@@ -17,7 +17,7 @@ use factory_ui::{
     theme::{self, Appearance, Choice, Library},
 };
 use futures::{StreamExt as _, channel::mpsc};
-use gpui::{AppContext as _, Context, Entity, Task, Window};
+use gpui::{AppContext as _, Context, Entity, Task, Window, WindowAppearance};
 
 use crate::{
     model,
@@ -96,6 +96,8 @@ pub struct App {
     pub known: Vec<Project>,
     pub form: Option<Form>,
     pub protected: Entity<TextareaState>,
+    /// The folders the checks need, one per line.
+    pub folders: Entity<TextareaState>,
     /// A folder is being looked at or saved.
     pub looking: bool,
     /// Grows with each question, so late answers are dropped.
@@ -123,7 +125,7 @@ pub struct App {
     pub ask: Option<Ask>,
     /// Grows whenever a question opens or closes, so a late answer finds the
     /// one it belongs to, or none.
-    asked: u64,
+    pub(crate) asked: u64,
     pub busy: bool,
     /// What the service said no to, in the open question.
     pub error: Option<String>,
@@ -226,6 +228,7 @@ impl App {
         let keys = PROVIDERS.map(|_| input(window, cx, "Paste a key", true));
         let models =
             std::array::from_fn(|_| input(window, cx, "Optional unless the tool needs one", false));
+        let folders = textarea(window, cx, "One per line, such as node_modules");
         cx.observe_window_appearance(window, |app, window, cx| app.apply_theme(window, cx))
             .detach();
         // Tools are installed and signed in to outside this window.
@@ -246,6 +249,7 @@ impl App {
             known: Vec::new(),
             form: None,
             protected,
+            folders,
             looking: false,
             looks: 0,
             refused: None,
@@ -294,7 +298,15 @@ impl App {
 
     fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let system = Appearance::from(window.appearance());
-        theme::activate(self.library.pick(&self.choice, system), cx);
+        let theme = self.library.pick(&self.choice, system);
+        // The title bar is the system's: it is told the chosen theme's side.
+        // Later, because telling it calls back into the window.
+        let side = (!self.choice.follow_system).then_some(match theme.appearance {
+            Appearance::Dark => WindowAppearance::Dark,
+            Appearance::Light => WindowAppearance::Light,
+        });
+        cx.defer(move |cx| cx.set_window_appearance(side));
+        theme::activate(theme, cx);
         cx.notify();
     }
 
@@ -649,7 +661,17 @@ impl App {
         cx.notify();
     }
 
+    /// No tool is chosen, so nothing can be built.
+    pub(crate) fn no_tool(&self) -> bool {
+        matches!(&self.connections, Some(Ok(all)) if all.selected.is_none())
+    }
+
     pub fn ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        // Instead of an attempt that can only fail.
+        if matches!(ask, Ask::NewRequest) && self.no_tool() {
+            self.go(Screen::Connections, cx);
+            return;
+        }
         match ask {
             Ask::NewRequest => {
                 self.title.update(cx, |s, cx| s.set_value("", window, cx));

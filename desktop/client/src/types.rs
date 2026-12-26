@@ -236,6 +236,9 @@ pub struct FactoryConfig {
     pub base_branch: String,
     pub checks: Vec<CheckConfig>,
     pub protected_paths: Vec<String>,
+    /// Folders every check gets a copy of.
+    #[serde(default)]
+    pub check_folders: Vec<String>,
     pub max_attempts: u32,
     pub max_active_runs: u32,
     pub stage_timeout_ms: u64,

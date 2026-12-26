@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { parseConfig } from '../src/core/guards.ts';
@@ -35,7 +35,7 @@ describe('look', { concurrency: 4 }, () => {
       const f = factory(t);
       const repo = initRepo(join(f.root, name));
       const seen = f.look(repo);
-      assert.deepEqual(seen, { ok: true, folder: repo, branches: ['main'], branch: 'main', checks: [], protectedPaths: [], saved: null });
+      assert.deepEqual(seen, { ok: true, folder: repo, branches: ['main'], branch: 'main', checks: [], protectedPaths: [], checkFolders: [], saved: null });
       const done = f.save(repo);
       assert.equal(done.ok, true, done.why);
       assert.ok(parseConfig(read(done.config)).ok);
@@ -165,7 +165,7 @@ describe('look', { concurrency: 4 }, () => {
     const repo = initRepo(join(f.root, 'r'));
     const git = standIn(f, 'exec REAL "$@"');
     assert.equal(f.call(['look', repo], undefined, git.env).ok, true);
-    assert.equal(f.call(['save'], { folder: repo, baseBranch: 'main', checks: ['x'], protectedPaths: [] }, git.env).ok, true);
+    assert.equal(f.call(['save'], { folder: repo, baseBranch: 'main', checks: ['true'], protectedPaths: [] }, git.env).ok, true);
     assert.deepEqual([...new Set(git.seen())], ['none 1']);
   });
 
@@ -191,6 +191,30 @@ describe('look', { concurrency: 4 }, () => {
     assert.deepEqual(f.look(endless).checks, []);
   });
 
+  test('fills in the folders the checks need, and keeps what the person made of them', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'), { '.gitignore': 'node_modules\n', 'web/a': 'x' });
+    put(repo, { 'node_modules/x/i.js': '', 'web/node_modules/y/i.js': '' });
+    assert.deepEqual(f.look(repo).checkFolders, ['node_modules', 'web/node_modules']);
+    const done = f.save(repo, { checks: ['git status'], checkFolders: ['web/node_modules', ' '] });
+    assert.deepEqual(read(done.config).checkFolders, ['web/node_modules'], done.why);
+    assert.deepEqual(f.look(repo).checkFolders, ['web/node_modules']);
+    assert.deepEqual(read(f.save(repo, { checks: ['git status'], checkFolders: [] }).config).checkFolders, []);
+    assert.deepEqual(f.look(repo).checkFolders, [], 'none chosen is remembered');
+    assert.match(f.save(repo, { checks: ['git status'], checkFolders: ['../x'] }).why, /inside the project/);
+  });
+
+  test('says to install the packages that are named and not there', (t) => {
+    const f = factory(t);
+    const pkg = '{"scripts":{"test":"node --test"},"devDependencies":{"x":"1"}}';
+    const repo = initRepo(join(f.root, 'r'), { 'package.json': pkg, '.gitignore': 'node_modules\n' });
+    assert.match(f.look(repo).advice, /npm install/);
+    put(repo, { 'node_modules/x/index.js': '' });
+    assert.equal(f.look(repo).advice, undefined);
+    const none = initRepo(join(f.root, 'n'), { 'package.json': '{"dependencies":{}}' });
+    assert.equal(f.look(none).advice, undefined);
+  });
+
   test('without git it says what to do', (t) => {
     const f = factory(t);
     const repo = initRepo(join(f.root, 'r'));
@@ -212,10 +236,22 @@ describe('save', { concurrency: 4 }, () => {
     // What the form shows reads back as the same commands.
     const shown = f.look(repo).checks;
     assert.deepEqual(read(f.save(repo, { checks: shown }).config).checks.map((c: { command: string[] }) => c.command), commands);
-    const awkward = ['x', `both "and' here`, 'two  spaces', ''.padEnd(1, '"')];
+    const awkward = ['ls', `both "and' here`, 'two  spaces', ''.padEnd(1, '"')];
     const file = read(done.config);
     writeFileSync(done.config, JSON.stringify({ ...file, checks: [{ name: 'a', command: awkward }] }));
     assert.deepEqual(read(f.save(repo, { checks: f.look(repo).checks }).config).checks, [{ name: 'a', command: awkward }]);
+  });
+
+  test('refuses a check whose program is not there, and says which', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'), { 'tool.sh': '#!/bin/sh\n' });
+    chmodSync(join(repo, 'tool.sh'), 0o755);
+    const done = f.save(repo, { checks: ['git status', '', './tool.sh', 'nosuchprogram --all'] });
+    assert.equal(done.ok, false);
+    assert.equal(done.check, 2);
+    assert.match(done.why, /no program "nosuchprogram"/);
+    assert.equal(existsSync(f.appData), false);
+    assert.equal(f.save(repo, { checks: ['git status', './tool.sh'] }).ok, true);
   });
 
   test('refuses in plain words and writes nothing', (t) => {
@@ -245,15 +281,15 @@ describe('save', { concurrency: 4 }, () => {
     const first = f.save(repo, { protectedPaths: ['docs/', ' ', 'src/a.ts'] });
     assert.deepEqual(read(first.config), {
       repoPath: repo, baseBranch: 'main', checks: [{ name: 'npm test', command: ['npm', 'test'] }],
-      protectedPaths: ['docs/', 'src/a.ts'], maxAttempts: 3, maxActiveRuns: 2, stageTimeoutMs: 1_800_000,
+      protectedPaths: ['docs/', 'src/a.ts'], checkFolders: [], maxAttempts: 3, maxActiveRuns: 2, stageTimeoutMs: 1_800_000,
     });
-    writeFileSync(first.config, JSON.stringify({ ...read(first.config), maxAttempts: 7, checks: [{ name: 'Tests', command: ['npm', 'test'] }] }));
+    writeFileSync(first.config, JSON.stringify({ ...read(first.config), maxAttempts: 7, checks: [{ name: 'ls', command: ['npm', 'test'] }] }));
     const before = readFileSync(first.config, 'utf8');
     f.look(repo);
     assert.equal(readFileSync(first.config, 'utf8'), before, 'looking changes nothing');
-    f.save(repo, { checks: ['npm test', 'Tests'] });
+    f.save(repo, { checks: ['npm test', 'ls'] });
     assert.equal(read(first.config).maxAttempts, 7);
-    assert.deepEqual(read(first.config).checks.map((c: { name: string }) => c.name), ['Tests', 'Tests (2)']);
+    assert.deepEqual(read(first.config).checks.map((c: { name: string }) => c.name), ['ls', 'ls (2)']);
     assert.deepEqual(readdirSync(dirname(first.config)).sort(), ['config.json', 'data']);
   });
 

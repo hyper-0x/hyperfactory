@@ -1,6 +1,6 @@
 //! One run: where it stands, what was made, and what a person can do.
 
-use factory_client::{RunDetail, RunEvent, Severity};
+use factory_client::{RunDetail, RunEvent, RunState, Severity};
 use factory_ui::{
     Badge, Button, ButtonKind, Card, CodeBlock, DiffView, ErrorNote, IconName, KeyValue,
     PageHeader, RightToLeftTag, Status, StatusBadge, h_flex, right_to_left, theme,
@@ -8,8 +8,8 @@ use factory_ui::{
     v_flex, visible, visible_line,
 };
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, div,
-    prelude::FluentBuilder as _,
+    AnyElement, ClipboardItem, Context, Entity, IntoElement, ParentElement as _, SharedString,
+    Styled as _, div, prelude::FluentBuilder as _,
 };
 
 use super::{failed, loading, on, page};
@@ -111,7 +111,7 @@ impl App {
             about = about.child(KeyValue::new("From Paperclip", visible_line(label)));
         }
         if let Some(reason) = &run.reason {
-            about = about.child(KeyValue::new("Reason", reason.clone()));
+            about = about.child(KeyValue::new("Reason", model::reason(reason)));
         }
         if let Some(feedback) = &run.feedback {
             about = about.child(KeyValue::new("To be fixed", feedback.clone()));
@@ -123,7 +123,47 @@ impl App {
             about = about.child(KeyValue::new("Branch", branch.clone()).mono());
         }
         if let Some(sha) = &run.head_sha {
-            about = about.child(KeyValue::new("Commit", sha.clone()).mono());
+            about = about.child(KeyValue::new("Change id", sha.clone()).mono());
+        }
+        if run.state == RunState::AwaitingApproval
+            && let Some(note) = self.packages_untried(detail)
+        {
+            body.push(ErrorNote::new(note).into_any_element());
+        }
+        if model::needs_connections(detail) {
+            body.push(
+                ErrorNote::new("The tool could not work. Choose or set up one, then retry.")
+                    .action(
+                        Button::new("run-connections", "Open Connections")
+                            .on_click(on(&me, |app, _, cx| app.go(Screen::Connections, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if run.state == RunState::Done
+            && let Some(branch) = &run.branch
+        {
+            let base = match &self.state {
+                Some(Ok(state)) => &state.config.base_branch,
+                _ => "your branch",
+            };
+            let name = branch.clone();
+            body.push(
+                Card::new()
+                    .title("Published")
+                    .child(
+                        h_flex()
+                            .gap(tokens::space::M)
+                            .child(div().min_w_0().mono().child(visible_line(branch)))
+                            .child(Button::new("copy-branch", "Copy name").on_click(
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(name.clone()))
+                                },
+                            )),
+                    )
+                    .child(model::next_step(base, branch))
+                    .into_any_element(),
+            );
         }
         body.push(about.into_any_element());
 
@@ -133,6 +173,11 @@ impl App {
         body.extend(agents(detail));
         body.extend(model::accepted(detail).next().map(|_| events(detail, cx)));
         page(SharedString::from(format!("run-{id}")), header, body)
+    }
+
+    pub(super) fn packages_untried(&self, detail: &RunDetail) -> Option<String> {
+        let state = self.state.as_ref()?.as_ref().ok()?;
+        model::packages_untried(detail, &state.config.check_folders)
     }
 
     fn checks(&self, detail: &RunDetail, cx: &mut Context<Self>) -> Option<AnyElement> {

@@ -165,6 +165,13 @@ impl App {
         }
 
         let many = form.checks.len() > 1;
+        // A refusal about one check is said under its field. Empty ones are
+        // not counted: they are not sent.
+        let about = self.refused.as_ref().and_then(|r| {
+            let typed = form.checks.iter().enumerate();
+            let mut typed = typed.filter(|(_, c)| !c.read(cx).value().trim().is_empty());
+            Some((typed.nth(r.check?)?.0, r.why.clone()))
+        });
         let fields = form.checks.iter().enumerate().map(|(i, field)| {
             let row = h_flex().items_end().gap(tokens::space::S).child(
                 div()
@@ -172,7 +179,7 @@ impl App {
                     .min_w_0()
                     .child(TextInput::new(format!("Check {}", i + 1), field)),
             );
-            if many {
+            let row = if many {
                 row.child(
                     Button::icon_only(
                         SharedString::from(format!("remove-check-{i}")),
@@ -190,7 +197,17 @@ impl App {
                 )
             } else {
                 row
-            }
+            };
+            v_flex()
+                .w_full()
+                .gap(tokens::space::XS)
+                .child(row)
+                .children(
+                    about
+                        .as_ref()
+                        .filter(|(at, _)| *at == i)
+                        .map(|(_, why)| ErrorNote::new(why.clone())),
+                )
         });
         let checks = Card::new()
             .title("Checks")
@@ -207,6 +224,13 @@ impl App {
                 ),
             );
 
+        let folders = Card::new()
+            .title("Folders the checks need")
+            .child(hint(
+                "Copied for the checks, never part of the change. Usually the installed packages.",
+            ))
+            .child(TextArea::new("One per line", &self.folders));
+
         let protected = Card::new()
             .title("Protected files (optional)")
             .child(hint("A change that touches these is not accepted."))
@@ -216,39 +240,59 @@ impl App {
         if let Some(note) = &form.note {
             body.push(ErrorNote::new(note.clone()).into_any_element());
         }
+        if let Some(advice) = &form.advice {
+            body.push(Card::new().child(advice.clone()).into_any_element());
+        }
         body.push(branch.into_any_element());
         body.push(checks.into_any_element());
+        body.push(folders.into_any_element());
         body.push(protected.into_any_element());
-        body.extend(self.refusal(cx));
-        body.push(
-            h_flex()
-                .flex_none()
-                .justify_end()
-                .gap(tokens::space::S)
-                .child(
-                    Button::new("form-cancel", "Cancel").on_click(on(&me, |app, _, cx| {
-                        let back = if app.project.is_some() && !matches!(app.link, Link::Gone(_)) {
-                            Screen::Settings
-                        } else {
-                            Screen::Runs
-                        };
-                        app.go(back, cx)
-                    })),
-                )
-                .child(
-                    Button::new("form-save", "Save and open")
-                        .kind(ButtonKind::Primary)
-                        .busy(self.looking)
-                        .disabled(!self.form_ready(cx))
-                        .on_click(on(&me, |app, _, cx| app.switch_or_ask(Then::Save, cx))),
-                )
-                .into_any_element(),
-        );
+        // Outside what scrolls, so that Save and why it did not are in view.
+        let refused = match &about {
+            Some((at, _)) => Some(
+                ErrorNote::new(format!("Not saved. See the note under check {}.", at + 1))
+                    .into_any_element(),
+            ),
+            None => self.refusal(cx),
+        };
+        let footer = v_flex()
+            .flex_none()
+            .w_full()
+            .gap(tokens::space::M)
+            .px(tokens::space::XL)
+            .py(tokens::space::M)
+            .border_t_1()
+            .border_color(c.border)
+            .children(refused)
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap(tokens::space::S)
+                    .child(
+                        Button::new("form-cancel", "Cancel").on_click(on(&me, |app, _, cx| {
+                            let back =
+                                if app.project.is_some() && !matches!(app.link, Link::Gone(_)) {
+                                    Screen::Settings
+                                } else {
+                                    Screen::Runs
+                                };
+                            app.go(back, cx)
+                        })),
+                    )
+                    .child(
+                        Button::new("form-save", "Save and open")
+                            .kind(ButtonKind::Primary)
+                            .busy(self.looking)
+                            .disabled(!self.form_ready(cx))
+                            .on_click(on(&me, |app, _, cx| app.switch_or_ask(Then::Save, cx))),
+                    ),
+            );
         let header = PageHeader::new("Set up the project").note(form.folder.clone());
         v_flex()
             .size_full()
             .child(header)
             .child(ScrollArea::new("project-form").children(body))
+            .child(footer)
             .into_any_element()
     }
 

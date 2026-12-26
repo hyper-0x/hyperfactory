@@ -248,6 +248,11 @@ fn step(app: &Entity<App>, line: &str, shots: &Path, window: &mut Window, cx: &m
                 cx,
             );
         }
+        // `size <width> <height>`, as a person's drag would.
+        "size" => {
+            let to = at(words[0], words[1]);
+            window.resize(gpui::size(to.x, to.y));
+        }
         _ => app.update(cx, |app, cx| match verb {
             "screen" => app.go(
                 match rest {

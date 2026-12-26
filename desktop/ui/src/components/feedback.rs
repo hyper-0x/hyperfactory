@@ -192,10 +192,15 @@ impl RenderOnce for Dialog {
         let c = theme::colors(cx);
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| (cx.focus_handle(), false));
         let (focus, was_open) = state.read(cx).clone();
+        // Keys are bound inside the box, so the focus starts inside it.
+        let inner = window
+            .use_keyed_state((self.id.clone(), "inner"), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
         if was_open != self.open {
             state.update(cx, |state, _| state.1 = self.open);
             if self.open {
-                let first = self.first_focus.unwrap_or_else(|| focus.clone());
+                let first = self.first_focus.unwrap_or_else(|| inner.clone());
                 window.defer(cx, move |window, cx| first.focus(window, cx));
             }
         }
@@ -222,6 +227,7 @@ impl RenderOnce for Dialog {
                     v_flex()
                         .id(self.id)
                         .key_context(DIALOG)
+                        .track_focus(&inner)
                         .occlude()
                         .w(tokens::layout::DIALOG)
                         .gap(tokens::space::L)
