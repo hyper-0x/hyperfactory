@@ -253,10 +253,14 @@ grep -E 'CapEff|CapBnd|NoNewPrivs|Seccomp:' /proc/self/status; ls -A /tmp /run /
     const made = fresh();
     const next = await inside(await box(t), ['sh', '-c', 'for f in "$@"; do ls -l "$f"; zstd -dc "$f" | grep -c "$0"; done', word.join(''), ...made]);
     t.diagnostic(`the next check sees: ${next.log}`);
-    if (readFileSync('/proc/sys/kernel/core_pattern', 'utf8').includes('systemd-coredump')) {
-      await outside(await box(t), ['prlimit', '--core=0:0', 'sh', '-c', crash, 'sh', ...word]);
-      assert.deepEqual(fresh(), made, 'it keeps nothing at a hard limit of 0, with which the service may start');
-    }
+    // The service may start with a hard limit of 0 where systemd-coredump is told the limit (%c): then it keeps nothing.
+    const file = '/proc/sys/kernel/core_pattern';
+    const pattern = readFileSync(file, 'utf8').trim();
+    const set = (value: string) => execFileSync('sudo', ['/bin/sh', '-c', `printf %s "$1" > ${file}`, 'sh', value]);
+    cleanup(t, () => { set(pattern); });
+    set(`${/^\|\S*\/systemd-coredump/.exec(pattern)![0]} %P %u %g %s %t %c %h`);
+    await outside(await box(t), ['prlimit', '--core=0:0', 'sh', '-c', crash, 'sh', ...word]);
+    assert.deepEqual(fresh(), made);
     await outside(await box(t), ['sh', '-c', crash, 'sh', ...word]);
     assert.ok(fresh().length > made.length, 'the control leaves one');
     assert.deepEqual(made, []);

@@ -257,7 +257,7 @@ const DIES_TOO = [SETPRIV, '--pdeathsig', 'KILL', '--'];
 // takes 1, and not 0, as "no crash program either" (man 5 core). The filter keeps a check from changing it.
 const PRLIMIT = '/usr/bin/prlimit';
 const CRASHES = [PRLIMIT, '--core=1:1'];
-/** Then it cannot be made 1. No crash file is written, and systemd-coredump keeps nothing; for others see linuxCannot. */
+/** Then it cannot be made 1. No crash file is written; for crash programs see linuxCannot. */
 const crashesOff = () => /^Max core file size +\S+ +0 /m.test(readFileSync('/proc/self/limits', 'utf8'));
 const FIRST = `${NICE} -n 0 "$@"; exit $?`;
 
@@ -285,8 +285,9 @@ export function linuxCannot(): string | null {
   for (const [program, name] of [[SETPRIV, 'util-linux'], [PRLIMIT, 'util-linux'], [NICE, 'coreutils']] as const) {
     if (!existsSync(program)) return `${program} is missing, which the sandbox for checks needs; install the package "${name}" and start again`;
   }
+  // systemd-coredump keeps nothing at 0, but only where it is told the limit (%c). Debian and Ubuntu tell it a fixed, huge one.
   const pattern = readFileSync('/proc/sys/kernel/core_pattern', 'utf8').trim();
-  if (crashesOff() && pattern.startsWith('|') && !/^\|\s*\S*\/systemd-coredump(\s|$)/.test(pattern)) {
+  if (crashesOff() && pattern.startsWith('|') && !/^\|\s*\S*\/systemd-coredump\s(.*\s)?%c(\s|$)/.test(pattern)) {
     return 'the limit on crash files (core) is 0 for this service, and with 0 the crash program of this system (in /proc/sys/kernel/core_pattern) may still keep the memory of a check that crashes; start it with 1 or more as the hard limit, for a systemd service with "LimitCORE=1", elsewhere in /etc/security/limits.conf';
   }
   return null;

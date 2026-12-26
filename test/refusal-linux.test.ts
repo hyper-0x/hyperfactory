@@ -80,7 +80,8 @@ test('every reason not to start, and the way out of each', { skip: (!linux || !p
     cleanup(t, () => { root(`printf %s "$1" > ${file}`, before); });
     const with0 = async (pattern: string) => { root(`printf %s "$1" > ${file}`, pattern); return await start(t, undefined, ['prlimit', '--core=0:0']); };
     assert.match(await with0('|/usr/share/apport/apport -p%p') ?? '', /crash files .*LimitCORE=1/);
-    assert.equal(await with0('|/usr/lib/systemd/systemd-coredump %P %u'), null);
+    assert.match(await with0('|/usr/lib/systemd/systemd-coredump %P %u %g %s %t 9223372036854775808 %h') ?? '', /LimitCORE=1/, 'as Ubuntu has it: it is not told the limit');
+    assert.equal(await with0('|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h'), null);
     assert.equal(await with0('core'), null);
   });
   await t.test('a data folder where no socket can be made', async (t) => {
