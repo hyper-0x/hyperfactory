@@ -17,17 +17,19 @@ import { redact } from './redact.ts';
 import { readSelection } from './selection.ts';
 import type { ToolAdapter } from './tools/adapter.ts';
 
-// A tool starts git itself, in the copy and outside our sandbox. These reach every git below it: ours, and no
-// hooks, no fsmonitor, and no `git status` inside a submodule's folder.
+// A tool starts git itself, in the copy and outside our sandbox. These reach every git below it: ours, no
+// hooks, no fsmonitor, no `git status` inside a submodule's folder, and a wait for a lock on the refs.
 const GIT_SETTINGS = {
   ...LOCKED_ENV,
-  GIT_CONFIG_COUNT: '3',
+  GIT_CONFIG_COUNT: '4',
   GIT_CONFIG_KEY_0: 'core.hooksPath',
   GIT_CONFIG_VALUE_0: '/dev/null',
   GIT_CONFIG_KEY_1: 'core.fsmonitor',
   GIT_CONFIG_VALUE_1: 'false',
   GIT_CONFIG_KEY_2: 'diff.ignoreSubmodules',
   GIT_CONFIG_VALUE_2: 'all',
+  GIT_CONFIG_KEY_3: 'reftable.lockTimeout',
+  GIT_CONFIG_VALUE_3: '60000',
 };
 
 /** Where git keeps what it knows of the copy, read before the tool could have changed the copy's `.git`. */

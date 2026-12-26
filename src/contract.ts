@@ -174,7 +174,9 @@ export interface Engine {
   act(runId: string, action: HumanAction, actor: Actor): Promise<TransitionResult>;
   /** Diff from baseSha to headSha; empty before the first build. */
   diff(runId: string): Promise<string>;
-  /** Called after every saved event or new run. Returns unsubscribe. */
+  /** One sentence on why queued runs cannot start; null when nothing holds them back but their turn. */
+  waiting(): string | null;
+  /** Called after every saved event or new run, and when `waiting` changes. Returns unsubscribe. */
   subscribe(listener: (runId: string) => void): () => void;
   /** Resolves when nothing is running and nothing can start. For tests. */
   idle(): Promise<void>;

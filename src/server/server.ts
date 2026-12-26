@@ -120,7 +120,7 @@ export function createServer({ engine, store, config, connections, paperclip, we
     }
     if (req.method !== 'GET') throw new HttpError(405, 'Method not allowed');
 
-    if (path === '/api/state') return send(res, 200, { config, runs: store.listRuns() });
+    if (path === '/api/state') return send(res, 200, { config, runs: store.listRuns(), waiting: engine.waiting() });
     if (path === '/api/events') return events(req, res);
     if (path === '/api/connections') return send(res, 200, await connections.list());
     if (path === '/api/paperclip') return send(res, 200, paperclip.status());

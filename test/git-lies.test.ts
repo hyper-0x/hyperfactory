@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { deflateSync } from 'node:zlib';
 import { createConnections } from '../src/connections/connections.ts';
 import { writeSelection } from '../src/connections/selection.ts';
+import { checkProject } from '../src/engine/git.ts';
 import { makeFactory } from './factory.ts';
 import { git, goodReview, human, initRepo, makeWorker, node, ownGit, put, script, sh, tempDir, userHome } from './helpers.ts';
 
@@ -356,4 +357,62 @@ test('the user\'s own filter, set the same in the project, is no reason to refus
   userHome(t, '[filter "own"]\n\tclean = cat\n');
   git(p.repo, 'config', 'filter.own.clean', 'cat');
   await makeFactory(t, { repo: p.repo }).engine.start();
+});
+
+test('a commit waits for a lock on the refs instead of failing', async (t) => {
+  const p = project(t);
+  let data = '';
+  const worker = makeWorker({ build: (path) => {
+    put(path, { 'note.md': 'n\n' });
+    const lock = join(ownGit(data), 'reftable/tables.list.lock');
+    writeFileSync(lock, '');
+    setTimeout(() => rmSync(lock), 1000);
+  } });
+  const f = makeFactory(t, { repo: p.repo, worker });
+  data = f.dataDir;
+  const run = await f.go();
+  assert.equal(run.state, 'AWAITING_APPROVAL', run.reason ?? '');
+});
+
+test('lock files that a killed git left in our repository do not stop the next start', async (t) => {
+  const p = project(t);
+  const f = makeFactory(t, { repo: p.repo, worker: writes({ 'note.md': 'n\n' }) });
+  await f.go();
+  await f.engine.stop();
+  for (const lock of ['reftable/tables.list.lock', 'config.lock', 'HEAD.lock', 'packed-refs.lock', 'shallow.lock']) writeFileSync(join(ownGit(f.dataDir), lock), '');
+  await f.engine.start();
+  const second = f.engine.createRun({ title: 'second', description: '' });
+  await f.engine.idle();
+  assert.equal(f.get(second.id).state, 'AWAITING_APPROVAL', f.get(second.id).reason ?? '');
+});
+
+test('a repository of ours that keeps its refs as files is refused on a disk that does not tell case apart', async (t) => {
+  const p = project(t);
+  const f = makeFactory(t, { repo: p.repo });
+  await f.engine.start();
+  await f.engine.stop();
+  const own = ownGit(f.dataDir);
+  rmSync(own, { recursive: true });
+  git(p.root, 'init', '-q', '--bare', '--ref-format=files', own);
+  // A Mac's disk usually does not.
+  if (existsSync(own.toUpperCase())) await assert.rejects(f.engine.start(), /keeps branch names as files/);
+  else await f.engine.start();
+});
+
+test('a project can be checked before it is chosen: the same sentences, and nothing is written', async (t) => {
+  const p = project(t);
+  const data = join(p.root, 'not/there/yet');
+  const before = readdirSync(p.root, { recursive: true }).map(String).sort();
+  await checkProject(p.repo, data);
+  git(p.repo, 'branch', 'factory');
+  await assert.rejects(checkProject(p.repo, data), /branch called "factory"/);
+  git(p.repo, 'branch', '-q', '-D', 'factory');
+  git(p.repo, 'config', 'core.attributesFile', '/nowhere');
+  await assert.rejects(checkProject(p.repo, data), /core\.attributesFile/);
+  git(p.repo, 'config', '--unset', 'core.attributesFile');
+  version(t, p.root, '2.44.0');
+  if (existsSync(p.repo.toUpperCase())) await assert.rejects(checkProject(p.repo, data), /so git 2\.45 or newer/);
+  rmSync(join(p.root, 'bin'), { recursive: true });
+  assert.deepEqual(readdirSync(p.root, { recursive: true }).map(String).filter((name) => !name.startsWith('repo')).sort(), before.filter((name) => !name.startsWith('repo')));
+  for (const not of [p.root, join(p.root, 'nowhere')]) await assert.rejects(checkProject(not, data), /^Error: git could not read this folder: |ENOENT/);
 });
