@@ -45,6 +45,7 @@ async function connect(t: TestContext, data: string, options: { startMs?: number
   const notify = (id: string) => { for (const listener of listeners) listener(id); };
   const engine = {
     subscribe: (listener: (id: string) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    unready: () => null as string | null,
     createRun(input: Parameters<Engine['createRun']>[0]) {
       const run = store.createRun(input, new Date().toISOString());
       notify(run.id);
@@ -82,7 +83,7 @@ async function connect(t: TestContext, data: string, options: { startMs?: number
     notify(run.id);
   };
   const saved = () => JSON.parse(readFileSync(join(data, 'paperclip.json'), 'utf8'));
-  return { data, paperclip, store, address, app, raw, reaches, on, fake, assign, issue, patches, handedOver, told, runs, move, saved };
+  return { engine,  data, paperclip, store, address, app, raw, reaches, on, fake, assign, issue, patches, handedOver, told, runs, move, saved };
 }
 
 const attempt = 1;
@@ -216,6 +217,13 @@ describe('paperclip', { concurrency: 4 }, () => {
     await m.handedOver(fits.issueId);
     assert.deepEqual(m.runs().map((r) => r.source!.taskId), [fits.issueId]);
     assert.deepEqual(await m.patches(other.issueId), []);
+
+    m.engine.unready = () => 'Nothing is selected.';
+    const idle = await m.assign({ title: 'no tool', description: '' });
+    await m.handedOver(idle.issueId);
+    assert.equal((await m.issue(idle.issueId)).status, 'in_review');
+    assert.match((await m.patches(idle.issueId))[0].comment, /no run was started, no AI tool is chosen: choose one under Connections/);
+    assert.equal(m.runs().length, 1);
 
     // A deleted task is ignored, and its run is left alone.
     await m.fake('/set', { issues: [] });

@@ -3,11 +3,13 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { makeFactory } from './factory.ts';
-import { git, goodReview, human, initRepo, js, makeWorker, pinned, put, sh, tempDir, types } from './helpers.ts';
+import { git, goodReview, human, initRepo, js, makeWorker, pinned, put, script, sh, tempDir, types } from './helpers.ts';
 
 describe('checks and review', () => {
   test('checks run in order, all of them, without a shell, and the failing log goes to the next build', async (t) => {
-    const f = makeFactory(t, { config: { checks: [js('one', 'console.log("FIRST"); process.exit(4)'), { name: 'missing', command: ['no-such-program-xyz', '$HOME; echo hi'] }, js('args', 'console.log(process.argv.slice(1).join("|"))', '$HOME', '*', 'a;b')] } });
+    // There, so the check is tried, but its interpreter is not.
+    const broken = script(join(tempDir(t), 'broken'), '#!/no/such/interpreter\n');
+    const f = makeFactory(t, { config: { checks: [js('one', 'console.log("FIRST"); process.exit(4)'), { name: 'missing', command: [broken, '$HOME; echo hi'] }, js('args', 'console.log(process.argv.slice(1).join("|"))', '$HOME', '*', 'a;b')] } });
     const run = await f.go();
     const results = f.results(run.id);
     assert.deepEqual(results.map((r) => r.name), ['one', 'missing', 'args']);

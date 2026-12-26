@@ -96,6 +96,8 @@ async function refFormat(made: string): Promise<string[]> {
 }
 
 function exec(cwd: string, args: string[], signal?: AbortSignal, maxStdout?: number, more?: { env?: Record<string, string>; input?: string; ms?: number }) {
+  // Every folder of ours is there: one that is not is the project's.
+  if (!existsSync(cwd)) return Promise.reject(new Error(`the project's folder is not there: ${cwd}`));
   const command = ['git', '--no-pager', ...OFF, ...args];
   const timeout = AbortSignal.timeout(more?.ms ?? TIMEOUT_MS);
   const either = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -119,8 +121,14 @@ export async function revParse(cwd: string, ref: string, signal?: AbortSignal): 
   return (await must(cwd, ['rev-parse', '--verify', `${ref}^{commit}`], signal)).trim();
 }
 
+/** Said instead of what the system says when it cannot start git there. */
+function assertThere(folder: string): void {
+  if (!existsSync(folder)) throw new Error(`the project's folder is not there: ${folder}`);
+}
+
 /** A first question to the project: a failure says that git could not read it, not what it is. */
 async function ask(project: string, args: string[]): Promise<string> {
+  assertThere(project);
   const failed = (why: string) => new Error(`git could not read this folder: ${clean(why.trim())}`);
   const result = await exec(project, args).catch((error: unknown) => {
     throw failed(error instanceof Error ? error.message : String(error));
@@ -168,6 +176,7 @@ const realOrNothing = (path: string): string | undefined => {
  * `.git` file is accepted only as git makes it for a linked worktree or a submodule.
  */
 async function assertOwnGitFolder(project: string): Promise<void> {
+  assertThere(project);
   const dot = lstatSync(join(project, '.git'), { throwIfNoEntry: false });
   const gitDir = realpathSync.native(await ask(project, ['rev-parse', '--absolute-git-dir']));
   const here = realpathSync.native(project);
@@ -312,6 +321,7 @@ const hasCommit = async (repo: Repo, sha: string) => (await exec(repo.git, ours(
 /** git names every object it receives by what it holds, and checks that nothing is missing. */
 async function fetchFrom(repo: Repo, args: string[], signal?: AbortSignal): Promise<void> {
   const checked = ['-c', 'fetch.fsckObjects=true', ...OLD_FAULTS.flatMap((fault) => ['-c', `fetch.fsck.${fault}=ignore`])];
+  assertThere(repo.project);
   // git hands none of our settings to the program that reads the project, and its graph file may lie too.
   const upload = '--upload-pack=git -c core.commitGraph=false upload-pack';
   const command = ['fetch', '-q', upload, '--no-write-fetch-head', '--no-recurse-submodules', '--update-shallow', ...args];
@@ -397,6 +407,13 @@ export function takeIn(
       );
     }
   });
+}
+
+/** Whether git ignores the folder `path` in the copy `at`, by the rules of what the copy holds. */
+export async function ignored(repo: Repo, at: string, path: string, signal?: AbortSignal): Promise<boolean> {
+  const result = await exec(at, [...inWorktree(repo, at), 'check-ignore', '-q', '--', `${path.replace(/\/$/, '')}/`], signal);
+  if (result.exitCode !== 0 && result.exitCode !== 1) throw new Error(`git check-ignore failed: ${result.log.trim()}`);
+  return result.exitCode === 0;
 }
 
 /** `cut`: the diff was longer than DIFF_LIMIT and `text` is only its start. */

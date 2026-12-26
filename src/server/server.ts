@@ -108,6 +108,8 @@ export function createServer({ engine, store, config, connections, paperclip, we
       }
       if (path === '/api/runs') {
         const input = newRun(await readJson(req));
+        const unready = engine.unready();
+        if (unready) throw new HttpError(409, unready);
         return send(res, 201, { run: engine.createRun(input) });
       }
       if (id !== undefined && sub === '/actions') {

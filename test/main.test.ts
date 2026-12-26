@@ -178,10 +178,11 @@ test('without FACTORY_PARENT=1 a closed stdin changes nothing', async (t) => {
   assert.equal((await m.call('/api/state')).status, 200);
 });
 
-test('nothing selected: the run says where to choose', async (t) => {
+test('nothing selected: no run is made, and the refusal says where to choose', async (t) => {
   const root = tempDir(t);
   const m = main(t, root, makeConfig(initRepo(join(root, 'repo'))), {}, '');
-  const { run } = await m.judged(await m.create());
-  assert.equal(run.state, 'NEEDS_ATTENTION');
-  assert.match(`${run.feedback} ${run.reason}`, /Connections screen/);
+  const reply = await m.call('/api/runs', { title: 'x', description: '' });
+  assert.equal(reply.status, 409);
+  assert.match(((await reply.json()) as { error: string }).error, /Connections screen/);
+  assert.deepEqual(await m.runs(), []);
 });

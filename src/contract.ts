@@ -102,6 +102,8 @@ export interface FactoryConfig {
   checks: CheckConfig[];
   /** Files or folders, relative to the repository. A build that changes one, or anything below it, is sent back. */
   protectedPaths: string[];
+  /** Folders of the project, ignored by its git, that every check gets a copy of, such as node_modules. Missing: none. */
+  checkFolders?: string[];
   maxAttempts: number;
   maxActiveRuns: number;
   stageTimeoutMs: number;
@@ -144,6 +146,8 @@ export interface WorkerInput {
   worktreePath: string;
 }
 export interface Worker {
+  /** Why nothing can be built or reviewed now, in one sentence, or null. Missing: it always can. */
+  unready?(): string | null;
   /** The tool chosen on the Connections screen at this moment. Called once per build or review. */
   pin(): PinnedWorker;
 }
@@ -176,6 +180,8 @@ export interface Engine {
   diff(runId: string): Promise<string>;
   /** One sentence on why queued runs cannot start; null when nothing holds them back but their turn. */
   waiting(): string | null;
+  /** Why no run would get built now, such as no AI tool chosen, in one sentence; null: nothing speaks against it. */
+  unready(): string | null;
   /** Called after every saved event or new run, and when `waiting` changes. Returns unsubscribe. */
   subscribe(listener: (runId: string) => void): () => void;
   /** Resolves when nothing is running and nothing can start. For tests. */

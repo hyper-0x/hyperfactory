@@ -6,7 +6,8 @@ import { transition } from '../core/machine.ts';
 import { ACTIVE_STATES, TERMINAL_STATES } from '../contract.ts';
 import type { Actor, CheckResult, Engine, FactoryConfig, HumanAction, PinnedWorker, Run, RunEvent, Store, TransitionResult, Worker } from '../contract.ts';
 import { createGate } from './gate.ts';
-import { addCopy, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, headSha as readHead, openRepo, publish, removeCopy, removeRunFolder, revParse, takeBase, takeIn } from './git.ts';
+import { assertPrograms, checkFolder, copyCheckFolders } from './prepare.ts';
+import { addCopy, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, headSha as readHead, ignored, openRepo, publish, removeCopy, removeRunFolder, revParse, takeBase, takeIn } from './git.ts';
 import type { Repo } from './git.ts';
 import { LOG_LIMIT } from './process.ts';
 import { sandboxed } from './sandbox.ts';
@@ -194,6 +195,9 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     let event: RunEvent | undefined;
     let failure: string | undefined;
     try {
+      // Said once, not found out by one build after the other.
+      const unready = run.state === 'BUILDING' || run.state === 'REVIEWING' ? worker.unready?.() : null;
+      if (unready) throw new Error(unready);
       // Before the stage's time starts: it has its own, much longer.
       await fetched(run, signal);
       // Taken once: what is waited for is what runs.
@@ -239,6 +243,23 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     }
   }
 
+  /** Fails, before a build is spent, where the checks could not run at all. */
+  async function assertChecksCanRun(run: Run, buildCopy: string, signal: AbortSignal): Promise<void> {
+    const repo = await ownRepo();
+    const folders = config.checkFolders ?? [];
+    for (const folder of folders) checkFolder(config.repoPath, folder);
+    // Without a commit yet, the build's copy is the base.
+    const base = run.headSha ? await addCopy(repo, run.worktreePath!, { sha: run.baseSha! }, signal) : buildCopy;
+    try {
+      for (const folder of folders) {
+        if (!(await ignored(repo, base, folder, signal))) throw new Error(`the check folder ${folder} is not ignored by the project's git`);
+      }
+      assertPrograms(config.repoPath, config.checks, folders, base);
+    } finally {
+      if (base !== buildCopy) await removeCopy(repo, base);
+    }
+  }
+
   async function stage(run: Run, pinned: PinnedWorker | undefined, signal: AbortSignal): Promise<RunEvent> {
     const { state, attempt, baseSha, branch, worktreePath } = run;
     if (!baseSha || !branch || !worktreePath) throw new Error('run has no worktree');
@@ -254,6 +275,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     if (state === 'BUILDING') {
       const copy = await addCopy(repo, worktreePath, { branch, baseSha }, signal);
       try {
+        await assertChecksCanRun(run, copy, signal);
         signal.throwIfAborted();
         const result = await pinned!.build({ run, worktreePath: copy }, signal);
         signal.throwIfAborted();
@@ -317,6 +339,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       try {
         mkdirSync(runTemp, { recursive: true });
         temp = mkdtempSync(join(runTemp, 'check-'));
+        await copyCheckFolders(config.repoPath, config.checkFolders ?? [], copy, signal);
         const startedAt = Date.now();
         const command = sandboxed(check.command, { writable: [copy, temp] });
         const env = { ...passed, TMPDIR: realpathSync(temp) };
@@ -394,6 +417,8 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       const { text, cut } = await diff(await ownRepo(), run.baseSha, run.headSha);
       return cut ? `${text}\n[diff cut: only the first ${DIFF_LIMIT} characters are shown]` : text;
     },
+
+    unready: () => worker.unready?.() ?? null,
 
     waiting: () => (firstQueued() ? unread : null),
 

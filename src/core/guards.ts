@@ -52,7 +52,7 @@ const isCount = (v: unknown, min: number): boolean => Number.isInteger(v) && (v 
 export function parseConfig(value: unknown): { ok: true; config: FactoryConfig } | { ok: false; error: string } {
   const fail = (error: string) => ({ ok: false as const, error });
   if (!isObject(value)) return fail('config must be an object');
-  const unknown = Object.keys(value).find((k) => !CONFIG_KEYS.includes(k));
+  const unknown = Object.keys(value).find((k) => !CONFIG_KEYS.includes(k) && k !== 'checkFolders');
   if (unknown !== undefined) return fail(`unknown key: ${unknown}`);
   const missing = CONFIG_KEYS.find((k) => !Object.hasOwn(value, k));
   if (missing !== undefined) return fail(`missing key: ${missing}`);
@@ -76,10 +76,16 @@ export function parseConfig(value: unknown): { ok: true; config: FactoryConfig }
     return fail('protectedPaths must be a list of non-empty strings');
   }
   // A leading "/" or "./" shows up as an empty or "." part too.
-  const unmatchable = protectedPaths.find((p) =>
-    withoutSlash(p).split('/').some((part) => part === '' || part === '.' || part === '..'),
-  );
+  const odd = (p: string) => withoutSlash(p).split('/').some((part) => part === '' || part === '.' || part === '..');
+  const unmatchable = protectedPaths.find(odd);
   if (unmatchable !== undefined) return fail(`protected path can never match: ${unmatchable}`);
+  const { checkFolders = [] } = value;
+  if (!Array.isArray(checkFolders) || !checkFolders.every(isText)) return fail('checkFolders must be a list of non-empty strings');
+  const folders = checkFolders.map((p) => fold(withoutSlash(p)));
+  const bad = checkFolders.find((p, i) =>
+    odd(p) || folders[i]!.split('/').includes(fold('.git')) || folders.some((other, j) => i !== j && `${folders[i]}/`.startsWith(`${other}/`)),
+  );
+  if (bad !== undefined) return fail(`check folder must be a folder inside the project, listed once and not inside another: ${bad}`);
   if (!isCount(maxAttempts, 1)) return fail('maxAttempts must be an integer >= 1');
   if (!isCount(maxActiveRuns, 1)) return fail('maxActiveRuns must be an integer >= 1');
   // A timer set longer than about 24 days fires at once; a day is plenty.

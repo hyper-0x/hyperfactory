@@ -179,6 +179,7 @@ export function connectedWorker(deps: {
   const demo = demoWorker();
 
   return {
+    unready: () => (readSelection(places.dataDir) ? null : nothing),
     pin(): PinnedWorker {
       const selection = readSelection(places.dataDir);
       if (!selection) {

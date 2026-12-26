@@ -414,5 +414,5 @@ test('a project can be checked before it is chosen: the same sentences, and noth
   if (existsSync(p.repo.toUpperCase())) await assert.rejects(checkProject(p.repo, data), /so git 2\.45 or newer/);
   rmSync(join(p.root, 'bin'), { recursive: true });
   assert.deepEqual(readdirSync(p.root, { recursive: true }).map(String).filter((name) => !name.startsWith('repo')).sort(), before.filter((name) => !name.startsWith('repo')));
-  for (const not of [p.root, join(p.root, 'nowhere')]) await assert.rejects(checkProject(not, data), /^Error: git could not read this folder: |ENOENT/);
+  for (const not of [p.root, join(p.root, 'nowhere')]) await assert.rejects(checkProject(not, data), /^Error: (git could not read this folder: |the project's folder is not there: )/);
 });
