@@ -105,10 +105,11 @@ function above(path: string): string[] {
  * where reading is otherwise denied. Without `network` there is none. With it the command is an agent,
  * which reads nothing in the home folder or the `closed` folders but `writable`, `readable` and `replaceable` (a sign-in file
  * that is rewritten in place of itself).
+ * Nothing in a `hidden` folder can be read or started but what `writable` and `readable` name. Each must be there.
  */
 export function sandboxed(
   command: string[],
-  options: { writable: string[]; network?: 'internet'; loopbackPort?: number; readable?: string[]; replaceable?: string[]; closed?: string[] },
+  options: { writable: string[]; network?: 'internet'; loopbackPort?: number; readable?: string[]; replaceable?: string[]; closed?: string[]; hidden?: string[] },
 ): string[] {
   if (process.platform !== 'darwin') throw new Error('checks and agents need the macOS sandbox');
   // Seatbelt matches real paths (/tmp is /private/tmp).
@@ -118,7 +119,11 @@ export function sandboxed(
   const readable = [...new Set((options.readable ?? []).flatMap((path) => [path, real(path)]))];
   const replaceable = options.replaceable ?? [];
   const agent = options.network === 'internet';
-  const ways = agent ? [...options.writable.map((path) => realpathSync.native(path)), ...readable, ...replaceable].flatMap(above) : [];
+  // No `real` here: a folder that cannot be named must not stay open.
+  const hidden = (options.hidden ?? []).map((path) => quote(realpathSync.native(path)));
+  const ways = agent || hidden.length
+    ? [...options.writable.map((path) => realpathSync.native(path)), ...readable, ...replaceable].flatMap(above)
+    : [];
   const profile = [
     '(version 1)',
     '(deny default)',
@@ -137,13 +142,17 @@ export function sandboxed(
       ? [
           ...[homedir(), ...(options.closed ?? [])].flatMap((path) => [path, real(path)])
             .map((path) => `(deny file-read* (subpath ${quote(path)}))`),
-          ...[...new Set(ways)].map((path) => `(allow file-read-metadata (literal ${quote(path)}))`),
         ]
       : []),
+    ...hidden.map((path) => `(deny file-read* process-exec* (subpath ${path}))`),
+    // The way to what may be read has to be looked up.
+    ...[...new Set(ways)].map((path) => `(allow file-read-metadata (literal ${quote(path)}))`),
     // Both spellings: a secret folder may itself be a link to somewhere else.
     ...secrets.flatMap(([base, name]) => [join(real(base), name), real(join(base, name))])
       .map((path) => `(deny file-read* file-write* (subpath ${quote(path)}))`),
     ...readable.map((path) => `(allow file-read* (subpath ${quote(path)}))`),
+    // A copy of ours may be inside a hidden folder.
+    ...(hidden.length ? roots.map((root) => `(allow process-exec* (subpath ${root}))`) : []),
     ...replaceable.flatMap(replaceableFile),
     ...roots.map((root) => `(allow file-read* file-write* (subpath ${root}))`),
     // Later rules win: a root cannot be renamed, removed or replaced.

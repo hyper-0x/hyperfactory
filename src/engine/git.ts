@@ -95,9 +95,8 @@ async function refFormat(made: string): Promise<string[]> {
   throw new Error(`${oneName}, so git 2.45 or newer is needed: ${UPDATE}`);
 }
 
-function exec(cwd: string, args: string[], signal?: AbortSignal, maxStdout?: number, more?: { env?: Record<string, string>; input?: string; ms?: number }) {
-  // Every folder of ours is there: one that is not is the project's.
-  if (!existsSync(cwd)) return Promise.reject(new Error(`the project's folder is not there: ${cwd}`));
+async function exec(cwd: string, args: string[], signal?: AbortSignal, maxStdout?: number, more?: { env?: Record<string, string>; input?: string; ms?: number }) {
+  assertThere(cwd, 'a folder that git needs');
   const command = ['git', '--no-pager', ...OFF, ...args];
   const timeout = AbortSignal.timeout(more?.ms ?? TIMEOUT_MS);
   const either = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -122,8 +121,8 @@ export async function revParse(cwd: string, ref: string, signal?: AbortSignal): 
 }
 
 /** Said instead of what the system says when it cannot start git there. */
-function assertThere(folder: string): void {
-  if (!existsSync(folder)) throw new Error(`the project's folder is not there: ${folder}`);
+function assertThere(folder: string, what = "the project's folder"): void {
+  if (!existsSync(folder)) throw new Error(`${what} is not there: ${folder}`);
 }
 
 /** A first question to the project: a failure says that git could not read it, not what it is. */
@@ -532,6 +531,8 @@ export async function deleteFolder(path: string): Promise<void> {
     await run(['/usr/bin/chflags', '-R', '-P', '0', path], { cwd: '/' });
     await run(['/bin/chmod', '-R', '-P', '-N', path], { cwd: '/' });
     await run(['/bin/chmod', '-R', '-P', 'u+rwX', path], { cwd: '/' });
+    // Unlike Node, `rm` also removes a tree whose paths are longer than the system takes.
+    await run(['/bin/rm', '-rf', path], { cwd: '/' });
     await rm(path, { recursive: true, force: true });
   }
 }

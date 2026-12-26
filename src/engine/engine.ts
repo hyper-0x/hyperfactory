@@ -1,12 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseReview } from '../core/guards.ts';
 import { transition } from '../core/machine.ts';
 import { ACTIVE_STATES, TERMINAL_STATES } from '../contract.ts';
 import type { Actor, CheckResult, Engine, FactoryConfig, HumanAction, PinnedWorker, Run, RunEvent, Store, TransitionResult, Worker } from '../contract.ts';
 import { createGate } from './gate.ts';
-import { assertPrograms, checkFolder, copyCheckFolders } from './prepare.ts';
+import { canStart, checkFolder, copyCheckFolders, inside } from './prepare.ts';
 import { addCopy, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, headSha as readHead, ignored, openRepo, publish, removeCopy, removeRunFolder, revParse, takeBase, takeIn } from './git.ts';
 import type { Repo } from './git.ts';
 import { LOG_LIMIT } from './process.ts';
@@ -94,9 +94,9 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     }
   }
 
-  function wait(why: string | null): void {
+  function wait(why: string | null, ms = retryMs): void {
     clearTimeout(again);
-    if (why !== null) again = setTimeout(pump, retryMs);
+    if (why !== null) again = setTimeout(pump, ms);
     if (why === unread) return;
     unread = why;
     const run = firstQueued();
@@ -127,6 +127,9 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
 
   async function fill(): Promise<void> {
     while (running && store.listRuns().some((r) => r.state === 'QUEUED')) {
+      const unready = worker.unready?.();
+      // Asking costs nothing, so it is soon asked again: a person has just been told what to choose.
+      if (unready) return wait(`Queued runs wait: ${unready}`, Math.min(retryMs, 2000));
       queue = new AbortController();
       const wanted = AbortSignal.any([halt.signal, queue.signal]);
       // A fetch that fails is made again by the run's first stage, which then says why.
@@ -243,20 +246,35 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     }
   }
 
+  /** What no check may read: the project and, for a linked worktree, the git folder it shares. */
+  const hidden = async () => [config.repoPath, (await ownRepo()).common];
+
   /** Fails, before a build is spent, where the checks could not run at all. */
-  async function assertChecksCanRun(run: Run, buildCopy: string, signal: AbortSignal): Promise<void> {
+  async function assertChecksCanRun(run: Run, signal: AbortSignal): Promise<void> {
     const repo = await ownRepo();
     const folders = config.checkFolders ?? [];
     for (const folder of folders) checkFolder(config.repoPath, folder);
-    // Without a commit yet, the build's copy is the base.
-    const base = run.headSha ? await addCopy(repo, run.worktreePath!, { sha: run.baseSha! }, signal) : buildCopy;
-    try {
-      for (const folder of folders) {
-        if (!(await ignored(repo, base, folder, signal))) throw new Error(`the check folder ${folder} is not ignored by the project's git`);
+    if (folders.length) {
+      // A copy of the base of its own: the build's copy stays as the commit left it.
+      const base = await addCopy(repo, run.worktreePath!, { sha: run.baseSha! }, signal);
+      try {
+        for (const folder of folders) {
+          if (!(await ignored(repo, base, folder, signal))) throw new Error(`the check folder ${folder} is not ignored by the project's git`);
+        }
+        // Once, before the first build: whether they can be copied at all.
+        if (!run.headSha) await copyCheckFolders(config.repoPath, folders, base, signal, await hidden());
+      } finally {
+        await removeCopy(repo, base);
       }
-      assertPrograms(config.repoPath, config.checks, folders, base);
-    } finally {
-      if (base !== buildCopy) await removeCopy(repo, base);
+    }
+    for (const { command } of config.checks) {
+      const program = command[0]!;
+      if (await canStart(config.repoPath, run.baseSha!, program, folders, repo.git)) continue;
+      const script = program.includes('/') && !isAbsolute(program);
+      throw new Error(
+        `the check "${command.join(' ')}" cannot start: there is no program ${program}` +
+          (script ? `; it must be an executable file in the base branch "${config.baseBranch}": commit it there, then start a new run` : ''),
+      );
     }
   }
 
@@ -275,7 +293,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     if (state === 'BUILDING') {
       const copy = await addCopy(repo, worktreePath, { branch, baseSha }, signal);
       try {
-        await assertChecksCanRun(run, copy, signal);
+        await assertChecksCanRun(run, signal);
         signal.throwIfAborted();
         const result = await pinned!.build({ run, worktreePath: copy }, signal);
         signal.throwIfAborted();
@@ -331,6 +349,9 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     const results: CheckResult[] = [];
     const repo = await ownRepo();
     const runTemp = join(temps, runId);
+    const closed = await hidden();
+    // A program looked for in the project would stop the search there.
+    if (passed.PATH) passed.PATH = passed.PATH.split(delimiter).filter((entry) => !isAbsolute(entry) || !closed.some((folder) => inside(folder, entry))).join(delimiter);
     for (const check of config.checks) {
       signal.throwIfAborted();
       // Its own copy and temporary folder: a check, or a process that outlives it, changes nothing for the next.
@@ -339,9 +360,9 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       try {
         mkdirSync(runTemp, { recursive: true });
         temp = mkdtempSync(join(runTemp, 'check-'));
-        await copyCheckFolders(config.repoPath, config.checkFolders ?? [], copy, signal);
+        await copyCheckFolders(config.repoPath, config.checkFolders ?? [], copy, signal, closed);
         const startedAt = Date.now();
-        const command = sandboxed(check.command, { writable: [copy, temp] });
+        const command = sandboxed(check.command, { writable: [copy, temp], hidden: closed, readable: [repo.git] });
         const env = { ...passed, TMPDIR: realpathSync(temp) };
         const stageOwn = { marker: newMarker(), folders: [copy, temp] };
         const { exitCode, log } = await runStage(command, { cwd: copy, signal, replaceEnv: env }, stageOwn);

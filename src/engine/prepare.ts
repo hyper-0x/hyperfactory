@@ -1,8 +1,7 @@
 // What a check needs besides the commit under check (SPEC.md, "Check folders" and "Before the build").
-import { existsSync, lstatSync, mkdirSync } from 'node:fs';
-import { delimiter, dirname, join, resolve, sep } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { executable } from '../connections/detect.ts';
-import type { CheckConfig } from '../contract.ts';
 import { git } from './git.ts';
 import { run } from './process.ts';
 import { sandboxed } from './sandbox.ts';
@@ -45,22 +44,73 @@ export function checkFolder(project: string, folder: string): string {
   return at;
 }
 
-/** Fails for a check whose program is not there. `base` is a copy of the run's base commit. */
-export function assertPrograms(project: string, checks: CheckConfig[], folders: string[], base: string): void {
-  for (const { command } of checks) {
-    const program = command[0]!;
-    const path = resolve(base, program);
-    const installed = folders.some((folder) => path.startsWith(resolve(base, folder) + sep));
-    if (!hasProgram(program, installed ? project : base)) {
-      throw new Error(`the check "${command.join(' ')}" cannot start: there is no program ${program}`);
+/** Whether `path` is `folder` or in it, links followed as far as there is something. */
+export function inside(folder: string, path: string): boolean {
+  const real = (p: string): string => {
+    try {
+      return realpathSync.native(p);
+    } catch {
+      return dirname(p) === p ? p : join(real(dirname(p)), basename(p));
     }
+  };
+  return `${real(path)}${sep}`.startsWith(real(folder) + sep);
+}
+
+/**
+ * Whether a check could start `program` in a copy of `base`, a branch or commit, asked without starting
+ * anything: a name is looked for in `searched`, the PATH that checks get; a path is an executable file of
+ * that commit, or one in a check folder of the project. Nothing of the project's folder counts otherwise,
+ * because checks cannot read it. `objects` is the git folder to ask for `base`, where not the project.
+ */
+export async function canStart(
+  project: string,
+  base: string,
+  program: string,
+  checkFolders: string[],
+  objects = project,
+  searched = process.env.PATH ?? '',
+): Promise<boolean> {
+  const at = objects === project ? [] : [`--git-dir=${objects}`];
+  const ask = (...args: string[]) => git(objects, ...at, '--literal-pathspecs', ...args);
+  const outside = (path: string) => !inside(project, path) && executable(path);
+
+  /** A file of the commit, links followed, or of a check folder. */
+  async function there(path: string): Promise<boolean> {
+    const parts = path.split('/');
+    const done: string[] = [];
+    for (let links = 0; parts.length; ) {
+      const name = parts.shift()!;
+      if (name === '' || name === '.') continue;
+      if (name === '..') {
+        if (!done.pop()) return false;
+        continue;
+      }
+      const here = [...done, name].join('/');
+      if (checkFolders.map(withoutSlash).includes(here)) return executable(join(project, here, ...parts));
+      // "<mode> <type> <name of the object>\t<path>"
+      const [mode, , object = ''] = (await ask('ls-tree', '-z', '--full-tree', base, '--', here)).split(/[ \t]/);
+      if (mode === '040000') done.push(name);
+      else if (mode === '120000' && ++links <= 40) {
+        const target = await ask('cat-file', 'blob', object);
+        if (isAbsolute(target)) return outside(join(target, ...parts));
+        parts.unshift(...target.split('/'));
+      } else return mode === '100755' && parts.length === 0;
+    }
+    return false;
   }
+
+  if (isAbsolute(program)) return outside(program);
+  if (program.includes('/')) return there(program);
+  for (const entry of searched.split(delimiter)) {
+    if (isAbsolute(entry) ? outside(join(entry, program)) : await there(`${entry}/${program}`)) return true;
+  }
+  return false;
 }
 
 /** Gives a check's copy its own copy of each check folder. Nothing runs in it yet. */
-export async function copyCheckFolders(project: string, folders: string[], copy: string, signal: AbortSignal): Promise<void> {
+export async function copyCheckFolders(project: string, folders: string[], copy: string, signal: AbortSignal, hidden: string[]): Promise<void> {
   for (const folder of folders.map(withoutSlash)) {
-    const from = checkFolder(project, folder);
+    const from = realpathSync.native(checkFolder(project, folder));
     const to = join(copy, folder);
     let at = copy;
     for (const part of folder.split('/')) {
@@ -71,7 +121,7 @@ export async function copyCheckFolders(project: string, folders: string[], copy:
       }
     }
     mkdirSync(dirname(to), { recursive: true });
-    const copied = await run(sandboxed(['/bin/cp', '-Rc', from, to], { writable: [copy] }), { cwd: copy, signal });
+    const copied = await run(sandboxed(['/bin/cp', '-Rc', from, to], { writable: [copy], hidden, readable: [from] }), { cwd: copy, signal });
     signal.throwIfAborted();
     if (copied.exitCode !== 0 || !existsSync(to)) throw new Error(`the check folder ${folder} could not be copied: ${copied.log.trim().slice(0, 500)}`);
   }
