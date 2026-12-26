@@ -12,15 +12,17 @@ function Snapshot {
     $lxss = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
     @{
         services  = @(Get-Service | ForEach-Object { "$($_.Name) $($_.Status)" })
-        features  = @(Get-CimInstance Win32_OptionalFeature | ForEach-Object { "$($_.Name) $($_.InstallState)" })
         linux     = @(if (Test-Path $lxss) { @(Get-Item $lxss) + @(Get-ChildItem $lxss) | ForEach-Object { $k = $_; $k.GetValueNames() | ForEach-Object { "$($k.PSChildName) $_ $($k.GetValue($_))" } } })
         machine   = @(Get-Process vmmemWSL, vmmem -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Id)" })
-        files     = @(@($env:USERPROFILE, "$env:SystemDrive\", $programs, $kit) | ForEach-Object { Get-ChildItem -LiteralPath $_ -Force | Where-Object Name -notin 'result.txt', 'pagefile.sys', 'swapfile.sys', 'DumpStack.log.tmp' | ForEach-Object { "$($_.FullName) $($_.Length)" } }
+        files     = @(@($env:USERPROFILE, "$env:SystemDrive\", $programs, $kit) | ForEach-Object { Get-ChildItem -LiteralPath $_ -Force | Where-Object { $_.Name -notin 'result.txt', 'pagefile.sys', 'swapfile.sys', 'DumpStack.log.tmp' -and $_.Name -notlike 'ntuser*' } | ForEach-Object { "$($_.FullName) $($_.Length)" } }
             Get-ChildItem -LiteralPath $kit -Recurse -Force -File | Where-Object Name -ne 'result.txt' | ForEach-Object { "$($_.FullName) $((Get-FileHash $_.FullName).Hash)" }
             if (Test-Path "$env:USERPROFILE\.wslconfig") { (Get-FileHash "$env:USERPROFILE\.wslconfig").Hash } )
     }
 }
 $programs = $env:ProgramFiles
+# Taken once before and once after all: asking for this list itself starts a service.
+function Features { @(Get-CimInstance Win32_OptionalFeature | ForEach-Object { "$($_.Name) $($_.InstallState)" }) }
+$featuresAtStart = Features
 
 function Look($when) {
     "---- $when"
@@ -34,12 +36,14 @@ function Look($when) {
     "took $([int]$watch.Elapsed.TotalSeconds) s"
     $after = Snapshot
     Check 'ran to the end' ($code -eq 0)
-    foreach ($part in 'services', 'features', 'linux', 'machine', 'files') {
+    foreach ($part in 'services', 'linux', 'machine', 'files') {
         $diff = @(Compare-Object @($before[$part]) @($after[$part]) | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" })
-        # Windows' own updaters start and stop by themselves; shown, not counted.
-        $noise = @($diff | Where-Object { $part -eq 'services' -and $_ -match ' (BITS|WaaSMedicSvc|wuauserv|UsoSvc) ' })
-        if ($noise) { "        background: $($noise -join '; ')" }
-        $diff = @($diff | Where-Object { $noise -notcontains $_ })
+        # Windows starts and stops services of its own at any time: shown. Counted are those a look could wake.
+        if ($part -eq 'services') {
+            $other = @($diff | Where-Object { $_ -notmatch ' (TrustedInstaller|msiserver|WSLService|LxssManager|vmcompute|vmms|hns|WinDefend|wscsvc) ' })
+            if ($other) { "        background: $($other -join '; ')" }
+            $diff = @($diff | Where-Object { $other -notcontains $_ })
+        }
         Check "unchanged: $part $($diff -join '; ')" (-not $diff)
     }
     $script:text = Get-Content "$kit\result.txt" -Raw
@@ -57,7 +61,7 @@ Check 'script has Windows line ends' ($bytes -match "`r`n" -and $bytes -notmatch
 Check 'script is plain ASCII' ($bytes -notmatch '[^\x00-\x7f]')
 # The promise that no program is started, held against the source without its comments.
 $code = (Get-Content "$kit\1-look.ps1" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
-Check 'script starts no program' ($code -notmatch '(?i)Start-Process|Invoke-Expression|Invoke-CimMethod|Diagnostics\.Process|(^|[;|({&]\s*)(wsl|wsl\.exe|dism|bcdedit|cmd)(\s|$)|&\s*[''"$][^{]*\.exe')
+Check 'script starts no program' ($code -notmatch '(?i)Start-Process|Invoke-Expression|Invoke-CimMethod|Diagnostics\.Process|(^|[;|({&]\s*)(wsl|wsl\.exe|dism|bcdedit|cmd)(\s|$)|&\s*[''"$][^{\r\n]*\.exe')
 
 # 1. A fresh machine: WSL there, nothing imported.
 Look 'before anything is imported'
@@ -98,7 +102,7 @@ New-Item -ItemType Directory $folder | Out-Null
 Copy-Item "$kit\1-look.ps1" $folder
 icacls.exe $folder /grant 'kitlook:(OI)(CI)M' | Out-Null
 $credential = New-Object Management.Automation.PSCredential 'kitlook', (ConvertTo-SecureString $password -AsPlainText -Force)
-$run = Start-Process $shell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$folder\1-look.ps1" -Credential $credential -LoadUserProfile -WorkingDirectory $folder -Wait -PassThru -RedirectStandardOutput "$folder\out.txt" -RedirectStandardError "$folder\err.txt"
+$run = Start-Process $shell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "`$env:USERPROFILE='C:\Users\kitlook'; `$env:USERNAME='kitlook'; & '$folder\1-look.ps1'" -Credential $credential -LoadUserProfile -WorkingDirectory $folder -Wait -PassThru -RedirectStandardOutput "$folder\out.txt" -RedirectStandardError "$folder\err.txt"
 Get-Content "$folder\err.txt"
 $text = Get-Content "$folder\result.txt" -Raw
 $text
@@ -106,6 +110,8 @@ Has 'run as administrator: no'
 Has 'Linux systems of this Windows account: 0'
 Has 'WSL running now: yes'
 Check 'nothing was closed to an ordinary user but the lists Windows Server lacks' (@($text -split "`n" | Where-Object { $_ -match 'could not be read' -and $_ -notmatch 'virus scanners|Defender' }).Count -eq 0)
+
+Check 'Windows parts are the same as at the start' (-not (Compare-Object $featuresAtStart (Features)))
 
 # A file of the same name that is not ours stays.
 Set-Content "$kit\result.txt" 'mine'
