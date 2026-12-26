@@ -51,6 +51,8 @@ $srv=Start-Job { $l=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,455
 function T($n,$c){ "-- $n"; [AC]::Run($c,$w) }
 $q='"'+$node+'"'; $npm=(Split-Path $node)+'\npm.cmd'
 function N($n,$js){ $f="$w\p.js"; $js | Set-Content $f; T $n "$q p.js" }
+function Suite($title){ ""; "######## $title"
+
 T 'cmd echo' 'cmd.exe /c echo hi'
 T 'node version' "$q --version"
 N 'node child, pipes' "const r=require('child_process').spawnSync(process.execPath,['-e','console.log(1)']);console.log(r.status,String(r.stdout),r.error&&r.error.message)"
@@ -74,5 +76,14 @@ T 'powershell' 'powershell -NoProfile -Command "1+1"'
 N 'detached child' "require('child_process').spawn('ping',['-n','60','127.0.0.1'],{detached:true,stdio:'ignore'}).unref();console.log('started')"
 Start-Sleep 1; if(Get-Process ping -ErrorAction SilentlyContinue){'STILL THERE'}else{'gone'}
 N 'node realpath' "try{console.log(require('fs').realpathSync.native('.'))}catch(e){console.log(e.message)};try{console.log(require('fs').realpathSync('.'))}catch(e){console.log(e.message)}"
+}
+
+$env:NODE_OPTIONS='--preserve-symlinks --preserve-symlinks-main'
+Suite 'A. no administrator: node told not to resolve links'
+Remove-Item Env:NODE_OPTIONS
+"== administrator step: attributes of C:\ and C:\Users only, not inherited"
+icacls C:\ /grant "*${sid}:(RA,REA,RC,S,X)" /q; icacls C:\Users /grant "*${sid}:(RA,REA,RC,S,X)" /q; icacls $env:USERPROFILE /grant "*${sid}:(RA,REA,RC,S,X)" /q
+Suite 'B. after the administrator step'
+N 'list C and home' "for(const d of ['C:\\','C:\\Users',process.env.USERPROFILE])try{console.log(d,require('fs').readdirSync(d).length)}catch(e){console.log(d,e.code)}"
 Pop-Location; [AC]::DeleteAppContainerProfile('hyperfactory-probe')
 exit 0
