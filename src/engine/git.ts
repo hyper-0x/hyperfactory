@@ -125,9 +125,21 @@ export async function deleteFolder(path: string): Promise<void> {
   }
 }
 
+const turns = new Map<string, Promise<unknown>>();
+
+/**
+ * One `git worktree` command at a time per repository: each reads the entries of all worktrees,
+ * and fails on one that another command is still writing.
+ */
+function inTurn<T>(repo: string, work: () => Promise<T>): Promise<T> {
+  const mine = (turns.get(repo) ?? Promise.resolve()).then(work);
+  turns.set(repo, mine.catch(() => {}));
+  return mine;
+}
+
 /** Fails when nothing is registered at the path, which is fine. */
 async function unregister(repo: string, path: string): Promise<void> {
-  await exec(repo, ['worktree', 'remove', '-f', '-f', path]);
+  await inTurn(repo, () => exec(repo, ['worktree', 'remove', '-f', '-f', path]));
 }
 
 /**
@@ -152,7 +164,7 @@ export async function addCopy(
     // -f: an earlier copy that could not be deleted may still hold the branch.
     target = known.exitCode === 0 ? ['-f', path, at.branch] : ['-b', at.branch, path, at.baseSha];
   }
-  await must(repo, ['worktree', 'add', '-q', ...target], signal);
+  await inTurn(repo, () => must(repo, ['worktree', 'add', '-q', ...target], signal));
   return path;
 }
 
@@ -178,7 +190,7 @@ export async function removeRunFolder(repo: string, path: string): Promise<void>
 /** Unregisters copies below `folder` that are gone, after a crash. Not `worktree prune`: that would also drop the user's own. */
 export async function forgetLostCopies(repo: string, folder: string): Promise<void> {
   const root = realpathSync(folder) + sep;
-  for (const line of (await must(repo, ['worktree', 'list', '--porcelain', '-z'])).split('\0')) {
+  for (const line of (await inTurn(repo, () => must(repo, ['worktree', 'list', '--porcelain', '-z']))).split('\0')) {
     if (!line.startsWith('worktree ')) continue;
     const path = line.slice('worktree '.length);
     if ((path.startsWith(root) || path.startsWith(folder + sep)) && !existsSync(path)) await unregister(repo, path);
