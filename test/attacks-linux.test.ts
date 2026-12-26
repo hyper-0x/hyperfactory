@@ -258,7 +258,9 @@ grep -E 'CapEff|CapBnd|NoNewPrivs|Seccomp:' /proc/self/status; ls -A /tmp /run /
     const pattern = readFileSync(file, 'utf8').trim();
     const set = (value: string) => execFileSync('sudo', ['/bin/sh', '-c', `printf %s "$1" > ${file}`, 'sh', value]);
     cleanup(t, () => { set(pattern); });
-    set(`${/^\|\S*\/systemd-coredump/.exec(pattern)![0]} %P %u %g %s %t %c %h`);
+    const told = pattern.replace(' 9223372036854775808 ', ' %c '); // Ubuntu has this number in its place
+    assert.match(told, /systemd-coredump .* %c /);
+    set(told);
     await outside(await box(t), ['prlimit', '--core=0:0', 'sh', '-c', crash, 'sh', ...word]);
     assert.deepEqual(fresh(), made);
     await outside(await box(t), ['sh', '-c', crash, 'sh', ...word]);
