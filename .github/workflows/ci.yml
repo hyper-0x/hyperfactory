@@ -135,6 +135,29 @@ jobs:
           FACTORY_TEST_THROWAWAY: 1
         run: node --test --test-name-pattern='crontab|crash' test/attacks-linux.test.ts
 
+  # TEMPORARY: what the system's crash program keeps when it is told the limit.
+  crash:
+    needs: decide
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - run: |
+          cp /bin/sleep /tmp/crasher; ulimit -Sc; ulimit -Hc
+          for tail in '%c %h' '%c %h %d' '9223372036854775808 %h'; do
+          printf '|%s %%P %%u %%g %%s %%t %s' "$(realpath /lib/systemd/systemd-coredump)" "$tail" | sudo tee /proc/sys/kernel/core_pattern; echo; cat /proc/sys/kernel/core_pattern
+          for limit in 0:0 100000000:100000000 unlimited; do
+            sudo rm -rf /var/lib/systemd/coredump/*
+            echo "== $limit"
+            WORD="kept$limit" prlimit --core=$limit bash -c '/tmp/crasher 60 & sleep 0.3; grep core /proc/$!/limits; kill -ABRT $!; wait $!; echo $?' || true
+            sleep 5
+            for f in /var/lib/systemd/coredump/*; do [ -f "$f" ] && { echo "bytes: $(sudo zstd -dc "$f" | wc -c), word: $(sudo zstd -dc "$f" | grep -c "kept$limit")"; }; done || true
+            sudo journalctl --since '-6s' --no-pager | grep -i core | head -5; sudo dmesg | tail -20 | grep -i -E 'core|dump' | tail -3 || true
+          done; done
+
   # TEMPORARY: the new tests on the old sources, where they must fail.
   old:
     needs: decide
