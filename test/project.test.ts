@@ -209,6 +209,7 @@ describe('look', { concurrency: 4 }, () => {
     const pkg = '{"scripts":{"test":"node --test"},"devDependencies":{"x":"1"}}';
     const repo = initRepo(join(f.root, 'r'), { 'package.json': pkg, '.gitignore': 'node_modules\n' });
     assert.match(f.look(repo).advice, /npm install/);
+    assert.deepEqual(f.look(repo).checkFolders, ['node_modules'], 'the checks need them once they are installed');
     put(repo, { 'node_modules/x/index.js': '' });
     assert.equal(f.look(repo).advice, undefined);
     const none = initRepo(join(f.root, 'n'), { 'package.json': '{"dependencies":{}}' });

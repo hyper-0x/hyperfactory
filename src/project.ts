@@ -202,6 +202,9 @@ async function look(chosen: string) {
   if (old === 'damaged') note = 'The saved setup of this project cannot be read. Saving replaces it.';
   else if (config && !usable) note = `The base branch of the saved setup, ${config.baseBranch}, is not there any more.`;
   const found = await findCheckFolders(folder);
+  const missing = packagesMissing(folder, found);
+  // The checks need them once they are installed, too.
+  if (missing) found.push('node_modules');
   return {
     ok: true,
     folder,
@@ -213,7 +216,7 @@ async function look(chosen: string) {
     checkFolders: config?.checkFolders ?? found,
     saved: usable ? join(projectFolder(folder), 'config.json') : null,
     note,
-    advice: packagesMissing(folder, found) ? "Install the project's packages first (npm install), otherwise its checks cannot pass." : undefined,
+    advice: missing ? "Install the project's packages first (npm install), otherwise its checks cannot pass." : undefined,
   };
 }
 
