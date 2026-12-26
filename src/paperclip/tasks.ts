@@ -7,7 +7,7 @@ import type { Saved } from './state.ts';
 
 const HANDOVER_MS = 10_000;
 const STILL_RUNNING = ['queued', 'running', 'scheduled_retry'];
-/** At start-up a task that is over is left alone, and a parked one is never the reason for a run. */
+/** A closed task gets no run for one that has ended, and a parked one is never the reason for a run at start-up. */
 const CLOSED = ['done', 'cancelled'];
 const PARKED = ['backlog', 'blocked'];
 /** The most tasks one request lists. */
@@ -134,12 +134,20 @@ export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_
     const issueId = id(issue.id, 'a task');
     const latest = store.listRuns().find((run) => run.source?.taskId === issueId);
     const over = latest !== undefined && TERMINAL_STATES.includes(latest.state);
+    // An ended run's task can be left with the agent, closed: whoever calls for it, it is only handed over.
+    if (over && CLOSED.includes(issue.status)) {
+      await settled();
+      await tell(link, latest);
+      return handOver(link, issueId, {});
+    }
     if (atStart && CLOSED.includes(issue.status)) return;
     if (atStart && PARKED.includes(issue.status)) {
-      if (!latest || over) return;
+      const text = latest && comment(latest.state);
+      const untold = latest !== undefined && saved.told[latest.id] !== text;
+      if (!latest || (over && !untold)) return;
       await settled();
-      await handOver(link, issueId, {}); // the status stays the person's
-      saved.told[latest.id] = comment(latest.state); // so telling does not change it either, until the run moves on
+      await handOver(link, issueId, untold ? { comment: text! } : {}); // said, and the status stays the person's
+      saved.told[latest.id] = text!;
       return save();
     }
     if (over && saved.told[latest.id] !== comment(latest.state)) {
@@ -200,6 +208,7 @@ export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_
           const run = store.listRuns().find((r) => r.source?.taskId === taskId);
           if (run) await tell(link, run); // what updates held back until now
         } finally {
+          arriving.delete(taskId); // also when it could not be read: updates may speak of it again
           turnOf(n + 1); // one task does not hold back the others
         }
       });

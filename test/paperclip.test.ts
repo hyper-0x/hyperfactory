@@ -82,7 +82,7 @@ async function connect(t: TestContext, data: string, options: { startMs?: number
     notify(run.id);
   };
   const saved = () => JSON.parse(readFileSync(join(data, 'paperclip.json'), 'utf8'));
-  return { paperclip, store, address, app, raw, reaches, on, fake, assign, issue, patches, handedOver, told, runs, move, saved };
+  return { data, paperclip, store, address, app, raw, reaches, on, fake, assign, issue, patches, handedOver, told, runs, move, saved };
 }
 
 const attempt = 1;
@@ -454,8 +454,70 @@ describe('paperclip', { concurrency: 4 }, () => {
     await m.handedOver(a.issueId);
     await new Promise((done) => setTimeout(done, 500));
     assert.equal((await m.issue(a.issueId)).status, parked);
+    assert.deepEqual((await m.patches(a.issueId)).map((p: any) => [p.status, p.comment]), [[undefined, 'Factory: working on it.']]);
     assert.ok((await m.issue('without-a-run')).assigneeAgentId);
     assert.equal(m.runs().length, 1);
+  });
+
+  /** A task with a call of Paperclip's own for it, as a late one comes. */
+  async function lateCall(m: Awaited<ReturnType<typeof connect>>, issueId: string) {
+    const agent = (await m.fake()).agents.at(-1);
+    assert.equal(await m.raw('POST', agent.adapterConfig.headers, JSON.stringify({ agentId: agent.id, runId: 'late', context: { issueId } })), 200);
+    await new Promise((done) => setTimeout(done, 500));
+  }
+  /** A run cancelled while Paperclip was off, its task still with the agent and as `change` leaves it. */
+  async function cancelledWhileOff(t: TestContext, change: object, also: object = {}) {
+    const data = dataFolder(t);
+    const m = await connect(t, data);
+    await m.on();
+    await m.fake('/set', { hold: true });
+    const a = await m.assign({ title: 'a', description: '' });
+    await eventually('a run', WAIT, () => m.runs().length === 1);
+    await m.app('/api/paperclip/off', {});
+    await m.reaches('off');
+    m.move(m.runs()[0]!, { type: 'cancel', actor: human });
+    const inside = JSON.parse(readFileSync(join(data, 'paperclip/db.json'), 'utf8'));
+    Object.assign(inside.issues[0], change);
+    put(data, { 'paperclip/db.json': JSON.stringify({ ...inside, ...also }) });
+    return { m, a };
+  }
+
+  test('a closed task with the agent, its run ended and told: a call only hands it over', async (t) => {
+    const m = await connect(t, dataFolder(t));
+    await m.on();
+    const a = await m.assign({ title: 'a', description: '' });
+    await m.handedOver(a.issueId);
+    m.move(m.runs()[0]!, { type: 'cancel', actor: human });
+    await m.told(a.issueId, 'cancelled');
+    // What a write that failed once, or a stop between telling and handing over, leaves.
+    for (const status of ['cancelled', 'done']) {
+      const { agents, issues } = await m.fake();
+      Object.assign(issues[0], { status, assigneeAgentId: agents.at(-1).id, assigneeUserId: null });
+      await m.fake('/set', { issues });
+      await lateCall(m, a.issueId);
+      await m.handedOver(a.issueId);
+      assert.deepEqual([(await m.issue(a.issueId)).status, m.runs().length], [status, 1]);
+    }
+  });
+
+  test('blocked, and its run cancelled while off: said and handed over, still blocked, and a late call starts nothing', async (t) => {
+    const { m, a } = await cancelledWhileOff(t, { status: 'blocked' });
+    await m.on();
+    await m.handedOver(a.issueId);
+    await lateCall(m, a.issueId);
+    assert.deepEqual([(await m.issue(a.issueId)).status, m.runs().length], ['blocked', 1]);
+    assert.deepEqual((await m.patches(a.issueId)).map((p: any) => [p.status, p.comment]), [[undefined, 'Factory: cancelled.']]);
+  });
+
+  test('a task that could not be read at start is told at the next change', async (t) => {
+    const { m, a } = await cancelledWhileOff(t, {});
+    const file = JSON.parse(readFileSync(join(m.data, 'paperclip/db.json'), 'utf8'));
+    put(m.data, { 'paperclip/db.json': JSON.stringify({ ...file, failRead: a.issueId }) });
+    await m.on();
+    await eventually('the read has failed', WAIT, async () => (await m.fake()).failRead === null);
+    await new Promise((done) => setTimeout(done, 300));
+    await m.assign({ title: 'another', description: '' }); // any change
+    await m.told(a.issueId, 'cancelled');
   });
 
   test("Paperclip's settings file cannot be read: failed, and it is left as it is", async (t) => {

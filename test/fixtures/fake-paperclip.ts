@@ -94,6 +94,10 @@ async function route(method: string, path: string, body: any): Promise<[number, 
   if (issue && sub === 'runs') return [200, Object.values(db.runs).filter((r: any) => r.issueId === id)];
   if (!issue) return [404, {}];
   if (method === 'GET' && sub === 'comments') return [200, db.comments.filter((c: any) => c.issueId === id).reverse()];
+  if (method === 'GET' && db.failRead === id) {
+    db.failRead = null;
+    return [500, {}];
+  }
   if (method === 'GET') return [200, issue];
   if (db.failWrites) return [500, {}];
   // Handing over while the call still runs blocks the real one.
