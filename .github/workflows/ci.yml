@@ -135,24 +135,6 @@ jobs:
           FACTORY_TEST_THROWAWAY: 1
         run: node --test --test-name-pattern='crontab|crash' test/attacks-linux.test.ts
 
-  # TEMPORARY: the new tests on the old sources, where they must fail.
-  old:
-    needs: decide
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false, fetch-depth: 0 }
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
-      - run: |
-          git checkout -q e3e52ae -- src
-          sudo apt-get update -q; sudo install -d -o "$USER" /srv/factory-tests
-          export TMPDIR=/srv/factory-tests
-          FACTORY_TEST_THROWAWAY=1 node --test test/refusal-linux.test.ts || true
-          sudo mv /usr/bin/bwrap.real /usr/bin/bwrap || true
-          timeout 120 node --test --test-name-pattern='one limit over all|cannot be read counts|linked to a pipe' test/sandbox-linux.test.ts || true
-
   # Ubuntu 24.04 as it comes: the service must refuse to start, and say how to put it right.
   sandbox-refusal:
     needs: decide
