@@ -6,7 +6,7 @@ import { transition } from '../core/machine.ts';
 import { ACTIVE_STATES, TERMINAL_STATES } from '../contract.ts';
 import type { Actor, CheckResult, Engine, FactoryConfig, HumanAction, PinnedWorker, Run, RunEvent, Store, TransitionResult, Worker } from '../contract.ts';
 import { createGate } from './gate.ts';
-import { addCopy, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, headSha as readHead, openRepo, publish, removeCopy, removeRunFolder, revParse } from './git.ts';
+import { addCopy, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, headSha as readHead, openRepo, publish, removeCopy, removeRunFolder, revParse, takeBase, takeIn } from './git.ts';
 import type { Repo } from './git.ts';
 import { LOG_LIMIT } from './process.ts';
 import { sandboxed } from './sandbox.ts';
@@ -36,6 +36,14 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       opened = undefined;
       throw error;
     }));
+  let halt = new AbortController();
+  /** What a run works on, in our repository: see `takeIn`. */
+  async function fetched(run: Run, signal: AbortSignal): Promise<void> {
+    const { baseSha, branch, headSha } = run;
+    if (baseSha && branch) await takeIn(await ownRepo(), { branch, baseSha, headSha }, signal);
+  }
+  /** The fetch that queued runs wait for. */
+  let queue = new AbortController();
   const jobs = new Map<string, Job>();
   const pending = new Set<Promise<unknown>>();
   const listeners = new Set<(runId: string) => void>();
@@ -103,7 +111,12 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
 
   async function fill(): Promise<void> {
     while (running && store.listRuns().some((r) => r.state === 'QUEUED')) {
-      const baseSha = await revParse(config.repoPath, `refs/heads/${config.baseBranch}`);
+      queue = new AbortController();
+      const wanted = AbortSignal.any([halt.signal, queue.signal]);
+      // A fetch that fails is made again by the run's first stage, which then says why.
+      const baseSha = await takeBase(await ownRepo(), config.baseBranch, wanted).catch(() =>
+        revParse(config.repoPath, `refs/heads/${config.baseBranch}`),
+      );
       // No await from here to apply, so the slot count cannot go stale.
       const runs = store.listRuns();
       if (!running || runs.filter((r) => ACTIVE_STATES.includes(r.state)).length >= config.maxActiveRuns) return;
@@ -155,6 +168,8 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     let event: RunEvent | undefined;
     let failure: string | undefined;
     try {
+      // Before the stage's time starts: it has its own, much longer.
+      await fetched(run, signal);
       // Taken once: what is waited for is what runs.
       const pinned = run.state === 'BUILDING' || run.state === 'REVIEWING' ? worker.pin() : undefined;
       const commands = run.state === 'CHECKING' || pinned?.runsCommands;
@@ -303,7 +318,10 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       }
       running = true;
       opened = undefined;
+      halt = new AbortController();
       const repo = await ownRepo();
+      // Runs from before still have their branch and commits in the project only.
+      for (const run of runs) if (!TERMINAL_STATES.includes(run.state) && run.headSha) track(fetched(run, halt.signal).catch((error) => console.error('factory engine:', error)));
       for (const run of runs) await cleanup(run);
       mkdirSync(worktrees, { recursive: true });
       await forgetLostCopies(repo, worktrees).catch((error) => console.error('factory: could not tidy git worktrees:', error));
@@ -312,6 +330,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
 
     async stop() {
       running = false;
+      halt.abort();
       for (const job of jobs.values()) job.abort.abort('stop');
       while (pending.size) await Promise.all(pending);
     },
@@ -329,6 +348,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       if (!result.ok) return result;
       const job = jobs.get(runId);
       if (action.type === 'cancel') job?.abort.abort('cancel');
+      if (action.type === 'cancel' && !store.listRuns().some((r) => r.state === 'QUEUED')) queue.abort();
       // A running job removes the worktree itself, once its children are gone.
       if (!job && TERMINAL_STATES.includes(result.run.state)) {
         const removal = cleanup(result.run);
@@ -343,6 +363,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     async diff(runId) {
       const run = store.getRun(runId);
       if (!run?.baseSha || !run.headSha) return '';
+      await fetched(run, halt.signal);
       const { text, cut } = await diff(await ownRepo(), run.baseSha, run.headSha);
       return cut ? `${text}\n[diff cut: only the first ${DIFF_LIMIT} characters are shown]` : text;
     },

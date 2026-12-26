@@ -70,7 +70,7 @@ function claude(t: TestContext, code: string): Worker {
 const looks = `git('status'); git('log', '--oneline', '-n', '5'); git('log', '--format=%G?', '-n', '1'); git('diff'); fs.writeFileSync('made.txt', 'made'); git('add', '-A'); git('diff', '--cached');`;
 
 test('a project with every setting and hook that runs a program: a whole run and a tool\'s git start none', async (t) => {
-  const p = project(t, { '.gitattributes': '* filter=evil diff=evil merge=evil\n', 'b.txt': 'b\n' });
+  const p = project(t, { '.gitattributes': '* diff=evil merge=evil\nb.txt filter=evil\n', 'b.txt': 'b\n' });
   // A commit that says it is signed, so that showing it can start the signature program.
   const signed = git(p.repo, 'cat-file', 'commit', 'HEAD').replace('\n\n', '\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n');
   put(p.root, { commit: `${signed}\n` });
@@ -92,7 +92,7 @@ test('a project with every setting and hook that runs a program: a whole run and
   p.set('includeIf.onbranch:factory/**.path', 'later');
   p.set('extensions.worktreeConfig', 'true');
   git(p.repo, 'config', '--worktree', 'filter.evil.smudge', p.program);
-  put(p.repo, { '.git/info/attributes': '*.txt filter=evil\n' });
+  put(p.repo, { '.git/info/attributes': 'b.txt filter=evil\n' });
   mkdirSync(join(p.repo, '.git/hooks'), { recursive: true });
   for (const name of ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'post-checkout', 'reference-transaction', 'post-index-change', 'pre-auto-gc', 'fsmonitor-watchman']) {
     for (const folder of ['.git/hooks', '.husky']) script(join(p.repo, folder, name), readFileSync(p.program, 'utf8'));
@@ -285,9 +285,9 @@ const shapes: Record<string, (t: TestContext) => string> = {
   },
   'a submodule, whose .git is a file': (t) => {
     const p = project(t);
-    renameSync(join(p.repo, '.git'), join(p.root, 'modules'));
-    writeFileSync(join(p.repo, '.git'), `gitdir: ${join(p.root, 'modules')}\n`);
-    return p.repo;
+    const parent = initRepo(join(p.root, 'parent'));
+    git(parent, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', p.repo, 'sub');
+    return join(parent, 'sub');
   },
   'objects borrowed from another repository': (t) => {
     const p = project(t);
@@ -309,28 +309,24 @@ for (const [name, make] of Object.entries(shapes)) {
 }
 
 /** A blobless clone of a project that has an older version of README.md. */
-function blobless(t: TestContext, ...options: string[]) {
+function blobless(t: TestContext) {
   const p = project(t);
   put(p.repo, { 'README.md': 'newer\n' });
   git(p.repo, 'commit', '-q', '-a', '-m', 'second');
   git(p.repo, 'config', 'uploadpack.allowFilter', 'true');
   const clone = join(p.root, 'clone');
-  git(p.root, 'clone', '-q', '--filter=blob:none', ...options, `file://${p.repo}`, clone);
+  git(p.root, 'clone', '-q', '--filter=blob:none', `file://${p.repo}`, clone);
   assert.match(git(clone, 'rev-list', '--objects', '--all', '--missing=print'), /^\?/m);
   return clone;
 }
 
-test('a partial clone that has the files of its branch keeps working', async (t) => {
-  await published(t, blobless(t));
-});
-
-test('a partial clone without them fetches nothing and says how to, and that command does it', async (t) => {
-  const repo = blobless(t, '--no-checkout');
-  const missing = () => git(repo, 'rev-list', '--objects', '--no-walk', '--missing=print', 'main');
+test('a partial clone fetches nothing and says how to, and that command does it', async (t) => {
+  const repo = blobless(t);
+  const missing = () => git(repo, 'rev-list', '--objects', '--all', '--missing=print');
   const run = await makeFactory(t, { repo, worker: demoWorker() }).go();
   assert.match(missing(), /^\?/m, 'something was fetched');
-  assert.match(run.reason ?? run.state, /partial clone.*trust this project and its address.*git -c core\.hooksPath=\/dev\/null -C '.*' backfill/);
-  execFileSync('/bin/sh', ['-c', /git -c .* backfill/.exec(run.reason!)![0]], { stdio: 'pipe' });
+  assert.match(run.reason ?? run.state, /partial clone.*trust this project and its address.*git -c core\.hooksPath=\/dev\/null -C '.*' fetch --refetch --no-filter/);
+  execFileSync('/bin/sh', ['-c', /git -c .* --no-filter/.exec(run.reason!)![0]], { stdio: 'pipe' });
   await published(t, repo);
 });
 

@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { basename, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { run } from './process.ts';
 
 /** Characters of diff that are reviewed or shown. */
 export const DIFF_LIMIT = 1_000_000;
 const TIMEOUT_MS = 120_000;
+/** The first fetch of a large project takes long. */
+const FETCH_TIMEOUT_MS = 30 * 60_000;
 
 /** For every git we start, and every git a tool starts: it fetches nothing and waits for nobody. */
 export const LOCKED_ENV = {
@@ -32,13 +34,21 @@ const identity = {
 const OFF = [
   'core.hooksPath=/dev/null', 'core.fsmonitor=false', 'commit.gpgsign=false', 'gc.auto=0', 'maintenance.auto=false',
   'submodule.recurse=false',
+  // A graph file can say that a commit has another tree than it has.
+  'core.commitGraph=false',
 ].flatMap((setting) => ['-c', setting]);
 
-function exec(cwd: string, args: string[], signal?: AbortSignal, maxStdout?: number) {
+/** Faults that old projects really have and that put neither content nor names in doubt. */
+const OLD_FAULTS = [
+  'zeroPaddedFilemode', 'badFilemode', 'badDate', 'badDateOverflow', 'badTimezone', 'zeroPaddedDate', 'missingSpaceBeforeDate',
+  'badEmail', 'badName', 'missingEmail', 'missingNameBeforeEmail', 'missingSpaceBeforeEmail', 'multipleAuthors', 'nulInCommit',
+];
+
+function exec(cwd: string, args: string[], signal?: AbortSignal, maxStdout?: number, more?: { env?: Record<string, string>; input?: string; ms?: number }) {
   const command = ['git', '--no-pager', ...OFF, ...args];
-  const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(more?.ms ?? TIMEOUT_MS);
   const either = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  return run(command, { cwd, env: identity, keepStdout: true, maxStdout, signal: either });
+  return run(command, { cwd, env: { ...identity, ...more?.env }, input: more?.input, keepStdout: true, maxStdout, signal: either });
 }
 
 async function must(cwd: string, args: string[], signal?: AbortSignal): Promise<string> {
@@ -63,10 +73,11 @@ const clean = (text: string): string => text.replace(/[^\x20-\x7e]/g, '?').slice
 
 /**
  * The factory's own repository for one project. All copies, run branches, diffs and commits live in it, so
- * that no setting of the project is ever read while working on them. It borrows the project's objects.
+ * that no setting of the project is ever read while working on them. Every object in it arrived by a fetch
+ * or by our own git, so it is named by what it holds.
  */
 export interface Repo {
-  /** The top folder of the user's project. Only `rev-parse` and, at publishing, `update-ref` run there. */
+  /** The top folder of the user's project. Only `rev-parse`, `upload-pack` and, at publishing, `update-ref` run there. */
   project: string;
   /** Our bare repository. Only we write its settings. */
   git: string;
@@ -83,37 +94,162 @@ async function tip(cwd: string, args: string[], ref: string, signal?: AbortSigna
   return found.exitCode === 0 ? found.stdout.trim() : undefined;
 }
 
-/** A shallow project's cut history is cut in ours too. Only a real file is read: it could be a link to anything. */
-function takeShallow(repo: Repo): void {
-  const from = join(repo.common, 'shallow');
-  const to = join(repo.git, 'shallow');
-  if (lstatSync(from, { throwIfNoEntry: false })?.isFile()) {
-    // Another run's git may be reading it.
-    copyFileSync(from, `${to}.new`);
-    renameSync(`${to}.new`, to);
-  } else rmSync(to, { force: true });
+const realOrNothing = (path: string): string | undefined => {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Publishing writes into the project's git folder, so the project must not name another repository's: a
+ * `.git` file is accepted only as git makes it for a linked worktree or a submodule.
+ */
+async function assertOwnGitFolder(project: string): Promise<void> {
+  const dot = lstatSync(join(project, '.git'), { throwIfNoEntry: false });
+  const gitDir = realpathSync.native(await line(project, ['rev-parse', '--absolute-git-dir']));
+  const here = realpathSync.native(project);
+  const redirected = existsSync(join(gitDir, 'commondir'));
+  // No `.git`: the project is a bare repository.
+  if ((!dot || dot.isDirectory()) && !redirected) return;
+  if (dot?.isFile()) {
+    if (redirected) {
+      const back = readFileSync(join(gitDir, 'gitdir'), 'utf8').replace(/\n$/, '');
+      const common = realpathSync.native(await line(project, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
+      if (dirname(gitDir) === join(common, 'worktrees') && realOrNothing(resolve(gitDir, back)) === join(here, '.git')) return;
+    } else {
+      for (let above = dirname(here); above !== dirname(above); above = dirname(above)) {
+        if (gitDir.startsWith(join(above, '.git', 'modules') + sep)) return;
+      }
+    }
+  }
+  throw new Error(`the project's .git leads to a git folder that is not its own: ${gitDir}`);
+}
+
+/** Whether there is a link, or something else than folders and files, where git-lfs would keep files. */
+function hasLinks(path: string): boolean {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat || stat.isFile()) return false;
+  return !stat.isDirectory() || readdirSync(path).some((name) => hasLinks(join(path, name)));
+}
+
+/** The project's own `info/attributes` and `info/exclude`, so that the copies ignore and filter what it does. */
+function takeInfo(common: string, git: string): void {
+  mkdirSync(join(git, 'info'));
+  for (const name of ['attributes', 'exclude']) {
+    const from = join(common, 'info', name);
+    const stat = lstatSync(from, { throwIfNoEntry: false });
+    if (!stat) continue;
+    if (!lstatSync(dirname(from)).isDirectory() || !stat.isFile() || stat.size > 1_000_000) {
+      throw new Error(`the project's info/${name} must be a plain file of at most 1 MB`);
+    }
+    copyFileSync(from, join(git, 'info', name));
+  }
 }
 
 /** Makes our repository for the project, or writes its settings anew. Branches and commits in it stay. */
 export async function openRepo(project: string, dataDir: string): Promise<Repo> {
+  await assertOwnGitFolder(project);
+  if (await tip(project, [], 'refs/heads/factory')) {
+    throw new Error('the project has a branch called "factory", so no branch factory/<run> can be made in it: rename it');
+  }
   const common = await line(project, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const format = await line(project, ['rev-parse', '--show-object-format']);
   const name = createHash('sha256').update(realpathSync.native(project)).digest('hex').slice(0, 16);
   const repo = { project, common, git: join(resolve(dataDir), 'git', `${name}.git`) };
   mkdirSync(repo.git, { recursive: true });
   // Without these `init` starts them over.
-  for (const made of ['config', 'HEAD', 'info']) rmSync(join(repo.git, made), { recursive: true, force: true });
+  for (const made of ['config', 'HEAD', 'info', 'objects/info/alternates']) rmSync(join(repo.git, made), { recursive: true, force: true });
   await must(repo.git, ['init', '-q', '--bare', '--template=', `--object-format=${format}`, repo.git]);
-  // git-lfs keeps the large files where the user's are, and asks no address for more, whatever `.lfsconfig` says.
-  await must(repo.git, ours(repo, 'config', 'lfs.storage', join(common, 'lfs')));
+  takeInfo(common, repo.git);
+  // git-lfs finds the large files the project has, and asks no address for more, whatever `.lfsconfig` says.
+  const large = join(common, 'lfs');
+  if (!hasLinks(large)) await must(repo.git, ours(repo, 'config', 'lfs.storage', large));
   await must(repo.git, ours(repo, 'config', 'lfs.url', 'none://the-factory-fetches-nothing'));
-  const objects = join(common, 'objects');
-  mkdirSync(join(repo.git, 'objects/info'), { recursive: true });
-  // One path to a line, read as it stands; only a line break needs git's quoted form.
-  const borrowed = objects.includes('\n') ? `"${objects.replace(/[\\"]/g, '\\$&').replaceAll('\n', '\\n')}"` : objects;
-  writeFileSync(join(repo.git, 'objects/info/alternates'), `${borrowed}\n`);
-  takeShallow(repo);
   return repo;
+}
+
+const hasCommit = async (repo: Repo, sha: string) => (await exec(repo.git, ours(repo, 'cat-file', '-e', `${sha}^{commit}`))).exitCode === 0;
+
+/** git names every object it receives by what it holds, and checks that nothing is missing. */
+async function fetchFrom(repo: Repo, args: string[], signal?: AbortSignal): Promise<void> {
+  const checked = ['-c', 'fetch.fsckObjects=true', ...OLD_FAULTS.flatMap((fault) => ['-c', `fetch.fsck.${fault}=ignore`])];
+  // git hands none of our settings to the program that reads the project, and its graph file may lie too.
+  const upload = '--upload-pack=git -c core.commitGraph=false upload-pack';
+  const command = ['fetch', '-q', upload, '--no-write-fetch-head', '--no-recurse-submodules', '--update-shallow', ...args];
+  const env = {
+    // The one command that may use an address, and only a path on this computer.
+    GIT_ALLOW_PROTOCOL: 'file',
+    // The path means itself: a shorter `url.*.insteadOf` of the user's must not send it elsewhere.
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `url.${repo.project}.insteadOf`,
+    GIT_CONFIG_VALUE_0: repo.project,
+  };
+  const result = await exec(repo.git, [...checked, ...ours(repo, ...command)], signal, undefined, { env, ms: FETCH_TIMEOUT_MS });
+  if (result.exitCode !== 0) throw new Error(`git fetch from the project failed: ${result.log.trim()}`);
+}
+
+/** One fetch at a time. Cancel ends a running one, and one that still waits for its turn. */
+function fetching<T>(repo: Repo, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+  let begun = false;
+  const turn = inTurn(`${repo.git} fetch`, () => {
+    signal?.throwIfAborted();
+    begun = true;
+    return work();
+  });
+  return new Promise((resolve, reject) => {
+    const give = () => void (begun || reject(signal!.reason));
+    signal?.addEventListener('abort', give, { once: true });
+    turn.then(resolve, reject).finally(() => signal?.removeEventListener('abort', give));
+  });
+}
+
+/** The project's branches, tags and remotes into ours, under the same names. */
+async function fetchAll(repo: Repo, signal?: AbortSignal): Promise<void> {
+  // Our own run branches are not the project's to change or to remove.
+  const own = ['^refs/heads/factory', '^refs/heads/factory/*'];
+  const same = ['heads', 'tags', 'remotes'].map((kind) => `+refs/${kind}/*:refs/${kind}/*`);
+  await fetchFrom(repo, ['--prune', repo.project, ...same, ...own], signal);
+}
+
+/** The commit a new run starts from: the base branch as it is in our repository after a fetch. */
+export function takeBase(repo: Repo, baseBranch: string, signal?: AbortSignal): Promise<string> {
+  return fetching(repo, signal, async () => {
+    await fetchAll(repo, signal);
+    return line(repo.git, ours(repo, 'rev-parse', '--verify', `refs/heads/${baseBranch}^{commit}`));
+  });
+}
+
+/**
+ * Brings what a run works on into our repository: for a run without a commit what the project has now, and
+ * for a run whose branch we do not have, that branch too.
+ */
+export function takeIn(
+  repo: Repo,
+  { branch, baseSha, headSha }: { branch: string; baseSha: string; headSha: string | null },
+  signal?: AbortSignal,
+): Promise<void> {
+  const ref = `refs/heads/${branch}`;
+  return fetching(repo, signal, async () => {
+    if (headSha && (await tip(repo.git, ours(repo), ref)) && (await hasCommit(repo, headSha))) return;
+    try {
+      await fetchAll(repo, signal);
+      // A run from before the factory had a repository of its own has its branch in the project.
+      if (headSha && !(await tip(repo.git, ours(repo), ref)) && (await tip(repo.project, [], ref))) {
+        await fetchFrom(repo, [repo.project, `${ref}:${ref}`], signal);
+      }
+    } catch (error) {
+      const packs = join(repo.common, 'objects/pack');
+      if (!(error instanceof Error) || !existsSync(packs) || !readdirSync(packs).some((name) => name.endsWith('.promisor'))) throw error;
+      throw new Error(
+        'the project is a partial clone and lacks files, and the factory downloads nothing. ' +
+          'Only if you trust this project and its address, fetch them once yourself: ' +
+          `git -c core.hooksPath=/dev/null -C '${repo.project.replaceAll("'", "'\\''")}' fetch --refetch --no-filter\n${error.message}`,
+      );
+    }
+    if (!(await hasCommit(repo, baseSha))) throw new Error(`the run's base commit ${baseSha} is not in the project any more`);
+  });
 }
 
 /** `cut`: the diff was longer than DIFF_LIMIT and `text` is only its start. */
@@ -160,6 +296,33 @@ export async function headSha(repo: Repo, path: string, signal?: AbortSignal): P
 }
 
 /**
+ * A file that the project says goes through a filter, which our git does not have, would be stored as it
+ * is: a secret that git-crypt keeps in the project would be published in clear. The base's attributes count
+ * too, so that a build cannot take the rule away.
+ */
+async function assertKnownFilters(repo: Repo, path: string, at: string[], baseSha: string, signal?: AbortSignal): Promise<void> {
+  const listed = ['diff', '--no-ext-diff', '--no-textconv', '--cached', '--name-only', '-z', '--no-renames', '--diff-filter=d', baseSha, '--'];
+  const changed = await must(path, [...at, ...listed], signal);
+  if (!changed) return;
+  for (const source of [[], [`--source=${baseSha}`]]) {
+    const result = await exec(path, [...at, 'check-attr', '-z', '--stdin', ...source, 'filter'], signal, undefined, { input: changed });
+    if (result.exitCode !== 0) throw new Error(`git check-attr failed: ${result.log.trim()}`);
+    // Triples of path, attribute and value.
+    const fields = result.stdout.split('\0');
+    for (let i = 0; i + 2 < fields.length; i += 3) {
+      const filter = fields[i + 2]!;
+      if (['unspecified', 'unset', 'set'].includes(filter)) continue;
+      const known = await exec(repo.git, ours(repo, 'config', '--get-regexp', `^filter\\.${filter.replace(/\W/g, '\\$&')}\\.(clean|process)$`), signal);
+      if (known.exitCode === 0) continue;
+      throw new Error(
+        `the build changed ${clean(fields[i]!)}, which the project sends through the filter "${clean(filter)}": ` +
+          'set that filter up in your own git settings, or the file would be stored as it is',
+      );
+    }
+  }
+}
+
+/**
  * Commits what the build left. The copy must still be on `branch`, and nothing since `baseSha`
  * may have added a nested repository.
  */
@@ -182,6 +345,7 @@ export async function commitAll(
     }
   }
   await must(path, [...at, 'add', '-A'], signal);
+  await assertKnownFilters(repo, path, at, baseSha, signal);
   // Against baseSha, not HEAD: a worker may have committed by itself.
   const raw = await must(path, [...at, 'diff', '--no-ext-diff', '--no-textconv', '--cached', '--raw', '-z', '--no-renames', '--ignore-submodules=none', baseSha, '--'], signal);
   // Pairs of ":oldmode newmode oldsha newsha status" and path.
@@ -238,44 +402,28 @@ export async function addCopy(
 ): Promise<string> {
   assertFolderOrMissing(runFolder);
   mkdirSync(runFolder, { recursive: true });
-  takeShallow(repo);
   const path = join(runFolder, randomUUID());
   let target: string[];
-  let commit: string;
   if ('sha' in at) {
-    commit = at.sha;
     target = ['--detach', path, at.sha];
   } else {
-    const ref = `refs/heads/${at.branch}`;
-    const known = await tip(repo.git, ours(repo), ref, signal);
-    // A run from before the factory had a repository of its own has its branch in the project.
-    commit = known ?? (await tip(repo.project, [], ref, signal)) ?? at.baseSha;
+    const known = await tip(repo.git, ours(repo), `refs/heads/${at.branch}`, signal);
     // -f: an earlier copy that could not be deleted may still hold the branch.
-    target = known ? ['-f', path, at.branch] : ['-b', at.branch, path, commit];
+    target = known ? ['-f', path, at.branch] : ['-b', at.branch, path, at.baseSha];
   }
-  try {
-    await inTurn(repo.git, () => must(repo.git, ours(repo, 'worktree', 'add', '-q', ...target), signal));
-  } catch (error) {
-    if (!(error instanceof Error) || !(await lacksObjects(repo, commit, signal))) throw error;
-    throw new Error(
-      'the project is a partial clone and lacks files that the copy needs, and the factory fetches nothing. ' +
-        'Only if you trust this project and its address, fetch them once yourself, with the base branch checked out: ' +
-        `git -c core.hooksPath=/dev/null -C '${repo.project.replaceAll("'", "'\\''")}' backfill\n${error.message}`,
-    );
-  }
+  await inTurn(repo.git, () => must(repo.git, ours(repo, 'worktree', 'add', '-q', ...target), signal));
   if ('branch' in at) {
     // A tool that writes files only cannot then fill a submodule's folder with a repository of its own.
-    for (const submodule of await submodules(path, inWorktree(repo, path), signal)) chmodSync(join(path, submodule), 0o555);
+    const inside = realpathSync.native(path) + sep;
+    for (const submodule of await submodules(path, inWorktree(repo, path), signal)) {
+      const folder = join(path, submodule);
+      // The names can lead through a link, out of the copy.
+      if (lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() && realpathSync.native(folder).startsWith(inside)) {
+        chmodSync(folder, 0o555);
+      }
+    }
   }
   return path;
-}
-
-/** Whether this is a partial clone without all of the files of `commit`. */
-async function lacksObjects(repo: Repo, commit: string, signal?: AbortSignal): Promise<boolean> {
-  const packs = join(repo.common, 'objects/pack');
-  if (!existsSync(packs) || !readdirSync(packs).some((name) => name.endsWith('.promisor'))) return false;
-  const listed = await exec(repo.git, ours(repo, 'rev-list', '--objects', '--no-walk', '--missing=print', commit, '--'), signal);
-  return /^\?/m.test(listed.stdout);
 }
 
 /**
@@ -284,6 +432,10 @@ async function lacksObjects(repo: Repo, commit: string, signal?: AbortSignal): P
  */
 async function assertNoRefHook(project: string, signal?: AbortSignal): Promise<void> {
   const listed = await exec(project, ['config', '--show-scope', '-z', '--get-regexp', '^hook\\..*\\.(command|event)$'], signal);
+  // 1: there is none. Anything else than a whole list could hide one.
+  if (listed.exitCode !== 0 && listed.exitCode !== 1) {
+    throw new Error(`the project's git settings cannot be read, so no branch is created in it: ${clean(listed.log.trim())}`);
+  }
   // Pairs of scope and "name\nvalue".
   const fields = listed.stdout.split('\0');
   const settings = [];
@@ -301,6 +453,17 @@ async function assertNoRefHook(project: string, signal?: AbortSignal): Promise<v
   }
 }
 
+/** Where publishing writes, a link would lead it out of the project. */
+function assertNoLinks(common: string, ref: string): void {
+  const folders = ['objects', 'objects/pack', 'refs', 'refs/heads', dirname(ref), 'logs', 'logs/refs', 'logs/refs/heads', `logs/${dirname(ref)}`];
+  for (const [names, is] of [[[...folders, 'reftable'], 'isDirectory'], [[ref, `logs/${ref}`], 'isFile']] as const) {
+    for (const name of names) {
+      const stat = lstatSync(join(common, name), { throwIfNoEntry: false });
+      if (stat && !stat[is]()) throw new Error(`nothing is published: ${join(common, name)} in the project is a link, or not what git makes there`);
+    }
+  }
+}
+
 /**
  * Brings the approved commit into the project, as the branch `branch`. The new objects go in with our
  * settings, not the project's; only the branch is made by git in the project.
@@ -311,14 +474,14 @@ export async function publish(
   signal?: AbortSignal,
 ): Promise<void> {
   const ref = `refs/heads/${branch}`;
-  // A run from before the factory had a repository of its own has its branch in the project.
-  const at = (await tip(repo.git, ours(repo), ref, signal)) ?? (await tip(repo.project, [], ref, signal));
-  if (at !== sha) throw new Error(`${branch} no longer points at the approved commit`);
+  if ((await tip(repo.git, ours(repo), ref, signal)) !== sha) throw new Error(`${branch} no longer points at the approved commit`);
+  await assertOwnGitFolder(repo.project);
+  assertNoLinks(repo.common, ref);
   await assertNoRefHook(repo.project, signal);
   // When the first fails, the pack is cut short and the second refuses it.
   const script =
     'git --git-dir="$1" pack-objects --revs --stdout -q --thin |\n' +
-    'GIT_OBJECT_DIRECTORY="$2" git --git-dir="$1" index-pack --stdin --fix-thin --strict';
+    `GIT_OBJECT_DIRECTORY="$2" git --git-dir="$1" index-pack --stdin --fix-thin --strict=${OLD_FAULTS.map((fault) => `${fault}=ignore`)}`;
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   const moved = await run(['/bin/sh', '-c', script, 'sh', repo.git, join(repo.common, 'objects')], {
     cwd: repo.git,

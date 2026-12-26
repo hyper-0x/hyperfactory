@@ -7,7 +7,7 @@ import { transition } from '../src/core/machine.ts';
 import { createEngine } from '../src/engine/engine.ts';
 import { demoWorker } from '../src/engine/demo-worker.ts';
 import { openStore } from '../src/store/store.ts';
-import { openRepo } from '../src/engine/git.ts';
+import { openRepo, takeBase } from '../src/engine/git.ts';
 import { makeFactory } from './factory.ts';
 import { cleanup, dirty, git, goodReview, human, initRepo, makeWorker, pinned, put, script, sh, system, tempDir, types, userState, ownGit } from './helpers.ts';
 
@@ -318,7 +318,9 @@ describe('restart', () => {
   test('a branch or folder left by a crash just before the start was saved does not block the run', async (t) => {
     const f = makeFactory(t);
     const run = f.store.createRun({ title: 't', description: '' }, new Date().toISOString());
-    const own = (await openRepo(f.repo, f.dataDir)).git;
+    const opened = await openRepo(f.repo, f.dataDir);
+    await takeBase(opened, 'main');
+    const own = opened.git;
     git(own, 'worktree', 'add', '-q', '-b', `factory/${run.id}`, join(f.dataDir, 'worktrees', run.id, 'old-copy'), git(f.repo, 'rev-parse', 'main'));
     await f.engine.start();
     await f.engine.idle();

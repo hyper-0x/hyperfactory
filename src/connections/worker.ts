@@ -124,10 +124,10 @@ export function connectedWorker(deps: {
       }
       let { command } = call;
       const env: Record<string, string> = { ...toolEnv(places), ...call.env, ...GIT_SETTINGS, TMPDIR: temporary };
+      const gitDir = gitFolder(worktreePath);
       // Outside our sandbox a tool's git must not follow the copy's `.git`, which the tool can rewrite. Inside
       // it, a shell's own repositories must stay its own.
-      const gitDir = tool.wrap ? undefined : gitFolder(worktreePath);
-      if (gitDir) Object.assign(env, { GIT_DIR: gitDir, GIT_WORK_TREE: worktreePath });
+      if (gitDir && !tool.wrap) Object.assign(env, { GIT_DIR: gitDir, GIT_WORK_TREE: worktreePath });
       if (tool.wrap) {
         // The tool's home is new with every stage: nothing it writes there reaches the user or a later stage.
         env.HOME = join(stateDir, 'home');
@@ -135,7 +135,8 @@ export function connectedWorker(deps: {
         for (const { at, file } of call.signInFiles) symlinkSync(file, join(stateDir, at));
         command = sandboxed(command, {
           writable: [...(mode === 'build' ? [worktreePath] : []), stateDir],
-          readable: [worktreePath, ...programFolders([path, process.execPath], realpathSync.native(homedir()))],
+          // The factory's repository, which the copy's git reads; the rest of the data folder stays closed.
+          readable: [worktreePath, ...(gitDir ? [dirname(dirname(gitDir))] : []), ...programFolders([path, process.execPath], realpathSync.native(homedir()))],
           replaceable: call.signInFiles.map((signIn) => signIn.file),
           closed: [places.dataDir],
           network: 'internet',

@@ -3,13 +3,14 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { addCopy, forgetLostCopies, openRepo, removeCopy } from '../src/engine/git.ts';
+import { addCopy, forgetLostCopies, openRepo, removeCopy, takeBase } from '../src/engine/git.ts';
 import { git, initRepo, tempDir } from './helpers.ts';
 
 test('after a crash, copies of ours that are gone are unregistered and live ones stay', async (t) => {
   const root = tempDir(t);
   const repo = initRepo(join(root, 'repo'));
   const own = await openRepo(repo, join(root, 'data'));
+  await takeBase(own, 'main');
   const folder = join(root, 'worktrees');
   mkdirSync(folder);
   const baseSha = String(git(repo, 'rev-parse', 'HEAD')).trim();
@@ -27,6 +28,7 @@ test('copies of one repository are made and removed one at a time: git fails on 
   const repo = initRepo(join(root, 'repo'));
   const sha = String(git(repo, 'rev-parse', 'HEAD')).trim();
   const own = await openRepo(repo, join(root, 'data'));
+  await takeBase(own, 'main');
   // A git that notes when each `worktree` command starts and ends, and takes its time.
   const real = execFileSync('/bin/sh', ['-c', 'command -v git']).toString().trim();
   const bin = join(root, 'bin');

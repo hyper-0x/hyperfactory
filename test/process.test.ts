@@ -112,7 +112,8 @@ const DEATH_MS = 6000;
 
 describe('SIGKILL of the factory', () => {
   async function killed(t: TestContext, child: ReturnType<typeof startFactory>, word: string, count: number) {
-    await eventually(`${count} processes run`, 60_000, () => withMarker(word).length >= count);
+    // The factory's own command line holds the word too: its setting names the check or the program.
+    await eventually(`${count} processes run`, 60_000, () => withMarker(word).filter((pid) => pid !== child.pid).length >= count);
     const below = descendants(child.pid!);
     assert.ok(below.length > count, 'the children and a helper');
     child.kill('SIGKILL');
