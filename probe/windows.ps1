@@ -3,8 +3,9 @@ function Step($n,$f){ "## $n"; $w=[Diagnostics.Stopwatch]::StartNew(); & $f; "  
 $dir="C:\hf"; mkdir $dir | Out-Null; $D='hf-trial'
 Step 'this machine' { (Get-CimInstance Win32_OperatingSystem).Caption; wsl --version; wsl --status; wsl --list --verbose
  Get-WindowsOptionalFeature -Online | Where-Object FeatureName -in 'Microsoft-Windows-Subsystem-Linux','VirtualMachinePlatform','HypervisorPlatform' | ForEach-Object { "$($_.FeatureName) $($_.State)" }; "hypervisor $((Get-CimInstance Win32_ComputerSystem).HypervisorPresent)" }
-Step 'downloads' { curl.exe -sSfL -o "$dir\ubuntu.tar.gz" https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz; curl.exe -sSfL -o "$dir\node.tar.xz" https://nodejs.org/dist/v26.6.0/node-v26.6.0-linux-x64.tar.xz
- foreach($x in @('ubuntu.tar.gz','e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86'),@('node.tar.xz','e53a8c8ca2ee7135de38e63859bd4f43002ae2d222f5b3a98ac1945db9f544bb')){ if((Get-FileHash "$dir\$($x[0])").Hash -ne $x[1]){ "CHECKSUM WRONG $($x[0])"; exit 1 }; "$($x[0]) $([int]((Get-Item "$dir\$($x[0])").Length/1MB)) MB, checksum right" } }
+$debian = $env:MACHINE -ne '1'; if($debian){ $img='https://salsa.debian.org/debian/WSL/-/jobs/9606244/artifacts/raw/Debian_WSL_AMD64_v1.26.0.0.wsl'; $sum='5ec7dc68216e75d1d4d4761474e99d8461a98d316537110314b137122a879e0f' } else { $img='https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz'; $sum='e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86' }; "base: $img"
+Step 'downloads' { curl.exe -sSfL -o "$dir\ubuntu.tar.gz" $img; curl.exe -sSfL -o "$dir\node.tar.xz" https://nodejs.org/dist/v26.6.0/node-v26.6.0-linux-x64.tar.xz
+ foreach($x in @('ubuntu.tar.gz',$sum),@('node.tar.xz','e53a8c8ca2ee7135de38e63859bd4f43002ae2d222f5b3a98ac1945db9f544bb')){ if((Get-FileHash "$dir\$($x[0])").Hash -ne $x[1]){ "CHECKSUM WRONG $($x[0])"; exit 1 }; "$($x[0]) $([int]((Get-Item "$dir\$($x[0])").Length/1MB)) MB, checksum right" } }
 Copy-Item -Recurse probe "$dir\probe"; Copy-Item C:\Windows\System32\hostname.exe "$dir\brought.exe"
 mkdir "$env:USERPROFILE\.ssh" -Force | Out-Null; 'WINDOWS-SECRET'>"$env:USERPROFILE\.ssh\hf"
 Step 'import, version 2' { wsl --import $D "$dir\disk" "$dir\ubuntu.tar.gz" --version 2; "exit $LASTEXITCODE"; if($LASTEXITCODE){ 'START FAILED, second try'; wsl --shutdown; wsl --import $D "$dir\disk" "$dir\ubuntu.tar.gz" --version 2; "exit $LASTEXITCODE" } }
@@ -26,15 +27,12 @@ $u=$env:USERPROFILE.Replace('C:','/mnt/c').Replace('\','/')
 $at=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@{ips=$ips;secret="$u/.ssh/hf";novsock=($env:MACHINE -eq '2')}|ConvertTo-Json -Compress)))
 function L($mode,$more=''){ wsl -d $D --cd / --exec env SERVICE=/opt/service node --disable-warning=ExperimentalWarning /opt/wsl-trial.ts $mode $more }
 Step 'self-test of our Linux version' { L 'self-test' }
-switch($env:MACHINE){
- '1' { Step 'getting out, only from the sandbox' { L 'acts-in' $at } }
- '2' { Step 'getting out, without the sandbox but no direct link to the host' { L 'acts-out' $at } }
- '3' { Step 'only the direct link to the host, without the sandbox' { wsl -d $D --exec python3 -c "import socket;s=socket.socket(socket.AF_VSOCK,socket.SOCK_STREAM);s.connect((2,50000));print('connected')" } }
- '4' { 'only our tests' } }
+wsl -d $D --exec cat /etc/os-release | Select-Object -First 1
+Step 'getting out, from the sandbox' { L 'acts-in' $at }
 Step 'normal work' { L 'work' }
-Step 'our own Linux sandbox tests' { wsl -d $D -u root --exec sh -c 'apt-get install -y -qq --no-install-recommends gcc libc6-dev curl procps >/dev/null 2>&1; mkdir -p /srv/factory-tests; chown factory /srv/factory-tests'
- wsl -d $D --cd /opt/service --exec sh -c 'TMPDIR=/srv/factory-tests node --test test/sandbox-linux.test.ts test/hostile-check.test.ts test/sandbox.test.ts test/attacks-linux.test.ts test/hostile-worker.test.ts test/engine.test.ts > ~/tests.log 2>&1; grep -E "^ *(✖|ℹ (tests|pass|fail|skipped))|actual:|expected:" ~/tests.log | head -60' }
-if($env:MACHINE -eq '4'){ wsl --terminate $D | Out-Null; 'after our tests: ' + (wsl -d $D --exec echo on 2>&1 | Out-String).Trim() }
+Step 'our own Linux sandbox tests' { wsl -d $D -u root --exec sh -c 'apt-get install -y -qq --no-install-recommends gcc libc6-dev curl procps python3 cron at >/dev/null 2>&1; mkdir -p /srv/factory-tests; chown factory /srv/factory-tests'
+ wsl -d $D --cd /opt/service --exec sh -c 'TMPDIR=/srv/factory-tests node --test test/sandbox-linux.test.ts test/hostile-check.test.ts test/sandbox.test.ts test/attacks-linux.test.ts test/hostile-worker.test.ts test/engine.test.ts test/engine-steps.test.ts test/main.test.ts test/process.test.ts test/server.test.ts > ~/tests.log 2>&1; grep -E "^ *(✖|ℹ (tests|pass|fail|skipped))|actual:|expected:" ~/tests.log | head -60' }
+wsl --terminate $D | Out-Null; 'after our tests: ' + (wsl -d $D --exec echo on 2>&1 | Out-String).Trim()
 Step 'ends when the Windows side is killed' {
   $psi=[Diagnostics.ProcessStartInfo]::new('wsl.exe',"-d $D --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts long"); $psi.RedirectStandardInput=$true; $p=[Diagnostics.Process]::Start($psi); Start-Sleep 5; L 'left'; Stop-Process -Id $p.Id -Force; Start-Sleep 1; '   1 s later:'; L 'left' }
 Step 'the window reaches a service inside by 127.0.0.1' { $j=Start-Job { wsl -d hf-trial --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts serve 2>&1 }; Start-Sleep 5; curl.exe -s -m 5 http://127.0.0.1:4600; "curl $LASTEXITCODE"; Receive-Job $j | Select-Object -First 3; Stop-Job $j }

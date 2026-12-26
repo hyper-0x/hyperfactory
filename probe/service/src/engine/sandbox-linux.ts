@@ -114,14 +114,16 @@ function real(path: string): string {
   }
 }
 
-/** False also where it cannot be looked at: a closed folder on the way, a server that is gone. */
-function isFolder(path: string): boolean {
+/** Null for anything else, and where it cannot be looked at: a closed folder on the way, a server that is gone. */
+function kind(path: string): 'folder' | 'file' | null {
   try {
-    return statSync(path).isDirectory();
+    const stat = statSync(path);
+    return stat.isDirectory() ? 'folder' : stat.isFile() ? 'file' : null;
   } catch {
-    return false;
+    return null;
   }
 }
+const isFolder = (path: string) => kind(path) === 'folder';
 
 /** The user's home folder, by the environment and by the system's own list. */
 function homes(): string[] {
@@ -162,23 +164,30 @@ function writableByUs(path: string): boolean {
 
 const outermost = (paths: string[]) => paths.filter((path, i) => paths.indexOf(path) === i && !paths.some((other) => other !== path && within(path, other)));
 
-/** Folders of other repositories from which this one borrows objects (`git clone --shared`), and those borrow in turn. */
+/** The folders of other repositories from which this one borrows objects (`git clone --shared`), and those borrow in turn. */
 function borrowed(gitFolder: string): string[] {
-  const found = [join(gitFolder, 'objects')];
-  for (const objects of found) {
-    let text = '';
-    try {
-      text = readFileSync(join(objects, 'info/alternates'), 'utf8');
-    } catch {
-      // it borrows nothing
+  const found: string[] = [];
+  let level = [real(join(gitFolder, 'objects'))];
+  const seen = new Set(level); // by where they really are: links could lead round for ever
+  for (let depth = 0; depth <= 5; depth++) { // as deep as git goes
+    const next: string[] = [];
+    for (const objects of level) {
+      const list = join(objects, 'info/alternates');
+      // A repository from elsewhere may have anything there, also a pipe that never answers.
+      if (kind(list) !== 'file' || statSync(list).size > 1_000_000) continue;
+      for (const line of readFileSync(list, 'utf8').split('\n')) {
+        const folder = resolve(objects, line);
+        const at = real(folder);
+        // Only what git itself writes there: not any folder that such a repository may name, nor behind a link.
+        if (!line || basename(at) !== 'objects' || seen.has(at)) continue;
+        seen.add(at);
+        next.push(at);
+        found.push(folder);
+      }
     }
-    for (const line of text.split('\n')) {
-      const folder = resolve(objects, line);
-      // Only what git itself writes there: not any folder that a repository from elsewhere may name.
-      if (line && basename(folder) === 'objects' && !found.includes(folder)) found.push(folder);
-    }
+    level = next;
   }
-  return found.slice(1);
+  return found;
 }
 
 export interface Places { writable: string[]; gitFolder?: string }
@@ -191,7 +200,15 @@ function view({ writable, gitFolder }: Places, secrets: Secrets): string[] {
   const mounts = mounted();
   const kept = [...own, ...own.flatMap((home) => elsewhere(home, mounts))];
   // Whole folders: a hidden file would come back when its owner replaces it during a check.
-  const linked = secrets.paths.filter((path) => existsSync(path)).map(real).map((path) => (isFolder(path) || !writableByUs(dirname(path)) ? path : dirname(path)));
+  const linked = secrets.paths.map(real).filter(kind).map((path) => {
+    const folder = dirname(path);
+    if (isFolder(path) || !writableByUs(folder)) return path;
+    const inHome = (it: string) => kept.some((home) => within(it, home));
+    if (!inHome(folder) && [process.execPath, '/bin/sh', '/usr/bin/git'].map(real).some((program) => within(program, folder) && !inHome(program))) {
+      throw new Error(`a sign-in file leads to ${path}, and the programs that checks need are in ${folder} too, so it cannot be hidden from checks; keep that file in a folder of its own and start again`);
+    }
+    return folder;
+  });
   // Touching such a folder makes the system mount something there, and that would arrive writable. So it is not touched here.
   const automatic = mounts.filter((mount) => mount.type === 'autofs' && !within(mount.at, '/proc')).map((mount) => mount.at);
   const places = outermost([...['/run', '/tmp', '/var/tmp', '/media', '/mnt', ...secrets.moved].filter((path) => existsSync(path)).map(real), ...linked, ...kept, ...automatic]);
@@ -208,7 +225,7 @@ function view({ writable, gitFolder }: Places, secrets: Secrets): string[] {
   const back = outermost([...extra, ...[process.execPath, ...(gitFolder ? [gitFolder] : [])].map(real).filter(hidden)]);
 
   const empty = (path: string) => automatic.includes(path) || isFolder(path);
-  const bind = (kind: string) => (path: string) => [kind, path, path];
+  const bind = (how: string) => (path: string) => [how, path, path];
   return [
     ...places.flatMap((path) => (empty(path) ? ['--tmpfs', path] : ['--ro-bind', '/dev/null', path])),
     ...back.flatMap(bind('--ro-bind')),
@@ -240,13 +257,15 @@ const DIES_TOO = [SETPRIV, '--pdeathsig', 'KILL', '--'];
 // takes 1, and not 0, as "no crash program either" (man 5 core). The filter keeps a check from changing it.
 const PRLIMIT = '/usr/bin/prlimit';
 const CRASHES = [PRLIMIT, '--core=1:1'];
+/** Then it cannot be made 1. No crash file is written; for crash programs see linuxCannot. */
+const crashesOff = () => /^Max core file size +\S+ +0 /m.test(readFileSync('/proc/self/limits', 'utf8'));
 const FIRST = `${NICE} -n 0 "$@"; exit $?`;
 
 export function linuxSandbox(command: string[], places: Places, secrets: Secrets): string[] {
   version ??= bwrapVersion();
   const octal = [...filter()].map((byte) => `\\${byte.toString(8).padStart(3, '0')}`).join('');
   return [
-    ...DIES_TOO, ...CRASHES, '/bin/sh', '-c', START, octal,
+    ...DIES_TOO, ...(crashesOff() ? [] : CRASHES), '/bin/sh', '-c', START, octal,
     BWRAP, '--unshare-all', '--unshare-user', ...(version >= 8 ? ['--disable-userns'] : []), '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--as-pid-1',
     '--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', '/dev/shm', '--remount-ro', '/dev', '--proc', '/proc',
     ...view(places, secrets),
@@ -263,8 +282,10 @@ export function linuxCannot(): string | null {
   for (const [program, name] of [[SETPRIV, 'util-linux'], [PRLIMIT, 'util-linux'], [NICE, 'coreutils']] as const) {
     if (!existsSync(program)) return `${program} is missing, which the sandbox for checks needs; install the package "${name}" and start again`;
   }
-  if (/^Max core file size +\S+ +0 /m.test(readFileSync('/proc/self/limits', 'utf8'))) {
-    return 'the limit on crash files (core) is 0 for this service, and with 0 a system can still keep the memory of a check that crashes; start it with 1 or more as the hard limit, for a systemd service with "LimitCORE=1", elsewhere in /etc/security/limits.conf';
+  // systemd-coredump keeps nothing at 0, but only where it is told the limit (%c). Debian and Ubuntu tell it a fixed, huge one.
+  const pattern = readFileSync('/proc/sys/kernel/core_pattern', 'utf8').trim();
+  if (crashesOff() && pattern.startsWith('|') && !/^\|\s*\S*\/systemd-coredump\s(.*\s)?%c(\s|$)/.test(pattern)) {
+    return 'the limit on crash files (core) is 0 for this service, and with 0 the crash program of this system (in /proc/sys/kernel/core_pattern) may still keep the memory of a check that crashes; start it with 1 or more as the hard limit, for a systemd service with "LimitCORE=1", elsewhere in /etc/security/limits.conf';
   }
   return null;
 }

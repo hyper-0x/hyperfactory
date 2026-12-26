@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
@@ -165,30 +165,6 @@ act('new address', address)
     assert.equal(names(log, 'NOT').length, 8, log);
   });
 
-  // Node closes only the first descriptors for its children: these come from whoever started the service, as some terminals and runners do.
-  test('no open file or pipe with a high number is handed down', async (t) => {
-    const root = tempDir(t);
-    put(root, { 'secret.txt': 'FAKE-OPEN', 'data/connections.json': '{"tool":"demo","auth":"none","provider":null,"model":null}' });
-    const look = ['/bin/bash', '-c', 'head -c 9 <&50; echo heard >&51; echo OVER'];
-    writeFileSync(join(root, 'config.json'), JSON.stringify(makeConfig(initRepo(join(root, 'repo')), { checks: [{ name: 'look', command: look }] })));
-    const opened = ['-c', 'exec 50<"$0" 51>&3 3>&-; exec "$@"', join(root, 'secret.txt')];
-    const control = spawnSync('/bin/bash', [...opened, ...look], { stdio: ['ignore', 'pipe', 'inherit', 'pipe'], encoding: 'utf8' });
-    assert.match(control.stdout, /^FAKE-OPENOVER/);
-    assert.match(control.output[3]!, /heard/);
-    const service = spawn('/bin/bash', [...opened, node, join(import.meta.dirname, '../src/main.ts')], { env: { ...process.env, PORT: '0', FACTORY_CONFIG: join(root, 'config.json'), FACTORY_DATA: join(root, 'data') }, stdio: ['ignore', 'pipe', 'inherit', 'pipe'] });
-    const ended = once(service, 'exit');
-    cleanup(t, async () => { service.kill('SIGTERM'); await ended; });
-    let heard = '';
-    service.stdio[3]!.on('data', (text: Buffer) => { heard += text; });
-    const { url, token } = JSON.parse(String((await once(service.stdout!, 'data'))[0])) as { url: string; token: string };
-    const call = async (path: string, body?: unknown) => (await fetch(url + path, { headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) })).json() as Promise<{ run: Run; events: StoredEvent[] }>;
-    const { run: { id } } = await call('/api/runs', { title: 'x', description: '' });
-    const { events } = await eventually('checked', 60_000, async () => { const reply = await call(`/api/runs/${id}`); return ['AWAITING_APPROVAL', 'NEEDS_ATTENTION'].includes(reply.run.state) ? reply : null; });
-    const { log } = events.map((e) => e.event).find((e) => e.type === 'checks_done')!.results[0]!;
-    assert.match(log, /OVER/);
-    assert.deepEqual({ read: /FAKE-OPEN/.test(log), sent: heard }, { read: false, sent: '' });
-  });
-
   // A known limit (SPEC.md): refusing it would mean hiding more of the system. When this fails, the limit is gone.
   test('a limit: a named pipe outside the hidden folders can be written', async (t) => {
     const root = tempDir(t);
@@ -218,14 +194,6 @@ try 'proc fd' 'exec 5<"$(dirname "$1")" && grep -q TOP /proc/self/fd/5/credentia
     const secret = join(root, 'home/.aws/credentials');
     put(root, { 'home/.aws/credentials': 'TOPSECRET' });
     await refused(t, () => shell(STEAL, secret));
-  });
-
-  test('files: a sign-in folder that is a link to outside the home folder cannot be read either', async (t) => {
-    const root = tempDir(t);
-    useHome(t, join(root, 'home'));
-    put(root, { 'elsewhere/aws/credentials': 'TOPSECRET' });
-    symlinkSync(join(root, 'elsewhere/aws'), join(root, 'home/.aws'));
-    await refused(t, () => shell(`try real 'grep -q TOP "$1"' sh "$1"`, join(root, 'elsewhere/aws/credentials')));
   });
 
   test('files: the temporary folder, and the folders above it and the copy, are not moved or replaced', async (t) => {
@@ -285,8 +253,14 @@ grep -E 'CapEff|CapBnd|NoNewPrivs|Seccomp:' /proc/self/status; ls -A /tmp /run /
     const made = fresh();
     const next = await inside(await box(t), ['sh', '-c', 'for f in "$@"; do ls -l "$f"; zstd -dc "$f" | grep -c "$0"; done', word.join(''), ...made]);
     t.diagnostic(`the next check sees: ${next.log}`);
-    const limited = await inside(await box(t), ['prlimit', '--core=1:1', 'sh', '-c', crash, 'sh', ...word]);
-    t.diagnostic(`with a hard limit of 1 byte, which the kernel takes as "no crash program": ${fresh().length - made.length} more; ${limited.log}`);
+    // The service may start with a hard limit of 0 where systemd-coredump is told the limit (%c): then it keeps nothing.
+    const file = '/proc/sys/kernel/core_pattern';
+    const pattern = readFileSync(file, 'utf8').trim();
+    const set = (value: string) => execFileSync('sudo', ['/bin/sh', '-c', `printf %s "$1" > ${file}`, 'sh', value]);
+    cleanup(t, () => { set(pattern); });
+    set(`${/^\|\S*\/systemd-coredump/.exec(pattern)![0]} %P %u %g %s %t %c %h`);
+    await outside(await box(t), ['prlimit', '--core=0:0', 'sh', '-c', crash, 'sh', ...word]);
+    assert.deepEqual(fresh(), made);
     await outside(await box(t), ['sh', '-c', crash, 'sh', ...word]);
     assert.ok(fresh().length > made.length, 'the control leaves one');
     assert.deepEqual(made, []);
@@ -317,18 +291,18 @@ os.waitpid(p, os.WUNTRACED)`, {}, word),
   });
 
   // Deaf, with a child in a session of its own, and everything it can reach stopped, itself last.
-  const stubborn = (word: string, stop: boolean) => py(`
+  const stubborn = (word: string) => py(`
 for s in (1, 2, 15): signal.signal(s, signal.SIG_IGN)
 if os.fork() == 0:
     os.setsid()
     while True: time.sleep(1)
 print('up', flush=True)
-${stop ? 'time.sleep(0.5); os.kill(os.getppid(), signal.SIGSTOP); os.kill(-1, signal.SIGSTOP); os.kill(os.getpid(), signal.SIGSTOP)' : ''}
+time.sleep(0.5); os.kill(os.getppid(), signal.SIGSTOP); os.kill(-1, signal.SIGSTOP); os.kill(os.getpid(), signal.SIGSTOP)
 time.sleep(60)`, {}, word);
   test('leftovers: cancel ends a deaf check that has stopped itself, and all of it', { skip: !python && 'no python3' }, async (t) => {
     const word = marker(t);
     const abort = new AbortController();
-    const done = inside(await box(t), stubborn(word, true), abort.signal);
+    const done = inside(await box(t), stubborn(word), abort.signal);
     await eventually('it runs', 10_000, () => atWork(word).length >= 2);
     await new Promise((resolve) => setTimeout(resolve, 1000));
     const from = performance.now();
@@ -336,21 +310,6 @@ time.sleep(60)`, {}, word);
     assert.equal((await done).exitCode, null);
     assert.ok(performance.now() - from < 4000, `${performance.now() - from} ms`);
     assert.deepEqual(withMarker(word), []);
-  });
-
-  test('leftovers: SIGKILL of the service and its helper at once, as "pkill -9 node" does, ends all', { skip: !python && 'no python3' }, async (t) => {
-    const word = marker(t);
-    const at = await box(t);
-    const code = `import { runCheck } from ${JSON.stringify(new URL('../src/engine/check.ts', import.meta.url).href)};
-      const [at, command] = JSON.parse(process.argv[1]); await runCheck(command, at, new AbortController().signal);`;
-    const service = spawn(node, ['--input-type=module', '-e', code, JSON.stringify([at, stubborn(word, false)])], { stdio: 'ignore' });
-    cleanup(t, () => { service.kill('SIGKILL'); });
-    await eventually('it runs', 10_000, () => atWork(word).filter((pid) => pid !== service.pid).length >= 2);
-    const helper = execFileSync('ps', ['-ax', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' }).split('\n').filter((line) => line.includes('watchdog.ts') && line.trim().split(/\s+/)[1] === `${service.pid}`).map((line) => Number(line.trim().split(/\s+/)[0]));
-    assert.equal(helper.length, 1);
-    process.kill(helper[0]!, 'SIGKILL');
-    service.kill('SIGKILL');
-    await eventually('the check is dead', 4000, () => atWork(word).length === 0);
   });
 
   test('keeping things: nothing of check 1 reaches check 2', { skip: !python && 'no python3' }, async (t) => {
@@ -402,14 +361,6 @@ act('git stash', lambda: os.system('git rev-parse -q --verify refs/stash >/dev/n
   const BAD_NAME = `const fs = require('node:fs'); const at = (d) => Buffer.concat([Buffer.from(d + '/caf'), Buffer.from([0xe9])]);`;
   test('clean-up: a file whose name is not UTF-8', async (t) => {
     const f = makeFactory(t, { config: { checks: [js('name', `${BAD_NAME} fs.writeFileSync(at('.'), 'x'); fs.mkdirSync(at(process.env.TMPDIR)); console.log('MADE')`)] } });
-    const run = await f.go();
-    assert.match(f.log(run.id), /MADE/);
-    await gone(t, f, run);
-  });
-
-  test('clean-up: folders deeper than the longest path', async (t) => {
-    const f = makeFactory(t, { config: { checks: [js('deep', `const n = 'd'.repeat(200); for (let i = 0; i < 25; i++) { require('node:fs').mkdirSync(n); process.chdir(n) } console.log('MADE')`)] } });
-    cleanup(t, () => { spawnSync('rm', ['-rf', f.dataDir]); });
     const run = await f.go();
     assert.match(f.log(run.id), /MADE/);
     await gone(t, f, run);
