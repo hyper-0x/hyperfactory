@@ -174,7 +174,7 @@ test('a file that whoever started the service left open does not reach a check',
   put(root, { 'secret.txt': 'FAKE-OPEN' });
   const open = openSync(join(root, 'secret.txt'), 'r');
   cleanup(t, () => closeSync(open));
-  const look = 'for f in /proc/self/fd/*; do cat "$f" < /dev/null 2>/dev/null | head -c 100; done; echo OVER';
+  const look = 'for n in 3 4 5 6 7 8 9; do cat /proc/self/fd/$n 2>/dev/null; done; echo OVER';
   put(root, { 'config.json': JSON.stringify(makeConfig(initRepo(join(root, 'repo')), { checks: [sh('look', look)] })), 'data/connections.json': '{"tool":"demo","auth":"none","provider":null,"model":null}' });
   const stdio = ['ignore', 'pipe', 'inherit', 'ignore', 'ignore', open] as const;
   const service = spawn(node, [join(import.meta.dirname, '../src/main.ts')], { env: { ...process.env, PORT: '0', FACTORY_CONFIG: join(root, 'config.json'), FACTORY_DATA: join(root, 'data') }, stdio: [...stdio] });

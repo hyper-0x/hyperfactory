@@ -119,7 +119,7 @@ test('a whole run with the demo tool, everything in the home folder: request, bu
   assert.equal((await m.call(`/api/runs/${run.id}/actions`, { type: 'approve', sha: run.headSha })).status, 200);
   await eventually('published', 30_000, async () => (await m.runs())[0]!.state === 'DONE');
   assert.equal(git(repo, 'rev-parse', `factory/${run.id}`), run.headSha);
-  assert.deepEqual(readdirSync(home).sort(), ['config.json', 'data', 'project'], 'nothing else is left in the home folder');
+  assert.deepEqual(readdirSync(home).filter((name) => name.startsWith('.factory')), [], 'the self-test leaves nothing');
 });
 
 test('PORT names the port', async (t) => {

@@ -69,8 +69,9 @@ test('every reason not to start, and the way out of each', { skip: (!linux || !p
     assert.match(await start(t) ?? '', /does not start on this system/);
   });
 
-  // From here a bubblewrap that leaves something out. The setting is off so that a copy of it under another name works.
-  root(`echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns; mv ${BWRAP} ${BWRAP}.real`);
+  // From here a bubblewrap that leaves something out. The setting and the profile, which goes by the name of the program,
+  // are off so that the real one works under another name.
+  root(`apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns; mv ${BWRAP} ${BWRAP}.real`);
   const broken: Record<string, [change: string, says: RegExp]> = {
     'no filter': [`drop = {'--seccomp': 1}`, /socket file/],
     'the network of the computer': [`swap = lambda a: ['--unshare-user', '--unshare-pid', '--unshare-ipc'] if a == ['--unshare-all'] else a`, /127\.0\.0\.1/],
