@@ -66,14 +66,14 @@ if ($Case -eq 'from-nothing') {
     wsl.exe --uninstall; "uninstall: exit $LASTEXITCODE"
     Start-Sleep 20
     Check 'the WSL program is gone' (-not (Test-Path "$env:ProgramFiles\WSL\wsl.exe"))
-    Trial -Place, RealComputer, -TestAnswers, 'begin=yes;turn-on=no'
+    Trial '-Place', 'RealComputer', '-TestAnswers', 'begin=yes;turn-on=no'
     Check 'asked, and stopped on no' ($global:code -eq 3 -and $shown -match 'wsl.exe --install --no-distribution')
     Check 'still no WSL' (-not (Test-Path "$env:ProgramFiles\WSL\wsl.exe"))
-    Trial -Place, RealComputer, -TestAnswers, 'begin=yes;turn-on=yes;sleep=no;clean-up=yes'
+    Trial '-Place', 'RealComputer', '-TestAnswers', 'begin=yes;turn-on=yes;sleep=no;clean-up=yes'
     Check 'installed and asked for a restart' ($global:code -eq 4)
     Check 'the WSL program is there again' (Test-Path "$env:ProgramFiles\WSL\wsl.exe")
     '---- started again, without the restart a real computer may need'
-    Trial -Place, RealComputer, -TestAnswers, 'begin=yes;sleep=no;clean-up=yes'
+    Trial '-Place', 'RealComputer', '-TestAnswers', 'begin=yes;sleep=no;clean-up=yes'
     Check 'ran to the end' ($global:code -eq 0)
     Has 'reached the end'
     Check 'says how to remove WSL' ($shown -match 'This kit turned WSL on')
@@ -93,7 +93,7 @@ if ($Case -eq 'real') {
     wsl.exe --unregister hyperfactory-trial
     '---- a folder of the same name that the kit did not make'
     New-Item -ItemType Directory "$kit\trial-files" | Out-Null; 'mine' > "$kit\trial-files\mine.txt"
-    Trial -Place, RealComputer, -TestAnswers, 'begin=yes'
+    Trial '-Place', 'RealComputer', '-TestAnswers', 'begin=yes'
     Check 'stops and leaves it' ($global:code -eq 2 -and (Test-Path "$kit\trial-files\mine.txt"))
     Remove-Item "$kit\trial-files", "$kit\result.txt" -Recurse
     '---- another Linux system there'
@@ -101,7 +101,7 @@ if ($Case -eq 'real') {
     wsl.exe --import other-system "$env:TEMP\other" "$env:TEMP\debian.wsl" --version 2
     wsl.exe --terminate other-system | Out-Null
     $before = @(Others)
-    Trial -Place, RealComputer, -TestAnswers, 'begin=yes'
+    Trial '-Place', 'RealComputer', '-TestAnswers', 'begin=yes'
     Check 'refused' ($global:code -eq 2 -and $text -match 'other Linux systems or Docker Desktop' -and -not (Test-Path "$kit\trial-files"))
     Check 'nothing changed' (-not (Compare-Object $before @(Others)))
     wsl.exe --unregister other-system
@@ -109,13 +109,13 @@ if ($Case -eq 'real') {
     '---- a download that does not have its fingerprint'
     $bad = "$kit\bad-copy.ps1"
     (Get-Content "$kit\2-trial.ps1" -Raw).Replace("Sha = '5ec7", "Sha = '0000") | Set-Content $bad
-    Trial -script $bad -more -Place, RealComputer, -TestAnswers, 'begin=yes'
+    Trial -script $bad -more '-Place', 'RealComputer', '-TestAnswers', 'begin=yes'
     Check 'stops, and the file is gone' ($global:code -eq 1 -and $text -match 'expected fingerprint' -and -not (Test-Path "$kit\trial-files\debian.wsl"))
     Remove-Item $bad, "$kit\result.txt"
-    Trial -CleanUp
+    Trial '-CleanUp'
     Trial-Gone
     '---- begin not confirmed'
-    Trial -Place, RealComputer, -TestAnswers, 'begin=no'
+    Trial '-Place', 'RealComputer', '-TestAnswers', 'begin=no'
     Check 'does nothing' ($global:code -eq 3 -and -not (Test-Path "$kit\trial-files"))
     Remove-Item "$kit\result.txt"
     '---- the whole run, on a computer without git, then clean-up by the question'
@@ -123,7 +123,7 @@ if ($Case -eq 'real') {
     $env:PATH = ($path -split ';' | Where-Object { $_ -notmatch '\\Git(\\|$)' }) -join ';'
     Check 'git is hidden' (-not (Get-Command git.exe -ErrorAction SilentlyContinue))
     $places = @(Shortcuts)
-    Trial -Place, RealComputer, -TestAnswers, 'begin=yes;sleep=no;clean-up=yes'
+    Trial '-Place', 'RealComputer', '-TestAnswers', 'begin=yes;sleep=no;clean-up=yes'
     $env:PATH = $path
     Check 'ran to the end' ($global:code -eq 0)
     Has 'no git on Windows'
@@ -154,7 +154,7 @@ if ($Case -eq 'disposable') {
     No-Names
     '---- kept, then removed by -CleanUp'
     Check 'kept when not confirmed' (Test-Path "$kit\trial-files\disk\ext4.vhdx")
-    Trial -CleanUp
+    Trial '-CleanUp'
     Trial-Gone
     Check 'result.txt stays' (Test-Path "$kit\result.txt")
     Check 'other system, .wslconfig and defaults unchanged' (-not (Compare-Object $before @(Others)))
