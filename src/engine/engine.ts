@@ -6,7 +6,8 @@ import { transition } from '../core/machine.ts';
 import { ACTIVE_STATES, TERMINAL_STATES } from '../contract.ts';
 import type { Actor, CheckResult, Engine, FactoryConfig, HumanAction, PinnedWorker, Run, RunEvent, Store, TransitionResult, Worker } from '../contract.ts';
 import { createGate } from './gate.ts';
-import { addCopy, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, headSha as readHead, removeCopy, removeRunFolder, revParse } from './git.ts';
+import { addCopy, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, headSha as readHead, openRepo, publish, removeCopy, removeRunFolder, revParse } from './git.ts';
+import type { Repo } from './git.ts';
 import { LOG_LIMIT } from './process.ts';
 import { sandboxed } from './sandbox.ts';
 import { newMarker, runStage } from './sweep.ts';
@@ -28,7 +29,13 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
   const { store, config, worker } = options;
   const worktrees = join(resolve(options.dataDir), 'worktrees');
   const temps = join(resolve(options.dataDir), 'tmp');
-  const repo = config.repoPath;
+  // Our own repository for the project, made once a start.
+  let opened: Promise<Repo> | undefined;
+  const ownRepo = (): Promise<Repo> =>
+    (opened ??= openRepo(config.repoPath, options.dataDir).catch((error) => {
+      opened = undefined;
+      throw error;
+    }));
   const jobs = new Map<string, Job>();
   const pending = new Set<Promise<unknown>>();
   const listeners = new Set<(runId: string) => void>();
@@ -65,7 +72,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
   async function cleanup(run: Run): Promise<void> {
     if (!TERMINAL_STATES.includes(run.state) || !run.worktreePath) return;
     try {
-      await removeRunFolder(repo, run.worktreePath);
+      await removeRunFolder(await ownRepo(), run.worktreePath);
       await deleteFolder(join(temps, run.id));
     } catch (error) {
       console.error('factory engine:', error);
@@ -96,7 +103,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
 
   async function fill(): Promise<void> {
     while (running && store.listRuns().some((r) => r.state === 'QUEUED')) {
-      const baseSha = await revParse(repo, `refs/heads/${config.baseBranch}`);
+      const baseSha = await revParse(config.repoPath, `refs/heads/${config.baseBranch}`);
       // No await from here to apply, so the slot count cannot go stale.
       const runs = store.listRuns();
       if (!running || runs.filter((r) => ACTIVE_STATES.includes(r.state)).length >= config.maxActiveRuns) return;
@@ -195,9 +202,11 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     const { state, attempt, baseSha, branch, worktreePath } = run;
     if (!baseSha || !branch || !worktreePath) throw new Error('run has no worktree');
 
+    const repo = await ownRepo();
     if (state === 'PUBLISHING') {
-      const sha = await revParse(repo, `refs/heads/${branch}`, signal);
-      if (sha !== run.approvedSha) throw new Error(`${branch} no longer points at the approved commit`);
+      const sha = run.approvedSha;
+      if (!sha) throw new Error('run has no approved commit');
+      await publish(repo, { branch, baseSha, sha }, signal);
       return { type: 'published', actor: SYSTEM, sha, ref: `refs/heads/${branch}` };
     }
 
@@ -257,6 +266,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       if (value !== undefined) passed[name] = value;
     }
     const results: CheckResult[] = [];
+    const repo = await ownRepo();
     const runTemp = join(temps, runId);
     for (const check of config.checks) {
       signal.throwIfAborted();
@@ -292,6 +302,8 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
         apply(run.id, { type: 'failed', actor: SYSTEM, attempt: run.attempt, reason: 'interrupted by a restart' });
       }
       running = true;
+      opened = undefined;
+      const repo = await ownRepo();
       for (const run of runs) await cleanup(run);
       mkdirSync(worktrees, { recursive: true });
       await forgetLostCopies(repo, worktrees).catch((error) => console.error('factory: could not tidy git worktrees:', error));
@@ -331,7 +343,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     async diff(runId) {
       const run = store.getRun(runId);
       if (!run?.baseSha || !run.headSha) return '';
-      const { text, cut } = await diff(repo, run.baseSha, run.headSha);
+      const { text, cut } = await diff(await ownRepo(), run.baseSha, run.headSha);
       return cut ? `${text}\n[diff cut: only the first ${DIFF_LIMIT} characters are shown]` : text;
     },
 

@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import type { AddressInfo } from 'node:net';
 import { dirname, join, sep } from 'node:path';
 import type { PinnedWorker, Selection, ToolUse, Worker } from '../contract.ts';
 import { demoWorker } from '../engine/demo-worker.ts';
+import { LOCKED_ENV } from '../engine/git.ts';
 import { LOG_LIMIT } from '../engine/process.ts';
 import { sandboxed } from '../engine/sandbox.ts';
 import { newMarker, runStage } from '../engine/sweep.ts';
@@ -15,6 +16,26 @@ import { buildPrompt, reviewPrompt } from './prompts.ts';
 import { redact } from './redact.ts';
 import { readSelection } from './selection.ts';
 import type { ToolAdapter } from './tools/adapter.ts';
+
+// A tool starts git itself, in the copy and outside our sandbox. These reach every git below it: ours, and no
+// hooks, no fsmonitor, and no `git status` inside a submodule's folder.
+const GIT_SETTINGS = {
+  ...LOCKED_ENV,
+  GIT_CONFIG_COUNT: '3',
+  GIT_CONFIG_KEY_0: 'core.hooksPath',
+  GIT_CONFIG_VALUE_0: '/dev/null',
+  GIT_CONFIG_KEY_1: 'core.fsmonitor',
+  GIT_CONFIG_VALUE_1: 'false',
+  GIT_CONFIG_KEY_2: 'diff.ignoreSubmodules',
+  GIT_CONFIG_VALUE_2: 'all',
+};
+
+/** Where git keeps what it knows of the copy, read before the tool could have changed the copy's `.git`. */
+function gitFolder(worktree: string): string | undefined {
+  const link = join(worktree, '.git');
+  if (!lstatSync(link, { throwIfNoEntry: false })?.isFile()) return undefined;
+  return /^gitdir: (.*)\n$/s.exec(readFileSync(link, 'utf8'))?.[1];
+}
 
 // Event streams repeat much of the conversation; the engine limits the final text itself.
 const OUTPUT_LIMIT = 50_000_000;
@@ -102,7 +123,11 @@ export function connectedWorker(deps: {
         writeFileSync(join(stateDir, name), content);
       }
       let { command } = call;
-      const env: Record<string, string> = { ...toolEnv(places), ...call.env, TMPDIR: temporary };
+      const env: Record<string, string> = { ...toolEnv(places), ...call.env, ...GIT_SETTINGS, TMPDIR: temporary };
+      // Outside our sandbox a tool's git must not follow the copy's `.git`, which the tool can rewrite. Inside
+      // it, a shell's own repositories must stay its own.
+      const gitDir = tool.wrap ? undefined : gitFolder(worktreePath);
+      if (gitDir) Object.assign(env, { GIT_DIR: gitDir, GIT_WORK_TREE: worktreePath });
       if (tool.wrap) {
         // The tool's home is new with every stage: nothing it writes there reaches the user or a later stage.
         env.HOME = join(stateDir, 'home');
