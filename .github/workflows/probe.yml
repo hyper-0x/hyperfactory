@@ -15,3 +15,34 @@ jobs:
       - if: matrix.shell == 'pwsh'
         shell: pwsh
         run: ./kit/test/look.test.ps1
+  trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { case: disposable, shell: powershell }
+          - { case: disposable, shell: pwsh }
+          - { case: disposable, shell: powershell, defender: on }
+          - { case: real, shell: powershell }
+          - { case: real, shell: pwsh }
+          - { case: from-nothing, shell: powershell }
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - shell: pwsh
+        run: Copy-Item -Recurse probe/service kit/service
+      # A throwaway machine: scanning is switched ON and the runner's own exceptions are taken away.
+      - if: matrix.defender == 'on'
+        shell: pwsh
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          (Get-MpPreference).ExclusionPath | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
+          Start-Sleep 20; "real-time protection: $((Get-MpComputerStatus).RealTimeProtectionEnabled)"
+      - if: matrix.shell == 'powershell'
+        shell: powershell
+        run: ./kit/test/trial.test.ps1 -Case ${{ matrix.case }}
+      - if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: ./kit/test/trial.test.ps1 -Case ${{ matrix.case }}

@@ -5,3 +5,5 @@ target
 .DS_Store
 *.log
 docs
+kit/service/
+kit/trial-files/
