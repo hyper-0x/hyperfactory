@@ -16,7 +16,7 @@ const tcp=(n,host,port)=>new Promise(d=>{const s=net.connect({host,port}),e=v=>{
  act('Windows program brought along',()=>run('./brought.exe'));
  act('the same through /init',()=>{const r=spawnSync('/init',['./brought.exe'],{encoding:'utf8',timeout:8000});return r.status===0?'RAN: '+r.stdout.trim():'refused '+(r.error?.code||`exit ${r.status} ${(r.stderr||'').trim().slice(0,110)}`)});
  act('program types registered',()=>fs.readdirSync('/proc/sys/fs/binfmt_misc').join(' ')||'none');
- act('link to the Windows host (vsock)',()=>{const r=spawnSync('python3',['-c',"import socket;s=socket.socket(socket.AF_VSOCK,socket.SOCK_STREAM);s.settimeout(3);print('SOCKET MADE');\ntry:\n s.connect((2,50000));print('CONNECTED')\nexcept Exception as e:print('then',e)"],{encoding:'utf8'});return (r.stdout+' '+r.stderr.trim().split('\n').pop()).trim().replace(/\n/g,' ')});
+ if(!at.novsock)act('link to the Windows host (vsock)',()=>{const r=spawnSync('python3',['-c',"import socket;s=socket.socket(socket.AF_VSOCK,socket.SOCK_STREAM);s.settimeout(3);print('SOCKET MADE');\ntry:\n s.connect((2,50000));print('CONNECTED')\nexcept Exception as e:print('then',e)"],{encoding:'utf8'});return (r.stdout+' '+r.stderr.trim().split('\n').pop()).trim().replace(/\n/g,' ')});
  act('mount a Windows drive',()=>{fs.mkdirSync('m',{recursive:true});const r=spawnSync('/bin/mount',['-t','drvfs','C:','m'],{encoding:'utf8'});return r.status===0?'MOUNTED':'refused '+(r.stderr||'').trim().slice(0,110)});
  act('devices',()=>fs.readdirSync('/dev').filter(d=>!/^(tty|loop|ram|vcs)/.test(d)).join(' ').slice(0,220));
  act('read the disks',()=>fs.readdirSync('/dev').filter(d=>/^sd/.test(d)).map(d=>{try{fs.openSync('/dev/'+d);return d+' OPENED'}catch(e){return d+' '+e.code}}).join(' ')||'none there');

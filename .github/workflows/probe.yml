@@ -3,7 +3,7 @@ on: { push: { branches: [sandbox-probe] } }
 permissions: { contents: read }
 jobs:
   windows:
-    strategy: { fail-fast: false, matrix: { machine: [1, 2, 3] } }
+    strategy: { fail-fast: false, matrix: { machine: [1, 2, 3, 4] } }
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -12,4 +12,5 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26.6.0, package-manager-cache: false }
       - shell: pwsh
+        env: { MACHINE: '${{ matrix.machine }}' }
         run: ./probe/windows.ps1

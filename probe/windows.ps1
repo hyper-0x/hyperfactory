@@ -23,13 +23,18 @@ Pop-Location
 $l=Start-Job { $l=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Any,4555); $l.Start(); while($true){ $l.AcceptTcpClient().Close() } }; New-NetFirewallRule -DisplayName hf -Direction Inbound -Action Allow -Protocol TCP -LocalPort 4555 | Out-Null; Start-Sleep 3
 $ips=@(Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -notlike '127.*' | ForEach-Object IPAddress)
 $u=$env:USERPROFILE.Replace('C:','/mnt/c').Replace('\','/')
-$at=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@{ips=$ips;secret="$u/.ssh/hf"}|ConvertTo-Json -Compress)))
+$at=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@{ips=$ips;secret="$u/.ssh/hf";novsock=($env:MACHINE -eq '2')}|ConvertTo-Json -Compress)))
 function L($mode,$more=''){ wsl -d $D --cd / --exec env SERVICE=/opt/service node --disable-warning=ExperimentalWarning /opt/wsl-trial.ts $mode $more }
 Step 'self-test of our Linux version' { L 'self-test' }
-Step 'getting out' { L 'acts' $at }
+switch($env:MACHINE){
+ '1' { Step 'getting out, only from the sandbox' { L 'acts-in' $at } }
+ '2' { Step 'getting out, without the sandbox but no direct link to the host' { L 'acts-out' $at } }
+ '3' { Step 'only the direct link to the host, without the sandbox' { wsl -d $D --exec python3 -c "import socket;s=socket.socket(socket.AF_VSOCK,socket.SOCK_STREAM);s.connect((2,50000));print('connected')" } }
+ '4' { 'only our tests' } }
 Step 'normal work' { L 'work' }
-Step 'our own Linux sandbox tests' { wsl -d $D -u root --exec sh -c 'apt-get install -y -qq --no-install-recommends gcc libc6-dev >/dev/null 2>&1; mkdir -p /srv/factory-tests; chown factory /srv/factory-tests'
- wsl -d $D --cd /opt/service --exec sh -c 'TMPDIR=/srv/factory-tests node --test test/sandbox-linux.test.ts test/hostile-check.test.ts test/sandbox.test.ts > ~/tests.log 2>&1; grep -E "^ *(✖|ℹ (tests|pass|fail|skipped))|actual:|expected:" ~/tests.log | head -40' }
+Step 'our own Linux sandbox tests' { wsl -d $D -u root --exec sh -c 'apt-get install -y -qq --no-install-recommends gcc libc6-dev curl procps >/dev/null 2>&1; mkdir -p /srv/factory-tests; chown factory /srv/factory-tests'
+ wsl -d $D --cd /opt/service --exec sh -c 'TMPDIR=/srv/factory-tests node --test test/sandbox-linux.test.ts test/hostile-check.test.ts test/sandbox.test.ts test/attacks-linux.test.ts test/hostile-worker.test.ts test/engine.test.ts > ~/tests.log 2>&1; grep -E "^ *(✖|ℹ (tests|pass|fail|skipped))|actual:|expected:" ~/tests.log | head -60' }
+if($env:MACHINE -eq '4'){ wsl --terminate $D | Out-Null; 'after our tests: ' + (wsl -d $D --exec echo on 2>&1 | Out-String).Trim() }
 Step 'ends when the Windows side is killed' {
   $psi=[Diagnostics.ProcessStartInfo]::new('wsl.exe',"-d $D --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts long"); $psi.RedirectStandardInput=$true; $p=[Diagnostics.Process]::Start($psi); Start-Sleep 5; L 'left'; Stop-Process -Id $p.Id -Force; Start-Sleep 1; '   1 s later:'; L 'left' }
 Step 'the window reaches a service inside by 127.0.0.1' { $j=Start-Job { wsl -d hf-trial --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts serve 2>&1 }; Start-Sleep 5; curl.exe -s -m 5 http://127.0.0.1:4600; "curl $LASTEXITCODE"; Receive-Job $j | Select-Object -First 3; Stop-Job $j }
@@ -37,7 +42,5 @@ function Again($name,$off){ Step "off and on again, 8 times: $name" { foreach($i
    if($o -eq 'on'){ "   $i on after $ms ms" } else { "   $i FAILED after $ms ms: $($o -replace '\s+',' ')"; foreach($t in 1..5){ Start-Sleep 3; $o=(wsl -d $D --exec echo on 2>&1 | Out-String).Trim(); if($o -eq 'on'){ "     came back at try $t"; break } }
      if($o -ne 'on'){ '     not back after 15 s; the other system:'; (wsl -d ordinary --exec echo other-on 2>&1 | Out-String).Trim(); wsl --shutdown; '     after ending all of WSL:'; (wsl -d $D --exec echo on 2>&1 | Out-String).Trim() } } } } }
 Again 'ended while idle' { wsl --terminate $D | Out-Null }
-Again 'ended while a check runs' { $p=Start-Process wsl.exe "-d $D --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts long" -PassThru -WindowStyle Hidden; Start-Sleep 3; wsl --terminate $D | Out-Null; Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-Again 'the check killed first, then ended' { $p=Start-Process wsl.exe "-d $D --cd / --exec env SERVICE=/opt/service node /opt/wsl-trial.ts long" -PassThru -WindowStyle Hidden; Start-Sleep 3; Stop-Process -Id $p.Id -Force; wsl --terminate $D | Out-Null }
 Step 'removing it' { wsl --unregister $D; wsl --unregister ordinary; Test-Path "$dir\disk\ext4.vhdx" }
 exit 0

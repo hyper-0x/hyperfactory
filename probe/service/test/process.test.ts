@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import type { FactoryConfig } from '../src/contract.ts';
+import { descendants as started, end, running } from '../src/engine/descendants.ts';
+import { run } from '../src/engine/process.ts';
 import { makeFactory } from './factory.ts';
-import { atWork, cleanup, descendants, eventually, git, goodReview, human, initRepo, js, mac, makeConfig, makeWorker, marker, node, processes, put, script, sh, tempDir, types, withMarker } from './helpers.ts';
+import { atWork, cleanup, descendants, eventually, git, goodReview, human, initRepo, js, linux, mac, makeConfig, makeWorker, marker, node, processes, put, script, sh, tempDir, types, withMarker } from './helpers.ts';
 
 /** Ignores SIGTERM, and so does its child in the same group. */
 const stubborn = (word: string) => js('stubborn', `
@@ -80,6 +82,36 @@ describe('time limit and cancel', () => {
     await eventually('check runs', 60_000, () => atWork(word).length >= 2);
     await f.engine.stop();
     assert.deepEqual(withMarker(word), []);
+  });
+});
+
+describe('on Linux', { skip: !linux }, () => {
+  test('a number that another process has by now is not stopped, nor waited for', async (t) => {
+    const child = spawn(node, ['-e', 'console.log("up"); setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const ended = once(child, 'exit');
+    cleanup(t, async () => { child.kill('SIGKILL'); await ended; });
+    await once(child.stdout, 'data');
+    const now = started(process.pid).find((one) => one.pid === child.pid)!;
+    const before = { ...now, start: `${Number(now.start) - 1}` };
+    end(before);
+    assert.deepEqual([running(before), running(now)], [false, true]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(child.exitCode ?? child.signalCode, null);
+    end(now);
+    await ended;
+    assert.equal(running(now), false);
+  });
+  test('one that cannot be stopped does not hold up a cancel for ever', { skip: linux && spawnSync('sudo', ['-n', 'true']).status !== 0 && 'needs sudo' }, async (t) => {
+    const abort = new AbortController();
+    const seconds = `60.${process.pid}`;
+    cleanup(t, () => { spawnSync('sudo', ['pkill', '-f', `sleep ${seconds}`]); });
+    const result = run(['/bin/sh', '-c', `setsid sudo sleep ${seconds} > /dev/null 2>&1 & wait`], { cwd: '/', signal: abort.signal });
+    await eventually('it runs', 10_000, () => withMarker(`sleep ${seconds}`).length > 1);
+    const begun = performance.now();
+    abort.abort();
+    await result;
+    assert.ok(performance.now() - begun < 10_000);
+    assert.ok(withMarker(`sleep ${seconds}`).length > 0, 'it was still there');
   });
 });
 

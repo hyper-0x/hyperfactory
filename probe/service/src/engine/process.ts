@@ -3,7 +3,8 @@ import type { ChildProcess } from 'node:child_process';
 import type { Socket } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { descendants, running } from './descendants.ts';
+import { descendants, end, running } from './descendants.ts';
+import type { Process } from './descendants.ts';
 
 export const LOG_LIMIT = 8000;
 const KILL_AFTER_MS = 2000;
@@ -67,14 +68,6 @@ function unwatch(pid: number): void {
   tellWatchdog(`-${pid}\n`);
 }
 
-function end(pid: number): void {
-  try {
-    process.kill(pid, 'SIGKILL');
-  } catch {
-    // already gone
-  }
-}
-
 /** Runs a program without a shell, in its own process group. Never rejects. */
 export function run(command: string[], options: ProcessOptions): Promise<ProcessResult> {
   const { cwd, signal, input, keepStdout, maxStdout = Infinity } = options;
@@ -98,11 +91,11 @@ export function run(command: string[], options: ProcessOptions): Promise<Process
     const { pid } = child;
     if (pid !== undefined) watch(pid);
     // Linux: a sandbox is a group of its own. Looked up while the way to it, through its parent, is still there.
-    const inside: number[] = [];
+    const inside: Process[] = [];
     const kill = (name: NodeJS.Signals | 0): boolean => {
       if (pid === undefined) return false;
       if (name !== 0) inside.push(...descendants(pid));
-      if (name === 'SIGKILL') for (const id of inside) end(id);
+      if (name === 'SIGKILL') inside.forEach(end);
       try {
         return process.kill(-pid, name);
       } catch {
@@ -155,7 +148,8 @@ export function run(command: string[], options: ProcessOptions): Promise<Process
       clearTimeout(drainTimer);
       // Others in the group may still be running after the leader exits.
       if (killed && kill(0)) await killed;
-      while (inside.some(running)) await sleep(10);
+      // Longer than until the SIGKILL, but not for ever: a process may be stuck in the kernel.
+      for (const limit = performance.now() + 2 * KILL_AFTER_MS; inside.some(running) && performance.now() < limit;) await sleep(10);
       clearTimeout(killTimer);
       if (pid !== undefined) unwatch(pid);
       if (overflow) add(`\nstopped: more than ${maxStdout} characters of output`);

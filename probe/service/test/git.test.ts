@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { addCopy, forgetLostCopies } from '../src/engine/git.ts';
-import { git, initRepo, tempDir } from './helpers.ts';
+import { addCopy, deleteFolder, forgetLostCopies, removeCopy } from '../src/engine/git.ts';
+import { cleanup, git, initRepo, node, tempDir } from './helpers.ts';
 
 test('after a crash, copies of ours that are gone are unregistered; live ones and the user\'s own stay', async (t) => {
   const root = tempDir(t);
@@ -22,4 +23,39 @@ test('after a crash, copies of ours that are gone are unregistered; live ones an
   assert.ok(!list.includes(lost), list);
   assert.ok(list.includes(live) && list.includes(users), list);
   git(repo, 'branch', '-D', 'factory/one');
+});
+
+test('copies of one repository are made and removed one at a time: git fails on an entry that is half written', async (t) => {
+  const root = tempDir(t);
+  const repo = initRepo(join(root, 'repo'));
+  const sha = String(git(repo, 'rev-parse', 'HEAD')).trim();
+  // A git that notes when each `worktree` command starts and ends, and takes its time.
+  const real = execFileSync('/bin/sh', ['-c', 'command -v git']).toString().trim();
+  const bin = join(root, 'bin');
+  const log = join(root, 'log');
+  mkdirSync(bin);
+  const script = `#!/bin/sh
+case " $* " in *" worktree "*) ;; *) exec '${real}' "$@" ;; esac
+echo start >> '${log}'; sleep 0.1; '${real}' "$@"; code=$?; echo end >> '${log}'; exit $code
+`;
+  writeFileSync(join(bin, 'git'), script, { mode: 0o755 });
+  const path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; });
+  process.env.PATH = bin + delimiter + path;
+  await Promise.all(['one', 'two', 'three'].map(async (name) => removeCopy(repo, await addCopy(repo, join(root, name), { sha }))));
+  const seen = readFileSync(log, 'utf8').trim().split('\n');
+  assert.deepEqual(seen, Array.from({ length: 6 }, () => ['start', 'end']).flat());
+});
+
+test('folders nested deeper than the longest path are deleted, and links in them are not followed', async (t) => {
+  const root = tempDir(t);
+  const [users, deep] = [join(root, 'users'), join(root, 'deep')];
+  for (const path of [users, deep]) mkdirSync(path);
+  writeFileSync(join(users, 'file'), 'x');
+  symlinkSync(users, join(deep, 'link'));
+  cleanup(t, () => { execFileSync('/bin/rm', ['-rf', deep]); });
+  execFileSync(node, ['-e', `const fs = require('node:fs'); for (let i = 0; i < 25; i++) { fs.mkdirSync('d'.repeat(200)); process.chdir('d'.repeat(200)); fs.symlinkSync(process.argv[1], 'link'); }`, users], { cwd: deep });
+  await deleteFolder(deep);
+  assert.equal(existsSync(deep), false);
+  assert.deepEqual(readdirSync(users), ['file']);
 });

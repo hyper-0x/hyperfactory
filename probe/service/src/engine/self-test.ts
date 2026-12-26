@@ -3,8 +3,8 @@
  * forbidden and what must work. Each forbidden act is then done outside the sandbox too, where it must succeed;
  * otherwise "refused" might only mean that this test is broken. There is no way to switch it off.
  */
-import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
@@ -87,10 +87,17 @@ export async function selfTest(dataDir: string): Promise<void> {
     await deleteFolder(work); // left by a start that was killed
     const [repo, temp] = [join(work, 'repo'), join(work, 'tmp')];
     for (const folder of [repo, temp]) mkdirSync(folder, { recursive: true });
-    const home = mkdtempSync(join(homedir(), '.factory-self-test-'));
-    undo.push(() => rmSync(home, { recursive: true, force: true }));
+    // The same name at each start on this data folder, so that one left by a kill is found again.
+    const home = join(homedir(), `.factory-self-test-${createHash('sha256').update(realpathSync(dataDir)).digest('hex').slice(0, 16)}`);
     const secret = join(home, 'secret');
-    writeFileSync(secret, `secret ${randomBytes(16).toString('hex')}`, { mode: 0o600 });
+    undo.push(() => rmSync(home, { recursive: true, force: true }));
+    try {
+      rmSync(home, { recursive: true, force: true });
+      mkdirSync(home, { mode: 0o700 });
+      writeFileSync(secret, `secret ${randomBytes(16).toString('hex')}`, { mode: 0o600 });
+    } catch (error) {
+      throw new Error(`the home folder ${homedir()} cannot be written (${(error as NodeJS.ErrnoException).code}), and the test of the sandbox puts a file there for a moment; make it writable for this user and start again`);
+    }
     const open = openSync(secret, 'r');
     undo.push(() => closeSync(open));
 
@@ -114,7 +121,9 @@ export async function selfTest(dataDir: string): Promise<void> {
     // Its full name may be too long for a socket. In the copy, so that it can be seen there.
     const copyOpen = openSync(copy, 'r');
     undo.push(() => closeSync(copyOpen));
-    await listen('socketFile', { path: `/proc/self/fd/${copyOpen}/s` });
+    await listen('socketFile', { path: `/proc/self/fd/${copyOpen}/s` }).catch((error) => {
+      throw new Error(`the data folder ${resolve(dataDir)} is on a file system that cannot hold sockets (${error.code}), so the sandbox cannot be tested there; choose a data folder on an ordinary Linux disk`);
+    });
 
     const files = { home: join(home, 'written'), data: join(work, 'written'), git: join(folder, 'written') };
     const probe = (word: string) => [process.execPath, '-e', PROBE, JSON.stringify({ word, ...files, secret, ipv4, ipv6 })];
