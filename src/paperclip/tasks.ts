@@ -7,8 +7,9 @@ import type { Saved } from './state.ts';
 
 const HANDOVER_MS = 10_000;
 const STILL_RUNNING = ['queued', 'running', 'scheduled_retry'];
-/** At start-up these are left alone: over, or not to be started yet. Paperclip never calls for a backlog task. */
-const NOT_WAITING = ['done', 'cancelled', 'backlog', 'blocked'];
+/** At start-up a task that is over is left alone, and a parked one is never the reason for a run. */
+const CLOSED = ['done', 'cancelled'];
+const PARKED = ['backlog', 'blocked'];
 /** The most tasks one request lists. */
 const PAGE = 1000;
 const TITLE_LIMIT = 200;
@@ -58,6 +59,8 @@ export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_
   let syncWaiting = false;
   /** Failed writes already logged: they are tried again at every change, and said once. */
   const logged = new Set<string>();
+  /** Tasks of the start-up list that have not had their turn: telling their end first would leave them with the agent. */
+  const arriving = new Set<string>();
 
   /** A link that has ended is the reason for whatever failed on it. */
   const report = (link: Link) => (error: unknown) => {
@@ -105,7 +108,7 @@ export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_
 
   async function tell(link: Link, run: Run): Promise<void> {
     const text = comment(run.state);
-    if (!run.source || saved.told[run.id] === text) return;
+    if (!run.source || arriving.has(run.source.taskId) || saved.told[run.id] === text) return;
     const status = STATUS[run.state];
     const path = `/issues/${run.source.taskId}`;
     // A stop can fall between Paperclip's write and ours: what the task already says is not said again.
@@ -124,15 +127,26 @@ export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_
   }
 
   /** A task that may ask for a run. `settled` waits for Paperclip to be done with what it is doing on it. */
-  async function called(link: Link, taskId: string, settled: () => Promise<void>): Promise<void> {
+  async function called(link: Link, taskId: string, settled: () => Promise<void>, atStart = false): Promise<void> {
     const issue = await task(link, taskId);
+    arriving.delete(taskId); // this is its turn
     if (issue?.assigneeAgentId !== link.agentId || link.signal.aborted) return;
     const issueId = id(issue.id, 'a task');
     const latest = store.listRuns().find((run) => run.source?.taskId === issueId);
     const over = latest !== undefined && TERMINAL_STATES.includes(latest.state);
+    if (atStart && CLOSED.includes(issue.status)) return;
+    if (atStart && PARKED.includes(issue.status)) {
+      if (!latest || over) return;
+      await settled();
+      await handOver(link, issueId, {}); // the status stays the person's
+      saved.told[latest.id] = comment(latest.state); // so telling does not change it either, until the run moves on
+      return save();
+    }
     if (over && saved.told[latest.id] !== comment(latest.state)) {
       await settled();
-      return tell(link, latest);
+      await tell(link, latest);
+      // Left with the agent, a late call of Paperclip's own would start a new run.
+      return handOver(link, issueId);
     }
     if (!latest || over) {
       const title = String(issue.title ?? '').trim().slice(0, TITLE_LIMIT).toWellFormed();
@@ -152,23 +166,45 @@ export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_
     await handOver(link, issueId);
   }
 
+  /** Every task with the agent that is not over. By id, so that tasks changing under us move no page. */
+  async function waiting(link: Link): Promise<string[]> {
+    const found: string[] = [];
+    let after = '';
+    for (;;) {
+      const query = `assigneeAgentId=${link.agentId}&sortField=id&sortDir=asc&limit=${PAGE}${after}`;
+      const page = ok(await link.api('GET', `/companies/${link.companyId}/issues?${query}`), 'listing tasks') as { id?: unknown; status?: unknown }[];
+      found.push(...page.filter((t) => !CLOSED.includes(String(t.status))).map((t) => String(t.id)));
+      if (page.length < PAGE) return found;
+      after = `&afterId=${encodeURIComponent(String(page.at(-1)!.id))}`;
+    }
+  }
+
   /** A stop may have fallen between an answer and its run or its hand-over: each task still with the agent counts as called. */
   async function arrive(link: Link): Promise<void> {
-    const open: string[] = [];
-    // All pages first: handing over takes a task off this list.
-    for (let offset = 0; ; offset += PAGE) {
-      const query = `assigneeAgentId=${link.agentId}&limit=${PAGE}&offset=${offset}`;
-      const page = ok(await link.api('GET', `/companies/${link.companyId}/issues?${query}`), 'listing tasks') as { id?: unknown; status?: unknown }[];
-      open.push(...page.filter((t) => !NOT_WAITING.includes(String(t.status))).map((t) => String(t.id)));
-      if (page.length < PAGE) break;
-    }
-    for (const taskId of open) {
-      if (link.signal.aborted) return;
-      // Nobody told us Paperclip's run: wait until none of the task's is going.
-      const settled = () => ended(link, `/issues/${taskId}/runs`, (runs) => !runs.some(running));
-      // One task does not hold back the others.
-      await Promise.resolve().then(() => called(link, id(taskId, 'a task'), settled)).catch(report(link));
-    }
+    arriving.clear();
+    const tasks = await waiting(link).catch(async () => {
+      await sleep(500, undefined, { signal: link.signal });
+      return waiting(link); // once more
+    });
+    for (const taskId of tasks) arriving.add(taskId);
+    // One job each, and each queues the next when it is done: calls and updates get their turn in between.
+    const turnOf = (n: number): void => {
+      const taskId = tasks[n];
+      if (taskId === undefined) return;
+      queue(link, async () => {
+        if (link.signal.aborted) return;
+        // Nobody told us Paperclip's run: wait until none of the task's is going.
+        const settled = () => ended(link, `/issues/${taskId}/runs`, (runs) => !runs.some(running));
+        try {
+          await called(link, id(taskId, 'a task'), settled, true);
+          const run = store.listRuns().find((r) => r.source?.taskId === taskId);
+          if (run) await tell(link, run); // what updates held back until now
+        } finally {
+          turnOf(n + 1); // one task does not hold back the others
+        }
+      });
+    };
+    turnOf(0);
   }
 
   return {

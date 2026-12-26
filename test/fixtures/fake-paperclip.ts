@@ -66,9 +66,14 @@ async function route(method: string, path: string, body: any): Promise<[number, 
     return company ? [200, company] : [404, {}];
   }
   if (kind === 'companies' && sub === 'issues') {
-    const from = Number(query.get('offset'));
-    const mine = db.issues.filter((i: any) => i.assigneeAgentId === query.get('assigneeAgentId'));
-    return [200, mine.slice(from, from + Number(query.get('limit')))];
+    (db.lists ??= []).push(search);
+    save();
+    if (db.failLists > 0) return [500, { left: db.failLists-- }];
+    const after = query.get('afterId') ?? '';
+    const mine = db.issues.filter((i: any) => i.assigneeAgentId === query.get('assigneeAgentId') && i.id > after);
+    if (query.get('sortField') === 'id') mine.sort((a: any, b: any) => (a.id < b.id ? -1 : 1));
+    // listAs: a list read a moment before the tasks changed.
+    return [200, mine.slice(0, Number(query.get('limit'))).map((i: any) => (db.listAs ? { ...i, status: db.listAs } : i))];
   }
   if (kind === 'companies' && method === 'GET') return [200, db.agents.filter((a: any) => a.companyId === id)];
   if (kind === 'companies') {

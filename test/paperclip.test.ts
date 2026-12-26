@@ -371,6 +371,11 @@ describe('paperclip', { concurrency: 4 }, () => {
     for (let n = 0; n < 2; n++) {
       await m.on();
       await m.told(a.issueId, 'cancelled');
+      await m.handedOver(a.issueId);
+      assert.equal((await m.issue(a.issueId)).status, 'cancelled');
+      // A call Paperclip had queued for itself comes late.
+      const agent = (await m.fake()).agents.at(-1);
+      assert.equal(await m.raw('POST', agent.adapterConfig.headers, JSON.stringify({ agentId: agent.id, runId: 'late', context: { issueId: a.issueId } })), 200);
       await new Promise((done) => setTimeout(done, 500));
       assert.equal((await m.patches(a.issueId)).filter((p: any) => p.comment).length, 1);
       assert.equal(m.runs().length, 1);
@@ -379,34 +384,78 @@ describe('paperclip', { concurrency: 4 }, () => {
     }
   });
 
-  test('assigned while we were off: one run, also past the first page of tasks and past a task that fails', async (t) => {
+  /** A service that was on once and is off, with these tasks in Paperclip when it comes on again. */
+  async function offWith(t: TestContext, make: (task: (id: string, status?: string) => object) => object, options: { handoverMs?: number } = {}) {
     const data = dataFolder(t);
-    const m = await connect(t, data);
+    const m = await connect(t, data, options);
     await m.on();
     const agentId = (await m.fake()).agents.at(-1).id;
     await m.app('/api/paperclip/off', {});
     await m.reaches('off');
-    const task = (id: string, status: string) => ({ id, identifier: id, title: id, description: '', status, assigneeAgentId: agentId });
-    const file = join(data, 'paperclip/db.json');
-    const inside = JSON.parse(readFileSync(file, 'utf8'));
-    inside.issues = [task('not/an-id', 'todo'), ...Array.from({ length: 1000 }, (_, n) => task(`old${n}`, n % 2 ? 'done' : 'cancelled')), task('new-one', 'todo')];
-    put(data, { 'paperclip/db.json': JSON.stringify(inside) });
+    const task = (id: string, status = 'todo') => ({ id, identifier: id, title: id, description: '', status, assigneeAgentId: agentId });
+    const inside = JSON.parse(readFileSync(join(data, 'paperclip/db.json'), 'utf8'));
+    put(data, { 'paperclip/db.json': JSON.stringify({ ...inside, lists: [], ...make(task) }) });
+    return m;
+  }
+  const made = (m: { runs(): Run[] }) => m.runs().map((r) => r.source!.taskId);
+
+  test('assigned while we were off: one run, also on the second page of tasks and past a task that fails', async (t) => {
+    const m = await offWith(t, (task) => ({ issues: [task('zz-new'), task('not/an-id'), ...Array.from({ length: 1000 }, (_, n) => task(`old${String(n).padStart(4, '0')}`, n % 2 ? 'done' : 'cancelled'))] }));
     await m.on();
-    await m.handedOver('new-one');
-    assert.deepEqual(m.runs().map((r) => r.source!.taskId), ['new-one']);
+    await m.handedOver('zz-new');
+    assert.deepEqual(made(m), ['zz-new']);
+    // By id and after the last one seen, so that changes while we read move no page.
+    const lists = (await m.fake()).lists.map((q: string) => new URLSearchParams(q));
+    assert.deepEqual(lists.map((q: URLSearchParams) => [q.get('sortField'), q.get('sortDir'), q.get('afterId'), q.get('offset')]), [['id', 'asc', null, null], ['id', 'asc', 'old0998', null]]);
   });
 
-  test('at start-up a task in the backlog, or blocked, starts nothing', async (t) => {
-    const m = await connect(t, dataFolder(t));
+  test('a task that is over by the time it is read again gets no run', async (t) => {
+    const m = await offWith(t, (task) => ({ listAs: 'todo', issues: [task('a', 'done'), task('b', 'cancelled'), task('c', 'blocked'), task('d', 'backlog'), task('e')] }));
     await m.on();
-    const agent = (await m.fake()).agents.at(-1);
-    const make = (id: string, status: string) => ({ id, status, title: id, description: '', assigneeAgentId: agent.id });
-    await m.fake('/set', { issues: ['backlog', 'blocked', 'done', 'cancelled', 'todo'].map((status) => make(`task-${status}`, status)) });
-    await m.app('/api/paperclip/off', {});
-    await m.reaches('off');
+    await m.handedOver('e');
+    assert.deepEqual(made(m), ['e']);
+    for (const id of ['a', 'b', 'c', 'd']) assert.ok((await m.issue(id)).assigneeAgentId, id);
+  });
+
+  test('listing the tasks fails once: tried again', async (t) => {
+    const m = await offWith(t, (task) => ({ failLists: 1, issues: [task('a')] }));
     await m.on();
-    await m.handedOver('task-todo'); // the last in the list
-    assert.deepEqual(m.runs().map((run) => run.source?.taskId), ['task-todo']);
+    await m.handedOver('a');
+    assert.deepEqual(made(m), ['a']);
+  });
+
+  test('each task at start-up is its own turn: a call that comes meanwhile does not wait for all of them', async (t) => {
+    // Paperclip's runs for a and b never end, so each takes the whole limit.
+    const m = await offWith(t, (task) => ({ issues: [task('a'), task('b')], runs: { x: { status: 'queued', issueId: 'a' }, y: { status: 'queued', issueId: 'b' } } }), { handoverMs: 1500 });
+    await m.on();
+    await eventually('the first', WAIT, () => m.runs().length === 1);
+    const c = await m.assign({ title: 'c', description: '' });
+    await eventually('all three', WAIT, () => m.runs().length === 3);
+    assert.deepEqual(made(m).reverse(), ['a', c.issueId, 'b']);
+  });
+
+  for (const parked of ['blocked', 'backlog']) test(`${parked} with an open run: handed over, its status kept, no second run`, async (t) => {
+    const data = dataFolder(t);
+    const db = join(dirname(data), 'factory.db');
+    let m = await connect(t, data, { db });
+    await m.on();
+    await m.fake('/set', { hold: true });
+    const a = await m.assign({ title: 'a', description: '' });
+    await eventually('a run', WAIT, () => m.runs().length === 1);
+    await m.paperclip.stop();
+    m.store.close();
+    const inside = JSON.parse(readFileSync(join(data, 'paperclip/db.json'), 'utf8'));
+    const without = { ...inside.issues[0], id: 'without-a-run', status: parked };
+    inside.issues = [{ ...inside.issues[0], status: parked }, without];
+    put(data, { 'paperclip/db.json': JSON.stringify(inside) });
+
+    m = await connect(t, data, { db });
+    await m.reaches('on');
+    await m.handedOver(a.issueId);
+    await new Promise((done) => setTimeout(done, 500));
+    assert.equal((await m.issue(a.issueId)).status, parked);
+    assert.ok((await m.issue('without-a-run')).assigneeAgentId);
+    assert.equal(m.runs().length, 1);
   });
 
   test("Paperclip's settings file cannot be read: failed, and it is left as it is", async (t) => {
