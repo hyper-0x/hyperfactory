@@ -3,32 +3,32 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { addCopy, forgetLostCopies, removeCopy } from '../src/engine/git.ts';
+import { addCopy, forgetLostCopies, openRepo, removeCopy, takeBase } from '../src/engine/git.ts';
 import { git, initRepo, tempDir } from './helpers.ts';
 
-test('after a crash, copies of ours that are gone are unregistered; live ones and the user\'s own stay', async (t) => {
+test('after a crash, copies of ours that are gone are unregistered and live ones stay', async (t) => {
   const root = tempDir(t);
   const repo = initRepo(join(root, 'repo'));
+  const own = await openRepo(repo, join(root, 'data'));
+  await takeBase(own, 'main');
   const folder = join(root, 'worktrees');
   mkdirSync(folder);
   const baseSha = String(git(repo, 'rev-parse', 'HEAD')).trim();
-  const lost = await addCopy(repo, join(folder, 'one'), { branch: 'factory/one', baseSha });
-  const live = await addCopy(repo, join(folder, 'two'), { sha: baseSha });
-  const users = join(root, 'unplugged');
-  git(repo, 'worktree', 'add', '-q', '-b', 'users', users);
+  const lost = await addCopy(own, join(folder, 'one'), { branch: 'factory/one', baseSha });
+  const live = await addCopy(own, join(folder, 'two'), { sha: baseSha });
   rmSync(lost, { recursive: true });
-  rmSync(users, { recursive: true });
-  await forgetLostCopies(repo, folder);
-  const list = String(git(repo, 'worktree', 'list', '--porcelain'));
-  assert.ok(!list.includes(lost), list);
-  assert.ok(list.includes(live) && list.includes(users), list);
-  git(repo, 'branch', '-D', 'factory/one');
+  await forgetLostCopies(own, folder);
+  const list = String(git(own.git, 'worktree', 'list', '--porcelain'));
+  assert.ok(!list.includes(lost) && list.includes(live), list);
+  git(own.git, 'branch', '-D', 'factory/one');
 });
 
 test('copies of one repository are made and removed one at a time: git fails on an entry that is half written', async (t) => {
   const root = tempDir(t);
   const repo = initRepo(join(root, 'repo'));
   const sha = String(git(repo, 'rev-parse', 'HEAD')).trim();
+  const own = await openRepo(repo, join(root, 'data'));
+  await takeBase(own, 'main');
   // A git that notes when each `worktree` command starts and ends, and takes its time.
   const real = execFileSync('/bin/sh', ['-c', 'command -v git']).toString().trim();
   const bin = join(root, 'bin');
@@ -42,7 +42,7 @@ echo start >> '${log}'; sleep 0.1; '${real}' "$@"; code=$?; echo end >> '${log}'
   const path = process.env.PATH;
   t.after(() => { process.env.PATH = path; });
   process.env.PATH = bin + delimiter + path;
-  await Promise.all(['one', 'two', 'three'].map(async (name) => removeCopy(repo, await addCopy(repo, join(root, name), { sha }))));
+  await Promise.all(['one', 'two', 'three'].map(async (name) => removeCopy(own, await addCopy(own, join(root, name), { sha }))));
   const seen = readFileSync(log, 'utf8').trim().split('\n');
   assert.deepEqual(seen, Array.from({ length: 6 }, () => ['start', 'end']).flat());
 });

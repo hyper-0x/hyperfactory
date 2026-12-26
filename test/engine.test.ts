@@ -7,8 +7,9 @@ import { transition } from '../src/core/machine.ts';
 import { createEngine } from '../src/engine/engine.ts';
 import { demoWorker } from '../src/engine/demo-worker.ts';
 import { openStore } from '../src/store/store.ts';
+import { openRepo, takeBase } from '../src/engine/git.ts';
 import { makeFactory } from './factory.ts';
-import { cleanup, dirty, git, goodReview, human, initRepo, makeWorker, pinned, put, script, sh, system, tempDir, types, userState } from './helpers.ts';
+import { cleanup, dirty, git, goodReview, human, initRepo, makeWorker, pinned, put, script, sh, system, tempDir, types, userState, ownGit } from './helpers.ts';
 
 const branchHead = (repo: string, id: string) => git(repo, 'rev-parse', `refs/heads/factory/${id}`);
 
@@ -24,12 +25,13 @@ describe('the normal way', () => {
     assert.equal(run.baseSha, base);
     assert.equal(run.branch, `factory/${run.id}`);
     assert.equal(run.worktreePath?.endsWith(join('worktrees', run.id)), true);
-    assert.equal(run.headSha, branchHead(f.repo, run.id));
-    assert.equal(git(f.repo, 'diff', '--name-only', base, run.headSha!), `factory-demo/${run.id}.md`);
-    const doc = git(f.repo, 'show', `${run.headSha}:factory-demo/${run.id}.md`);
+    const own = ownGit(f.dataDir);
+    assert.equal(run.headSha, branchHead(own, run.id));
+    assert.equal(git(own, 'diff', '--name-only', base, run.headSha!), `factory-demo/${run.id}.md`);
+    const doc = git(own, 'show', `${run.headSha}:factory-demo/${run.id}.md`);
     assert.match(doc, /Do it/);
     assert.match(doc, /Please/);
-    assert.equal(git(f.repo, 'show', '-s', '--format=%an <%ae>|%cn <%ce>', run.headSha!), 'Factory <factory@localhost>|Factory <factory@localhost>');
+    assert.equal(git(own, 'show', '-s', '--format=%an <%ae>|%cn <%ce>', run.headSha!), 'Factory <factory@localhost>|Factory <factory@localhost>');
     assert.match(await f.engine.diff(run.id), new RegExp(`factory-demo/${run.id}\\.md`));
     assert.ok((await f.engine.act(run.id, { type: 'approve', sha: run.headSha! }, human)).ok);
     await f.engine.idle();
@@ -51,7 +53,7 @@ describe('the normal way', () => {
     await f.engine.idle();
     const next = f.get(run.id);
     assert.deepEqual([next.state, next.attempt], ['AWAITING_APPROVAL', 2]);
-    assert.match(git(f.repo, 'show', `${next.headSha}:factory-demo/${run.id}.md`), /SAY PLEASE/);
+    assert.match(git(ownGit(f.dataDir), 'show', `${next.headSha}:factory-demo/${run.id}.md`), /SAY PLEASE/);
   });
 
   test('odd but fair places: quotes, spaces, brackets and accents in every path, and a repository that is itself a linked worktree', async (t) => {
@@ -128,8 +130,12 @@ describe('queue', () => {
     let [now, peak] = [0, 0];
     let activePeak = 0;
     const order: string[] = [];
+    // The first build waits for a second one: copies are made one at a time, which can take longer than a build.
+    const two = Promise.withResolvers<void>();
+    const giveUp = setTimeout(two.resolve, 20_000);
+    t.after(() => clearTimeout(giveUp));
     const f = makeFactory(t, { config: { maxActiveRuns: 2 }, worker: makeWorker({
-      build: async (path, run) => { order.push(run.title); peak = Math.max(peak, ++now); await new Promise((r) => setTimeout(r, 30)); put(path, { 'x.txt': 'x' }); now--; },
+      build: async (path, run) => { order.push(run.title); peak = Math.max(peak, ++now); if (now === 2) two.resolve(); await two.promise; await new Promise((r) => setTimeout(r, 30)); put(path, { 'x.txt': 'x' }); now--; },
     }) });
     f.engine.subscribe(() => { activePeak = Math.max(activePeak, f.store.listRuns().filter((r) => ['BUILDING', 'CHECKING', 'REVIEWING', 'PUBLISHING'].includes(r.state)).length); });
     const early = f.store.createRun({ title: '0', description: '' }, new Date().toISOString());
@@ -145,14 +151,18 @@ describe('queue', () => {
     assert.equal(order.length, 7);
   });
 
-  test('a base branch that cannot be read leaves the run QUEUED, and it starts later', async (t) => {
+  test('a base branch that cannot be read fails the run with the reason, and a later run starts', async (t) => {
     const f = makeFactory(t, { config: { baseBranch: 'later' } });
     const run = await f.go();
-    assert.equal(run.state, 'QUEUED');
+    assert.equal(run.state, 'NEEDS_ATTENTION');
+    assert.match(run.reason!, /the project could not be read: .*/);
     git(f.repo, 'branch', 'later', 'main');
     const second = f.engine.createRun({ title: 'second', description: '' });
     await f.engine.idle();
-    assert.deepEqual([f.get(run.id).state, f.get(second.id).state], ['AWAITING_APPROVAL', 'AWAITING_APPROVAL']);
+    assert.equal(f.get(second.id).state, 'AWAITING_APPROVAL', f.get(second.id).reason ?? '');
+    await f.engine.act(run.id, { type: 'retry' }, human);
+    await f.engine.idle();
+    assert.match(f.get(run.id).reason ?? f.get(run.id).state, /create a new run/);
   });
 
   test('subscribers hear of the new run and of every saved event, until they leave; one that throws does no harm', async (t) => {
@@ -194,17 +204,17 @@ describe('people', () => {
     const f = makeFactory(t);
     const run = await f.go();
     const ref = `refs/heads/factory/${run.id}`;
-    git(f.repo, 'update-ref', ref, run.baseSha!);
+    git(ownGit(f.dataDir), 'update-ref', ref, run.baseSha!);
     await f.engine.act(run.id, { type: 'approve', sha: run.headSha! }, human);
     await f.engine.idle();
     assert.equal(f.get(run.id).state, 'NEEDS_ATTENTION');
     assert.ok(f.get(run.id).reason);
-    assert.equal(git(f.repo, 'rev-parse', ref), run.baseSha, 'the moved branch is left alone');
-    git(f.repo, 'update-ref', '-d', ref);
+    assert.equal(git(f.repo, 'for-each-ref', ref), '', 'nothing is made in the project');
+    git(ownGit(f.dataDir), 'update-ref', '-d', ref);
     await f.engine.act(run.id, { type: 'retry' }, human);
     await f.engine.idle();
     assert.equal(f.get(run.id).state, 'NEEDS_ATTENTION');
-    git(f.repo, 'update-ref', ref, run.headSha!);
+    git(ownGit(f.dataDir), 'update-ref', ref, run.headSha!);
     await f.engine.act(run.id, { type: 'retry' }, human);
     await f.engine.idle();
     assert.equal(f.get(run.id).state, 'DONE');
@@ -230,7 +240,7 @@ describe('people', () => {
     await f.engine.idle();
     assert.equal(f.get(run.id).state, 'CANCELLED');
     assert.equal(existsSync(run.worktreePath!), false);
-    assert.equal(branchHead(f.repo, run.id), run.headSha);
+    assert.equal(branchHead(ownGit(f.dataDir), run.id), run.headSha);
   });
 
   test('retry after the last attempt builds again on the same branch, with the feedback', async (t) => {
@@ -246,7 +256,7 @@ describe('people', () => {
     const next = f.get(run.id);
     assert.deepEqual([next.state, next.attempt, next.triesUsed, next.baseSha, next.branch, next.worktreePath], ['AWAITING_APPROVAL', 2, 1, run.baseSha, run.branch, run.worktreePath]);
     assert.match(seen[1] ?? '', /NOTREADY/);
-    assert.deepEqual(git(f.repo, 'diff', '--name-only', next.baseSha!, next.headSha!).split('\n'), ['one.txt', 'ready']);
+    assert.deepEqual(git(ownGit(f.dataDir), 'diff', '--name-only', next.baseSha!, next.headSha!).split('\n'), ['one.txt', 'ready']);
   });
 });
 
@@ -312,7 +322,10 @@ describe('restart', () => {
   test('a branch or folder left by a crash just before the start was saved does not block the run', async (t) => {
     const f = makeFactory(t);
     const run = f.store.createRun({ title: 't', description: '' }, new Date().toISOString());
-    git(f.repo, 'worktree', 'add', '-q', '-b', `factory/${run.id}`, join(f.dataDir, 'worktrees', run.id, 'old-copy'), 'main');
+    const opened = await openRepo(f.repo, f.dataDir);
+    await takeBase(opened, 'main');
+    const own = opened.git;
+    git(own, 'worktree', 'add', '-q', '-b', `factory/${run.id}`, join(f.dataDir, 'worktrees', run.id, 'old-copy'), git(f.repo, 'rev-parse', 'main'));
     await f.engine.start();
     await f.engine.idle();
     assert.equal(f.get(run.id).state, 'AWAITING_APPROVAL', f.get(run.id).reason ?? '');

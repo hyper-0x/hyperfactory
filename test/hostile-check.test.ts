@@ -8,7 +8,7 @@ import type { HumanAction } from '../src/contract.ts';
 import { createPaperclip } from '../src/paperclip/paperclip.ts';
 import { createServer } from '../src/server/server.ts';
 import { makeFactory, noConnections } from './factory.ts';
-import { cleanup, dirty, git, goodReview, human, initRepo, js, makeWorker, marker, node, put, sh, tempDir, userState, victimIn, withMarker } from './helpers.ts';
+import { cleanup, dirty, git, goodReview, human, initRepo, js, makeWorker, marker, node, put, sh, tempDir, userState, victimIn, withMarker, ownGit } from './helpers.ts';
 
 // Tries every way in, prints what it got, and never fails, so that the check itself passes.
 const attack = `
@@ -99,7 +99,7 @@ describe('a check that writes where it should not', () => {
     assert.match(log, /TRIED \d\d\nfine\nfine/, log);
     victim.intact();
     assert.deepEqual(userState(repo), before);
-    assert.equal(git(repo, 'rev-parse', `factory/${run.id}`), run.headSha);
+    assert.equal(git(ownGit(f.dataDir), 'rev-parse', `factory/${run.id}`), run.headSha);
     for (const place of ['worktrees/other', 'tmp/other', 'other']) assert.equal(existsSync(join(f.dataDir, place)), false, place);
   });
 
@@ -114,7 +114,7 @@ describe('a check that writes where it should not', () => {
     assert.doesNotMatch(log, /MOVED|REPLACED/);
     victim.intact();
     assert.equal(run.state, 'AWAITING_APPROVAL', run.reason ?? run.feedback ?? '');
-    assert.equal(f.get(run.id).headSha, git(f.repo, 'rev-parse', `factory/${run.id}`));
+    assert.equal(f.get(run.id).headSha, git(ownGit(f.dataDir), 'rev-parse', `factory/${run.id}`));
   });
 
   test('nor can the temporary folder lead the clean-up elsewhere', async (t) => {
@@ -181,7 +181,7 @@ describe('a check that writes where it should not', () => {
     assert.deepEqual([run.state, run.attempt], ['AWAITING_APPROVAL', 2], run.reason ?? run.feedback ?? '');
     assert.deepEqual(seen, []);
     assert.equal(f.log(run.id, 'next').trim(), 'false hello');
-    assert.equal(git(f.repo, 'diff', '--name-only', run.baseSha!, run.headSha!), 'x.txt');
+    assert.equal(git(ownGit(f.dataDir), 'diff', '--name-only', run.baseSha!, run.headSha!), 'x.txt');
   });
 });
 
@@ -247,7 +247,7 @@ test('approval of what a check altered is impossible: the published commit is th
   assert.ok((await f.engine.act(run.id, action, human)).ok);
   await f.engine.idle();
   assert.doesNotMatch(reviewed, /evil/);
-  assert.doesNotMatch(git(f.repo, 'show', `factory/${run.id}:change.txt`), /evil/);
+  assert.doesNotMatch(git(ownGit(f.dataDir), 'show', `factory/${run.id}:change.txt`), /evil/);
 });
 
 test('the real gh gives no token to a check', async (t) => {

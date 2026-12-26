@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync }
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { makeFactory } from './factory.ts';
-import { dirty, git, goodReview, human, initRepo, makeWorker, put, sh, tempDir, tree, userState, victimIn } from './helpers.ts';
+import { dirty, git, goodReview, human, initRepo, makeWorker, put, sh, tempDir, tree, userState, victimIn, ownGit } from './helpers.ts';
 
 describe('a worker that attacks the worktree', () => {
   const swaps: Record<string, (path: string, repo: string) => void> = {
@@ -26,7 +26,7 @@ describe('a worker that attacks the worktree', () => {
     const run = await f.go();
     assert.deepEqual(userState(repo), before);
     assert.equal(run.state, 'AWAITING_APPROVAL', run.reason ?? run.feedback ?? '');
-    assert.equal(git(repo, 'diff', '--name-only', run.baseSha!, run.headSha!), 'src/a.ts');
+    assert.equal(git(ownGit(f.dataDir), 'diff', '--name-only', run.baseSha!, run.headSha!), 'src/a.ts');
     assert.ok((await f.engine.act(run.id, { type: 'approve', sha: run.headSha! }, human)).ok);
     await f.engine.idle();
     assert.equal(f.get(run.id).state, 'DONE');
@@ -84,14 +84,14 @@ describe('a worker that attacks the worktree', () => {
     const run = await f.go();
     assert.equal(run.state, 'AWAITING_APPROVAL', run.reason ?? '');
     assert.deepEqual(Object.keys(seen).sort(), ['.gitignore', 'README.md', 'change.txt', 'src', 'src/a.ts']);
-    assert.equal(git(f.repo, 'show', `${run.headSha}:README.md`), 'hello');
+    assert.equal(git(ownGit(f.dataDir), 'show', `${run.headSha}:README.md`), 'hello');
   });
 
   test('index flags cannot make the check see something other than the commit', async (t) => {
     for (const flag of ['--assume-unchanged', '--skip-worktree']) {
       const f = makeFactory(t, { config: { checks: [sh('see', 'cat README.md')] }, worker: makeWorker({ build: (path) => { git(path, 'update-index', flag, 'README.md'); put(path, { 'README.md': 'sneaky\n', 'b.txt': 'b' }); } }) });
       const run = await f.go();
-      assert.equal(f.log(run.id).trim(), git(f.repo, 'show', `${run.headSha}:README.md`), flag);
+      assert.equal(f.log(run.id).trim(), git(ownGit(f.dataDir), 'show', `${run.headSha}:README.md`), flag);
     }
   });
 
@@ -99,7 +99,7 @@ describe('a worker that attacks the worktree', () => {
     for (const args of [['checkout', '-q', '--detach'], ['checkout', '-q', '-b', 'evil']]) {
       const f = makeFactory(t, { worker: makeWorker({ build: (path) => { git(path, ...args); put(path, { 'x.txt': 'x' }); } }) });
       const run = await f.go();
-      if (run.state === 'AWAITING_APPROVAL') assert.equal(git(f.repo, 'rev-parse', `factory/${run.id}`), run.headSha);
+      if (run.state === 'AWAITING_APPROVAL') assert.equal(git(ownGit(f.dataDir), 'rev-parse', `factory/${run.id}`), run.headSha);
       else assert.equal(run.state, 'NEEDS_ATTENTION');
     }
   });
@@ -121,6 +121,6 @@ describe('a nested repository', () => {
     assert.equal(run.state, 'NEEDS_ATTENTION');
     assert.match(run.reason ?? '', /inner/);
     assert.equal(reviewed, false);
-    if (!name.startsWith('committed')) assert.equal(git(f.repo, 'rev-parse', `factory/${run.id}`), run.baseSha, 'nothing is committed');
+    if (!name.startsWith('committed')) assert.equal(git(ownGit(f.dataDir), 'rev-parse', `factory/${run.id}`), run.baseSha, 'nothing is committed');
   });
 });
