@@ -3,6 +3,7 @@
 set -euo pipefail
 [ $# = 1 ] && [ -f "$1" ] || { echo "usage: check-mac.sh <dmg>" >&2; exit 2; }
 DMG=$1
+export LC_ALL=C # search bytes, not characters: far faster through Node
 ROOT=$(cd "$(dirname "$0")/../.." && pwd -P)
 HERE=$ROOT/scripts/package
 
