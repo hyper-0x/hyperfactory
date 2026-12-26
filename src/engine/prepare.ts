@@ -1,6 +1,6 @@
 // What a check needs besides the commit under check (SPEC.md, "Check folders" and "Before the build").
 import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
-import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, sep } from 'node:path';
 import { executable } from '../connections/detect.ts';
 import { git } from './git.ts';
 import { run } from './process.ts';
@@ -21,15 +21,6 @@ export async function findCheckFolders(project: string): Promise<string[]> {
     })
     .map(withoutSlash)
     .filter((path) => lstatSync(join(project, path), { throwIfNoEntry: false })?.isDirectory());
-}
-
-/**
- * Whether a check's program can be started from `folder`: a name is looked for in `searched`, the PATH that
- * checks get; a path counts from the folder.
- */
-export function hasProgram(program: string, folder: string, searched = process.env.PATH ?? ''): boolean {
-  if (program.includes('/')) return executable(resolve(folder, program));
-  return searched.split(delimiter).some((entry) => executable(resolve(folder, entry, program)));
 }
 
 /** The project's check folder: a real folder, reached through no link. */

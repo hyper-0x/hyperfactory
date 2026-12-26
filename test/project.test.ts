@@ -267,12 +267,41 @@ describe('save', { concurrency: 4 }, () => {
     const f = factory(t);
     const repo = initRepo(join(f.root, 'r'), { 'tool.sh': '#!/bin/sh\n' });
     chmodSync(join(repo, 'tool.sh'), 0o755);
+    git(repo, 'commit', '-q', '-am', 'executable');
     const done = f.save(repo, { checks: ['git status', '', './tool.sh', 'nosuchprogram --all'] });
     assert.equal(done.ok, false);
     assert.equal(done.check, 2);
     assert.match(done.why, /no program "nosuchprogram"/);
     assert.equal(existsSync(f.appData), false);
     assert.equal(f.save(repo, { checks: ['git status', './tool.sh'] }).ok, true);
+  });
+
+  test('a check script must be committed on the base branch; the open checkout does not count', (t) => {
+    const f = factory(t);
+    const repo = initRepo(join(f.root, 'r'), { '.gitignore': 'node_modules/\n' });
+    git(repo, 'checkout', '-q', '-b', 'work');
+    put(repo, { 'check.sh': '#!/bin/sh\n' });
+    chmodSync(join(repo, 'check.sh'), 0o755);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'check');
+    put(repo, { 'later.sh': '#!/bin/sh\n', 'node_modules/.bin/x': '#!/bin/sh\n' });
+    chmodSync(join(repo, 'later.sh'), 0o755);
+    chmodSync(join(repo, 'node_modules/.bin/x'), 0o755);
+    for (const [checks, baseBranch] of [[['./check.sh'], 'main'], [['./later.sh'], 'work']] as const) {
+      const done = f.save(repo, { checks, baseBranch });
+      assert.equal(done.ok, false);
+      assert.equal(done.check, 0);
+      assert.match(done.why, new RegExp(`must be .*committed on the branch "${baseBranch}"`));
+    }
+    git(repo, 'checkout', '-q', 'main');
+    assert.equal(f.save(repo, { checks: ['./check.sh'], baseBranch: 'work' }).ok, true);
+    assert.equal(f.save(repo, { checks: ['./node_modules/.bin/x'], checkFolders: ['node_modules'] }).ok, true);
+    assert.equal(f.save(repo, { checks: ['./node_modules/.bin/x'], checkFolders: [] }).ok, false);
+
+    const bare = join(f.root, 'bare.git');
+    git(repo, 'clone', '-q', '--bare', repo, bare);
+    assert.equal(f.save(bare, { checks: ['./check.sh'], baseBranch: 'work' }).ok, true);
+    assert.equal(f.save(bare, { checks: ['./check.sh'], baseBranch: 'main' }).ok, false);
   });
 
   test('refuses in plain words and writes nothing', (t) => {
