@@ -42,7 +42,29 @@ const OFF = [
 const OLD_FAULTS = [
   'zeroPaddedFilemode', 'badFilemode', 'badDate', 'badDateOverflow', 'badTimezone', 'zeroPaddedDate', 'missingSpaceBeforeDate',
   'badEmail', 'badName', 'missingEmail', 'missingNameBeforeEmail', 'missingSpaceBeforeEmail', 'multipleAuthors', 'nulInCommit',
+  'missingAuthor',
+  // What a `.gitmodules` in some old commit says: we never use submodules.
+  'gitmodulesBlob', 'gitmodulesLarge', 'gitmodulesMissing', 'gitmodulesName', 'gitmodulesParse', 'gitmodulesPath',
+  'gitmodulesSymlink', 'gitmodulesUpdate', 'gitmodulesUrl',
 ];
+
+const UPDATE = "update Apple's command line tools, or install a newer git";
+
+/**
+ * Refuses a git that is too old. Ref names are files by default, and a disk that does not tell `Release`
+ * from `release` then takes one branch for the other: ours keeps them in tables (git 2.45), or needs a disk
+ * that does tell them apart.
+ */
+async function refFormat(made: string): Promise<string[]> {
+  const version = await line(made, ['version']);
+  const [, major, minor] = /(\d+)\.(\d+)/.exec(version) ?? [];
+  const at = Number(major) * 1000 + Number(minor);
+  // 2.40: `check-attr --source`.
+  if (!(at >= 2040)) throw new Error(`${clean(version)} is too old, git 2.40 or newer is needed: ${UPDATE}`);
+  if (at >= 2045) return ['--ref-format=reftable'];
+  if (!existsSync(join(dirname(made), basename(made).toUpperCase()))) return [];
+  throw new Error(`the disk of the data folder takes "Release" and "release" for one name, so git 2.45 or newer is needed: ${UPDATE}`);
+}
 
 function exec(cwd: string, args: string[], signal?: AbortSignal, maxStdout?: number, more?: { env?: Record<string, string>; input?: string; ms?: number }) {
   const command = ['git', '--no-pager', ...OFF, ...args];
@@ -148,20 +170,65 @@ function takeInfo(common: string, git: string): void {
   }
 }
 
+/** The project's settings of these names, with where each comes from. */
+async function settingsIn(project: string, names: string, signal?: AbortSignal) {
+  const listed = await exec(project, ['config', '--show-scope', '-z', '--get-regexp', names], signal);
+  // 1: there is none. Anything else than a whole list could hide one.
+  if (listed.exitCode !== 0 && listed.exitCode !== 1) {
+    throw new Error(`the project's git settings cannot be read: ${clean(listed.log.trim())}`);
+  }
+  // Pairs of scope and "name\nvalue".
+  const fields = listed.stdout.split('\0');
+  const settings = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [key = '', ...value] = fields[i + 1]!.split('\n');
+    const scope = fields[i]!;
+    settings.push({ scope, key, value: value.join('\n'), theirs: scope === 'local' || scope === 'worktree' });
+  }
+  return settings;
+}
+
+/**
+ * The project's settings do not count in the copies. Where the project may keep a secret encrypted with
+ * them, the copies would store it as it is.
+ */
+async function assertNoOwnFilters(project: string): Promise<void> {
+  const settings = await settingsIn(project, '^(core\\.attributesfile|filter\\..*\\.(clean|process))$');
+  for (const { key, theirs } of settings) {
+    if (!theirs) continue;
+    const last = (mine: boolean) => settings.findLast((s) => s.key === key && s.theirs === mine)?.value;
+    if (last(true) === last(false)) continue;
+    if (key === 'core.attributesfile') {
+      throw new Error('the project sets core.attributesFile for itself, which the factory does not read: put its rules into .git/info/attributes');
+    }
+    const name = key.slice('filter.'.length, key.lastIndexOf('.'));
+    const userHasIt = settings.some((s) => !s.theirs && s.key.startsWith(`filter.${name}.`));
+    // git answers "set" and the like also for an attribute without a filter, so these cannot be told apart.
+    if (userHasIt || ['set', 'unset', 'unspecified'].includes(name)) {
+      throw new Error(
+        `the project's settings give the filter "${clean(name)}" another command than your own settings do, so files would be stored ` +
+          `differently: make them the same, or remove ${clean(key)} from the project`,
+      );
+    }
+  }
+}
+
 /** Makes our repository for the project, or writes its settings anew. Branches and commits in it stay. */
 export async function openRepo(project: string, dataDir: string): Promise<Repo> {
   await assertOwnGitFolder(project);
   if (await tip(project, [], 'refs/heads/factory')) {
     throw new Error('the project has a branch called "factory", so no branch factory/<run> can be made in it: rename it');
   }
+  await assertNoOwnFilters(project);
   const common = await line(project, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const format = await line(project, ['rev-parse', '--show-object-format']);
   const name = createHash('sha256').update(realpathSync.native(project)).digest('hex').slice(0, 16);
   const repo = { project, common, git: join(resolve(dataDir), 'git', `${name}.git`) };
   mkdirSync(repo.git, { recursive: true });
+  const refs = await refFormat(repo.git);
   // Without these `init` starts them over.
   for (const made of ['config', 'HEAD', 'info', 'objects/info/alternates']) rmSync(join(repo.git, made), { recursive: true, force: true });
-  await must(repo.git, ['init', '-q', '--bare', '--template=', `--object-format=${format}`, repo.git]);
+  await must(repo.git, ['init', '-q', '--bare', '--template=', `--object-format=${format}`, ...refs, repo.git]);
   takeInfo(common, repo.git);
   // git-lfs finds the large files the project has, and asks no address for more, whatever `.lfsconfig` says.
   const large = join(common, 'lfs');
@@ -187,7 +254,10 @@ async function fetchFrom(repo: Repo, args: string[], signal?: AbortSignal): Prom
     GIT_CONFIG_VALUE_0: repo.project,
   };
   const result = await exec(repo.git, [...checked, ...ours(repo, ...command)], signal, undefined, { env, ms: FETCH_TIMEOUT_MS });
-  if (result.exitCode !== 0) throw new Error(`git fetch from the project failed: ${result.log.trim()}`);
+  if (result.exitCode !== 0) {
+    const reason = result.log.split('\n').find((said) => /^(remote: )?(error|fatal):/.test(said)) ?? 'git gave none';
+    throw new Error(`git fetch from the project failed, so nothing was taken over. git's reason: ${clean(reason.trim())}\n${result.log.trim()}`);
+  }
 }
 
 /** One fetch at a time. Cancel ends a running one, and one that still waits for its turn. */
@@ -217,7 +287,9 @@ async function fetchAll(repo: Repo, signal?: AbortSignal): Promise<void> {
 export function takeBase(repo: Repo, baseBranch: string, signal?: AbortSignal): Promise<string> {
   return fetching(repo, signal, async () => {
     await fetchAll(repo, signal);
-    return line(repo.git, ours(repo, 'rev-parse', '--verify', `refs/heads/${baseBranch}^{commit}`));
+    const base = await tip(repo.git, ours(repo), `refs/heads/${baseBranch}`);
+    if (!base) throw new Error(`the fetch brought no branch "${baseBranch}" from the project`);
+    return base;
   });
 }
 
@@ -232,6 +304,7 @@ export function takeIn(
 ): Promise<void> {
   const ref = `refs/heads/${branch}`;
   return fetching(repo, signal, async () => {
+    if (/^0+$/.test(baseSha)) throw new Error('this run has no base commit, because the project could not be read when it started: create a new run');
     if (headSha && (await tip(repo.git, ours(repo), ref)) && (await hasCommit(repo, headSha))) return;
     try {
       await fetchAll(repo, signal);
@@ -248,7 +321,12 @@ export function takeIn(
           `git -c core.hooksPath=/dev/null -C '${repo.project.replaceAll("'", "'\\''")}' fetch --refetch --no-filter\n${error.message}`,
       );
     }
-    if (!(await hasCommit(repo, baseSha))) throw new Error(`the run's base commit ${baseSha} is not in the project any more`);
+    if (!(await hasCommit(repo, baseSha))) {
+      throw new Error(
+        `the fetch did not bring the run's base commit ${baseSha}: the project has it in no branch or tag any more, ` +
+          'or its settings hide that branch (transfer.hideRefs, uploadpack.hideRefs)',
+      );
+    }
   });
 }
 
@@ -431,18 +509,7 @@ export async function addCopy(
  * would run when we create the branch is refused.
  */
 async function assertNoRefHook(project: string, signal?: AbortSignal): Promise<void> {
-  const listed = await exec(project, ['config', '--show-scope', '-z', '--get-regexp', '^hook\\..*\\.(command|event)$'], signal);
-  // 1: there is none. Anything else than a whole list could hide one.
-  if (listed.exitCode !== 0 && listed.exitCode !== 1) {
-    throw new Error(`the project's git settings cannot be read, so no branch is created in it: ${clean(listed.log.trim())}`);
-  }
-  // Pairs of scope and "name\nvalue".
-  const fields = listed.stdout.split('\0');
-  const settings = [];
-  for (let i = 0; i + 1 < fields.length; i += 2) {
-    const [key = '', ...value] = fields[i + 1]!.split('\n');
-    settings.push({ scope: fields[i]!, hook: key.slice(0, key.lastIndexOf('.')), key, value: value.join('\n') });
-  }
+  const settings = (await settingsIn(project, '^hook\\..*\\.(command|event)$', signal)).map((s) => ({ ...s, hook: s.key.slice(0, s.key.lastIndexOf('.')) }));
   const onRefs = new Set(settings.filter((s) => s.key.endsWith('.event') && s.value === 'reference-transaction').map((s) => s.hook));
   const found = settings.find((s) => onRefs.has(s.hook) && s.scope !== 'system' && s.scope !== 'global');
   if (found) {
@@ -455,8 +522,12 @@ async function assertNoRefHook(project: string, signal?: AbortSignal): Promise<v
 
 /** Where publishing writes, a link would lead it out of the project. */
 function assertNoLinks(common: string, ref: string): void {
-  const folders = ['objects', 'objects/pack', 'refs', 'refs/heads', dirname(ref), 'logs', 'logs/refs', 'logs/refs/heads', `logs/${dirname(ref)}`];
-  for (const [names, is] of [[[...folders, 'reftable'], 'isDirectory'], [[ref, `logs/${ref}`], 'isFile']] as const) {
+  // With reftable the refs are in `reftable/`, and `refs/heads` is a plain file that says so.
+  const tables = existsSync(join(common, 'reftable'));
+  const folders = ['objects', 'objects/pack', 'refs', 'reftable'];
+  const files = tables ? ['refs/heads'] : [ref, `logs/${ref}`];
+  if (!tables) folders.push('refs/heads', dirname(ref), 'logs', 'logs/refs', 'logs/refs/heads', `logs/${dirname(ref)}`);
+  for (const [names, is] of [[folders, 'isDirectory'], [files, 'isFile']] as const) {
     for (const name of names) {
       const stat = lstatSync(join(common, name), { throwIfNoEntry: false });
       if (stat && !stat[is]()) throw new Error(`nothing is published: ${join(common, name)} in the project is a link, or not what git makes there`);

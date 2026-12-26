@@ -114,9 +114,14 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       queue = new AbortController();
       const wanted = AbortSignal.any([halt.signal, queue.signal]);
       // A fetch that fails is made again by the run's first stage, which then says why.
-      const baseSha = await takeBase(await ownRepo(), config.baseBranch, wanted).catch(() =>
-        revParse(config.repoPath, `refs/heads/${config.baseBranch}`),
-      );
+      let unread: string | undefined;
+      const baseSha = await takeBase(await ownRepo(), config.baseBranch, wanted)
+        .catch(() => revParse(config.repoPath, `refs/heads/${config.baseBranch}`))
+        .catch((error: unknown) => {
+          unread = error instanceof Error ? error.message : String(error);
+          // Only a run that has started can fail, and it starts with a commit: this one stands for none.
+          return '0'.repeat(40);
+        });
       // No await from here to apply, so the slot count cannot go stale.
       const runs = store.listRuns();
       if (!running || runs.filter((r) => ACTIVE_STATES.includes(r.state)).length >= config.maxActiveRuns) return;
@@ -130,7 +135,8 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
         worktreePath: join(worktrees, next.id),
       });
       if (!started.ok) return;
-      drive(next.id);
+      if (unread === undefined) drive(next.id);
+      else apply(next.id, { type: 'failed', actor: SYSTEM, attempt: started.run.attempt, reason: `the project could not be read: ${unread}` });
     }
   }
 

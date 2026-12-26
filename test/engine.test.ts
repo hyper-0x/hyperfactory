@@ -151,14 +151,18 @@ describe('queue', () => {
     assert.equal(order.length, 7);
   });
 
-  test('a base branch that cannot be read leaves the run QUEUED, and it starts later', async (t) => {
+  test('a base branch that cannot be read fails the run with the reason, and a later run starts', async (t) => {
     const f = makeFactory(t, { config: { baseBranch: 'later' } });
     const run = await f.go();
-    assert.equal(run.state, 'QUEUED');
+    assert.equal(run.state, 'NEEDS_ATTENTION');
+    assert.match(run.reason!, /the project could not be read: .*/);
     git(f.repo, 'branch', 'later', 'main');
     const second = f.engine.createRun({ title: 'second', description: '' });
     await f.engine.idle();
-    assert.deepEqual([f.get(run.id).state, f.get(second.id).state], ['AWAITING_APPROVAL', 'AWAITING_APPROVAL']);
+    assert.equal(f.get(second.id).state, 'AWAITING_APPROVAL', f.get(second.id).reason ?? '');
+    await f.engine.act(run.id, { type: 'retry' }, human);
+    await f.engine.idle();
+    assert.match(f.get(run.id).reason ?? f.get(run.id).state, /create a new run/);
   });
 
   test('subscribers hear of the new run and of every saved event, until they leave; one that throws does no harm', async (t) => {
