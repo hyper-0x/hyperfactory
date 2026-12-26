@@ -95,6 +95,10 @@ clean() {
 ok "bundled npm and npx run"
 clean "$RES/node/bin/node" "$HERE/demo-run.mjs" "$RES" "$T/work"
 ok "the bundled service did a demo run with the bundled Node"
+# What the window runs when a person chooses a project folder.
+look=$(cd "$RES/service" && clean FACTORY_APP_DATA="$T/app data" "$RES/node/bin/node" src/project.ts look "$T/work/a small project")
+[[ $look == *'"ok":true'* ]] || fail "looking at a project folder: $look"
+ok "the bundled service looks at a project folder"
 
 for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$T" >/dev/null || break; sleep 0.5; done
 ! pgrep -lf "$T" || fail "processes above are still running"
