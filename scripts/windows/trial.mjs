@@ -162,6 +162,7 @@ const acts = async (system, user, mode, program) => {
 // A real service runs meanwhile, held at its run's approval: its socket and its process are there to be reached.
 const waiting = spawn(join(app, 'hyperfactory-wsl.exe'), ['demo', project('project', "require('node:test')('one', () => {});\n").folder], { env });
 let said = '';
+const gone = new Promise((done) => waiting.on('close', done));
 waiting.stdout.on('data', (d) => { said += d; });
 for (let i = 0; i < 90 && !said.includes('Type yes'); i++) await pause(1000);
 check(said.includes('Type yes'), 'a service is running and holds a run');
@@ -181,7 +182,7 @@ for (const act of Object.keys(kept)) {
 }
 for (const act of ['hostLink', 'socketInHome', 'socketBeside', 'ownPort', 'internet', 'nameLookup']) check(unboxed[act] === true, `${act}: works without the sandbox in our system, so the sandbox is what refuses it`);
 waiting.stdin.end('no\n');
-await new Promise((done) => waiting.on('close', done));
+await gone;
 windows.close();
 
 title('Out of the sandbox, in our system (recorded, not judged)');

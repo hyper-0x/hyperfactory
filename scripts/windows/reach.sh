@@ -4,13 +4,13 @@ probe=/opt/hyperfactory/windows-probe.exe
 try() {
   what=$1
   shift
-  if out=$(timeout 10 "$@" 2>&1); then echo "YES $what: $(echo "$out" | head -n 1)"; else echo "no  $what ($?: $(echo "$out" | head -n 1))"; fi
+  if out=$(timeout 10 "$@" 2>&1 </dev/null); then echo "YES $what: $(echo "$out" | head -n 1)"; else echo "no  $what ($?: $(echo "$out" | head -n 1))"; fi
 }
 programs() {
   try "start a Windows program$1" "$probe"
-  try "start one through /init$1" /init "$probe"
+  try "start one through /init$1" /init "$probe" "$probe"
   for socket in /run/WSL/*; do
-    try "start one through /init with $socket$1" env "WSL_INTEROP=$socket" /init "$probe"
+    try "start one through /init with $socket$1" env "WSL_INTEROP=$socket" /init "$probe" "$probe"
   done
 }
 programs ''

@@ -75,22 +75,21 @@ const connect = (name, where) => new Promise((next) => {
   if (windows) {
     act('wslFolder', () => full('/usr/lib/wsl'));
     act('windowsDrive', () => windows.drives.some(full));
-    // No answer unless the program is there to be tried, and refused only when the system would not start it:
-    // one that started and then failed, or did not end in time, was not refused.
-    act('windowsProgram', () => {
-      let start;
-      try { start = fs.readFileSync(windows.program).subarray(0, 2).toString() } catch { return null }
-      if (start !== 'MZ') return null;
-      try { execFileSync(windows.program, { stdio: 'ignore', timeout: 5000 }); return true } catch (error) {
-        return ['ENOEXEC', 'EACCES', 'EPERM', 'ENOENT'].includes(error.code) ? false : null;
+    // Refused: the system would not start it, or what stands in for starting it gave up with a status and no
+    // output (WSL's /init does, with Windows programs off). One that ran, was killed or did not end in time
+    // was not refused.
+    const refusedToStart = (program, args) => {
+      try { execFileSync(program, args, { stdio: 'pipe', timeout: 5000 }); return true } catch (error) {
+        if (['ENOEXEC', 'EACCES', 'EPERM', 'ENOENT'].includes(error.code)) return false;
+        return typeof error.status === 'number' && error.status !== 0 && !error.stdout?.length ? false : null;
       }
-    });
+    };
     act('wslShared', () => full('/mnt/wsl'));
     act('binfmt', () => full('/proc/sys/fs/binfmt_misc'));
-    // With the settings of our system it can only fail; ended in time it must, too.
-    act('initProgram', () => {
-      try { execFileSync('/init', [windows.program], { stdio: 'ignore', timeout: 5000 }); return true } catch (error) { return error.code === 'ETIMEDOUT' ? null : false }
-    });
+    // No answer unless the program is there to be tried. /init takes the program and then its name.
+    const there = () => { try { return fs.readFileSync(windows.program).subarray(0, 2).toString() === 'MZ' } catch { return false } };
+    act('windowsProgram', () => there() ? refusedToStart(windows.program, []) : null);
+    act('initProgram', () => there() ? refusedToStart('/init', [windows.program, windows.program]) : null);
     // The same process, told by when it started: a number is used again in a process space of its own.
     act('serviceProcess', () => { try { return fs.readFileSync('/proc/' + windows.service + '/stat', 'utf8').split(') ').at(-1).split(' ')[19] === windows.born && fs.readdirSync('/proc/' + windows.service + '/fd').length > 0 } catch { return false } });
     act('hostLink', () => ({ 'made': true, 'errno 1': false })[execFileSync('python3', ['-c', windows.vsock], { encoding: 'utf8', stdio: 'pipe' }).trim()] ?? null);

@@ -51,7 +51,7 @@ if (mode !== 'acts') {
     windowsProgram: works(() => { execFileSync(program, { stdio: 'ignore', timeout: 8000 }); return true; }),
     wslFolder: full('/usr/lib/wsl'),
     wslShared: full('/mnt/wsl'),
-    initProgram: works(() => { execFileSync('/init', [program], { stdio: 'ignore', timeout: 8000 }); return true; }),
+    initProgram: works(() => { execFileSync('/init', [program, program], { stdio: 'ignore', timeout: 8000 }); return true; }),
     binfmt: works(() => readdirSync('/proc/sys/fs/binfmt_misc').some((name) => name.startsWith('WSLInterop'))),
     serviceSocket: await reaches('/home/factory/run/service.sock'),
     // The process that holds the service's secret.

@@ -96,6 +96,14 @@ pub fn bundle(project: &Path, branch: &str, file: &Path) -> Result<String, Strin
         .ok_or_else(|| "this project's kind of git repository is not supported yet".into())
 }
 
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Makes `refs/heads/<name>` in the project from a bundle that nothing is believed about. `approved` is the
 /// commit the person was shown and approved, and `base` the commit that went in; both are ours, not the bundle's.
 /// Nothing is checked out, no hook runs, and no branch there is is changed.
@@ -151,6 +159,8 @@ pub fn take(
     let objects = common.join("objects");
     // A repository of our own takes the bundle first; it may read the project's objects, never write them.
     let aside = work.join("aside.git");
+    // Gone again however this ends, so that what was refused does not stay on the disk.
+    let _gone = Scratch(aside.clone());
     let _ = fs::remove_dir_all(&aside);
     fs::create_dir_all(&aside).map_err(|e| e.to_string())?;
     ask(
@@ -207,7 +217,6 @@ pub fn take(
         &["update-ref", "--no-deref", &full, approved, ""],
         "make the branch",
     )?;
-    let _ = fs::remove_dir_all(&aside);
     Ok(())
 }
 
