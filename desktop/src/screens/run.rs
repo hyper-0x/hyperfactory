@@ -2,19 +2,20 @@
 
 use factory_client::{RunDetail, RunEvent, RunState, Severity};
 use factory_ui::{
-    Badge, Button, ButtonKind, Card, CodeBlock, DiffView, ErrorNote, IconName, KeyValue,
-    PageHeader, RightToLeftTag, Status, StatusBadge, h_flex, right_to_left, theme,
+    Badge, Button, ButtonKind, Card, CodeBlock, DecisionBar, DiffView, ErrorNote, IconName,
+    KeyValue, PageHeader, RightToLeftTag, ScrollArea, StageTrack, StatePill, Status, StatusBadge,
+    Tabs, TimelineLine, h_flex, right_to_left, theme,
     tokens::{self, Type as _},
     v_flex, visible, visible_line,
 };
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, IntoElement, ParentElement as _, SharedString,
-    Styled as _, div, prelude::FluentBuilder as _,
+    AnyElement, App as App_, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _,
 };
 
 use super::{failed, loading, on, page};
 use crate::{
-    app::{App, Ask, Screen},
+    app::{App, Ask, Screen, Tab, seen_key},
     model,
 };
 
@@ -23,7 +24,17 @@ fn part() -> gpui::Div {
     v_flex().w_full().gap(tokens::space::XS)
 }
 
+/// What a view says while it has nothing to show.
+fn nothing(words: &'static str, cx: &App_) -> AnyElement {
+    div()
+        .flex_none()
+        .text_color(theme::colors(cx).muted)
+        .child(words)
+        .into_any_element()
+}
+
 impl App {
+    /// A run: its head, its views and, while it needs a person, the bar.
     pub(super) fn run(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
         if let Some(blocked) = self.without_service("Run", cx) {
             return blocked;
@@ -42,100 +53,214 @@ impl App {
             }
             Some(Ok(both)) => both,
         };
+        let c = theme::colors(cx);
         let run = &detail.run;
         let offer = model::offer(run.state);
-        // The branch below has the whole id.
-        let mut header = PageHeader::new(run.title.clone())
-            .note(format!(
-                "Run {} · updated {}",
-                run.id,
-                model::when(&run.updated_at)
-            ))
-            .one_line()
-            .back(back);
-        let ask = |button: Button, ask: Ask| {
-            button
-                .busy(self.busy)
-                .on_click(on(&me, move |app, window, cx| {
-                    app.ask(ask.clone(), window, cx)
-                }))
-        };
-        if offer.cancel {
-            header = header.action(ask(
-                Button::new("cancel-run", "Cancel run").kind(ButtonKind::Quiet),
-                Ask::Cancel(id.to_owned()),
-            ));
-        }
-        if offer.retry {
+        let tab = self.tab.unwrap_or(Tab::Overview);
+        let (status, word) = model::state_word(run.state);
+        let track = model::stages(detail)
+            .into_iter()
+            .fold(StageTrack::new("track"), |track, (name, status, word)| {
+                track.stage(name, status, word)
+            });
+        let cancel = offer.cancel.then(|| {
             let run = id.to_owned();
-            header = header.action(
-                Button::new("retry", "Retry")
-                    .kind(if model::needs_new_run(detail.run.reason.as_deref()) {
-                        ButtonKind::Plain
-                    } else {
-                        ButtonKind::Primary
-                    })
+            div().ml_auto().debug_selector(|| "cancel".into()).child(
+                Button::new("cancel-run", "Cancel run")
+                    .kind(ButtonKind::Quiet)
                     .busy(self.busy)
-                    .on_click(on(&me, move |app, _, cx| {
-                        app.act(run.clone(), factory_client::Action::Retry, cx)
+                    .on_click(on(&me, move |app, window, cx| {
+                        app.ask(Ask::Cancel(run.clone()), window, cx)
                     })),
+            )
+        });
+        let head = v_flex()
+            .flex_none()
+            .gap(tokens::space::XS)
+            .px(tokens::space::L)
+            .pt(tokens::space::M)
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(tokens::space::M)
+                    .child(back)
+                    .child(
+                        // One line: the whole title is in Overview.
+                        div()
+                            .debug_selector(|| "run-title".into())
+                            .min_w_0()
+                            .flex_1()
+                            .flex_basis(tokens::layout::TITLE_MIN)
+                            .truncate()
+                            .title()
+                            .child(visible_line(&run.title)),
+                    )
+                    .child(StatePill::new(status, word))
+                    .child(track)
+                    .children(cancel),
+            )
+            .when(run.state == RunState::Publishing, |head| {
+                head.child(
+                    div()
+                        .debug_selector(|| "publishing-why".into())
+                        .small()
+                        .text_color(c.muted)
+                        .child(model::NO_CANCEL_WHILE_PUBLISHING),
+                )
+            });
+
+        let counts = model::tab_counts(detail);
+        let chosen = me.clone();
+        let tabs = Tabs::new(
+            "run-tabs",
+            Tab::ALL.map(|tab| format!("{tab:?}")),
+            Tab::ALL.iter().position(|t| *t == tab).unwrap_or(0),
+            move |i, _, cx| {
+                chosen.update(cx, |app, cx| {
+                    app.tab = Tab::ALL.get(i).copied();
+                    cx.notify();
+                })
+            },
+        )
+        .counts(counts)
+        .end(div().mono().caption().text_color(c.dim).child(format!(
+            "run {}",
+            run.id.chars().take(8).collect::<String>()
+        )));
+
+        let failure = self.failures.get(&self.screen).map(|error| {
+            div()
+                .flex_none()
+                .px(tokens::space::M)
+                .child(ErrorNote::new(error.to_owned()))
+        });
+        let content = match tab {
+            Tab::Overview => self.overview(detail, cx),
+            Tab::Checks => vec![
+                self.checks(detail, cx)
+                    .unwrap_or_else(|| nothing("No checks have run yet.", cx)),
+            ],
+            Tab::Review => vec![review(detail, cx)],
+            Tab::Changes => vec![changes(detail, diff, &me, cx)],
+            Tab::Events => vec![events(detail, cx)],
+        };
+        // Its own place in each view of each run.
+        let view = SharedString::from(format!("run-{id}-{tab:?}"));
+
+        v_flex()
+            .size_full()
+            .child(head)
+            .child(
+                v_flex()
+                    .track_focus(&self.areas[1])
+                    .flex_none()
+                    .px(tokens::space::L)
+                    .py(tokens::space::XS)
+                    .child(tabs),
+            )
+            .children(failure)
+            .child(
+                v_flex()
+                    .debug_selector(|| "run-content".into())
+                    .track_focus(&self.areas[2])
+                    .flex_1()
+                    .min_h(tokens::layout::CONTENT_MIN)
+                    .child(ScrollArea::new(view).children(content)),
+            )
+            .children(self.bar(detail, diff, cx).map(|bar| {
+                v_flex()
+                    .debug_selector(|| "run-bar".into())
+                    .track_focus(&self.areas[3])
+                    .min_h_0()
+                    .p(tokens::space::M)
+                    .child(bar)
+            }))
+            .into_any_element()
+    }
+
+    /// The one place the run stops for a person, on every view: a decision
+    /// that waits, or a run that needs attention.
+    fn bar(&self, detail: &RunDetail, diff: &str, cx: &mut Context<Self>) -> Option<DecisionBar> {
+        let me = cx.entity();
+        let run = &detail.run;
+        let offer = model::offer(run.state);
+        let id = run.id.clone();
+        if offer.retry {
+            let kind = if model::needs_new_run(run.reason.as_deref()) {
+                ButtonKind::Plain
+            } else {
+                ButtonKind::Primary
+            };
+            let reason = run
+                .reason
+                .as_deref()
+                .map_or_else(|| "No reason was given.".to_owned(), model::reason);
+            let retry = Button::new("retry", "Retry")
+                .kind(kind)
+                .busy(self.busy)
+                .on_click(on(&me, move |app, _, cx| {
+                    app.act(id.clone(), factory_client::Action::Retry, cx)
+                }));
+            return Some(
+                DecisionBar::new("This run needs attention")
+                    .stopped()
+                    .of(format!("{}/{}", run.id, run.attempt))
+                    .fact(Status::NeedsPerson, reason)
+                    .action(div().debug_selector(|| "retry".into()).child(retry)),
             );
         }
-        if offer.decide {
-            header = header.action(ask(
-                Button::new("reject", "Reject").kind(ButtonKind::Danger),
-                Ask::Reject(id.to_owned()),
-            ));
-            if let Some(sha) = &run.head_sha {
-                header = header.action(ask(
-                    Button::new("approve", "Approve")
-                        .kind(ButtonKind::Primary)
-                        .icon(IconName::Approve),
-                    Ask::Approve {
-                        run: id.to_owned(),
-                        sha: sha.clone(),
-                    },
-                ));
-            }
+        if !offer.decide {
+            return None;
         }
-
-        let mut body = Vec::new();
-        if let Some(error) = self.failures.get(&self.screen) {
-            body.push(ErrorNote::new(error.to_owned()).into_any_element());
-        }
-        let (status, word) = model::state_word(run.state);
-        let mut about = Card::new().child(
-            h_flex()
-                .flex_wrap()
-                .gap(tokens::space::S)
-                .child(StatusBadge::new(status, word))
-                .children(model::stages(detail).map(|(name, status, word)| {
-                    StatusBadge::new(status, format!("{name}: {word}"))
-                })),
+        let folders = match &self.state {
+            Some(Ok(state)) => state.config.check_folders.as_slice(),
+            _ => &[],
+        };
+        let seen = run
+            .head_sha
+            .as_deref()
+            .is_some_and(|sha| self.end_seen(run, sha));
+        let mut bar = model::facts(detail, diff, seen, folders).into_iter().fold(
+            DecisionBar::new("Approve exactly this commit?"),
+            |bar, (status, text)| match status {
+                Some(status) => bar.fact(status, text),
+                None => bar.hint(text),
+            },
         );
-        if let Some(label) = model::from_paperclip(run) {
-            about = about.child(KeyValue::new("From Paperclip", visible_line(label)));
+        bar = bar.of(format!("{}/{}", run.id, run.attempt));
+        let reject = {
+            let id = id.clone();
+            Button::new("reject", "Reject")
+                .kind(ButtonKind::Danger)
+                .busy(self.busy)
+                .on_click(on(&me, move |app, window, cx| {
+                    app.ask(Ask::Reject(id.clone()), window, cx)
+                }))
+        };
+        bar = bar.action(div().debug_selector(|| "reject".into()).child(reject));
+        // The commit in the bar is the one the question will be about.
+        if let Some(sha) = run.head_sha.clone() {
+            bar = bar.commit(sha.clone());
+            let approve = Button::new("approve", "Approve")
+                .kind(ButtonKind::Primary)
+                .icon(IconName::Approve)
+                .busy(self.busy)
+                .on_click(on(&me, move |app, window, cx| {
+                    let ask = Ask::Approve {
+                        run: id.clone(),
+                        sha: sha.clone(),
+                    };
+                    app.ask(ask, window, cx)
+                }));
+            bar = bar.action(div().debug_selector(|| "approve".into()).child(approve));
         }
-        if let Some(reason) = &run.reason {
-            about = about.child(KeyValue::new("Reason", model::reason(reason)));
-        }
-        if let Some(feedback) = &run.feedback {
-            about = about.child(KeyValue::new("To be fixed", feedback.clone()));
-        }
-        if !run.description.is_empty() {
-            about = about.child(KeyValue::new("Request", run.description.clone()));
-        }
-        if let Some(branch) = &run.branch {
-            about = about.child(KeyValue::new("Branch", branch.clone()).mono());
-        }
-        if let Some(sha) = &run.head_sha {
-            about = about.child(KeyValue::new("Change id", sha.clone()).mono());
-        }
-        if run.state == RunState::AwaitingApproval
-            && let Some(note) = self.packages_untried(detail)
-        {
-            body.push(ErrorNote::new(note).into_any_element());
-        }
+        Some(bar)
+    }
+
+    fn overview(&self, detail: &RunDetail, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let me = cx.entity();
+        let run = &detail.run;
+        let mut body = Vec::new();
         if model::needs_connections(detail) {
             body.push(
                 ErrorNote::new("The tool could not work. Choose or set up one, then retry.")
@@ -145,6 +270,11 @@ impl App {
                     )
                     .into_any_element(),
             );
+        }
+        if run.state == RunState::AwaitingApproval
+            && let Some(note) = self.packages_untried(detail)
+        {
+            body.push(ErrorNote::new(note).into_any_element());
         }
         if run.state == RunState::Done
             && let Some(branch) = &run.branch
@@ -172,14 +302,36 @@ impl App {
                     .into_any_element(),
             );
         }
+        let mut about = Card::new()
+            .child(h_flex().flex_wrap().gap(tokens::space::S).children(
+                model::stages(detail).map(|(name, status, word)| {
+                    StatusBadge::new(status, format!("{name}: {word}"))
+                }),
+            ))
+            .child(KeyValue::new("Title", run.title.clone()))
+            .child(KeyValue::new("Run id", run.id.clone()).mono())
+            .child(KeyValue::new("Updated", model::when(&run.updated_at)));
+        if let Some(label) = model::from_paperclip(run) {
+            about = about.child(KeyValue::new("From Paperclip", visible_line(label)));
+        }
+        if let Some(reason) = &run.reason {
+            about = about.child(KeyValue::new("Reason", model::reason(reason)));
+        }
+        if let Some(feedback) = &run.feedback {
+            about = about.child(KeyValue::new("To be fixed", feedback.clone()));
+        }
+        if !run.description.is_empty() {
+            about = about.child(KeyValue::new("Request", run.description.clone()));
+        }
+        if let Some(branch) = &run.branch {
+            about = about.child(KeyValue::new("Branch", branch.clone()).mono());
+        }
+        if let Some(sha) = &run.head_sha {
+            about = about.child(KeyValue::new("Change id", sha.clone()).mono());
+        }
         body.push(about.into_any_element());
-
-        body.extend(self.checks(detail, cx));
-        body.extend(review(detail, cx));
-        body.extend(changes(detail, diff, &me));
         body.extend(agents(detail));
-        body.extend(model::accepted(detail).next().map(|_| events(detail, cx)));
-        page(SharedString::from(format!("run-{id}")), header, body)
+        body
     }
 
     pub(super) fn packages_untried(&self, detail: &RunDetail) -> Option<String> {
@@ -244,8 +396,10 @@ impl App {
     }
 }
 
-fn review(detail: &RunDetail, cx: &mut Context<App>) -> Option<AnyElement> {
-    let review = model::review(detail)?;
+fn review(detail: &RunDetail, cx: &mut Context<App>) -> AnyElement {
+    let Some(review) = model::review(detail) else {
+        return nothing("No review yet.", cx);
+    };
     let c = theme::colors(cx);
     let card = Card::new().title("Review");
     let card = match review {
@@ -282,7 +436,7 @@ fn review(detail: &RunDetail, cx: &mut Context<App>) -> Option<AnyElement> {
             }
         }
     };
-    Some(card.into_any_element())
+    card.into_any_element()
 }
 
 /// Keeps stacked accents in an agent's text from drawing over what is around it.
@@ -290,17 +444,17 @@ fn clipped() -> gpui::Div {
     div().min_w_0().overflow_hidden()
 }
 
-fn changes(detail: &RunDetail, diff: &str, app: &Entity<App>) -> Option<AnyElement> {
+fn changes(detail: &RunDetail, diff: &str, app: &Entity<App>, cx: &mut Context<App>) -> AnyElement {
     let files = model::changed_files(detail);
     if diff.is_empty() && files.is_empty() {
-        return None;
+        return nothing("No change yet.", cx);
     }
-    let mut card = Card::new().title("Changes");
+    let mut about = v_flex().w_full().gap(tokens::space::S).px(tokens::space::L);
     if let Some(warning) = model::left_out(diff, detail.run.branch.as_deref()) {
-        card = card.child(ErrorNote::new(warning));
+        about = about.child(ErrorNote::new(warning));
     }
     if !files.is_empty() {
-        card = card.child(v_flex().mono().small().gap(tokens::space::XXS).children(
+        about = about.child(v_flex().mono().small().gap(tokens::space::XXS).children(
             files.iter().map(|f| {
                 h_flex()
                     .gap(tokens::space::S)
@@ -309,17 +463,21 @@ fn changes(detail: &RunDetail, diff: &str, app: &Entity<App>) -> Option<AnyEleme
             }),
         ));
     }
+    let mut block = Card::new().title("Changes").flush().child(about);
     if !diff.is_empty() {
-        // Its own state, scroll position included, for each commit.
+        // Its own state, scroll position included, for each attempt's commit.
+        let (run, attempt) = (&detail.run.id, detail.run.attempt);
         let commit = detail.run.head_sha.clone().unwrap_or_default();
-        let id = SharedString::from(format!("diff-{}-{commit}", detail.run.id));
+        let change = seen_key(run, attempt, &commit);
+        let id = SharedString::from(format!("diff-{change}"));
         let app = app.clone();
-        card = card.child(
+        block = block.child(
             DiffView::new(id, diff.to_owned())
-                .on_end(move |_, cx| app.update(cx, |app, cx| app.saw_end(commit.clone(), cx))),
+                .bare()
+                .on_end(move |_, cx| app.update(cx, |app, cx| app.saw_end(change.clone(), cx))),
         );
     }
-    Some(card.into_any_element())
+    block.into_any_element()
 }
 
 /// Which tool did each build and review, on what, and with how much.
@@ -346,14 +504,20 @@ fn agents(detail: &RunDetail) -> Option<AnyElement> {
 }
 
 fn events(detail: &RunDetail, cx: &mut Context<App>) -> AnyElement {
-    let c = theme::colors(cx);
+    let accepted: Vec<_> = model::accepted(detail).collect();
+    if accepted.is_empty() {
+        return nothing("Nothing has happened yet.", cx);
+    }
+    let last = accepted.len() - 1;
     Card::new()
         .title("Events")
-        .children(model::accepted(detail).map(|stored| {
-            let (what, note) = model::event(stored);
-            part()
-                .child(what)
-                .child(div().small().text_color(c.muted).child(visible(&note)))
-        }))
+        .child(
+            v_flex()
+                .w_full()
+                .children(accepted.iter().enumerate().map(|(i, stored)| {
+                    let (time, words) = model::event(stored);
+                    TimelineLine::new(time, words).first(i == 0).last(i == last)
+                })),
+        )
         .into_any_element()
 }

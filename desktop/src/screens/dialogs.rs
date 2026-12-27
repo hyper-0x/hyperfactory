@@ -84,8 +84,9 @@ impl App {
                 };
                 let branch = shown.and_then(|(detail, _)| detail.run.branch.clone());
                 // What must be known first, so that it is seen without scrolling.
-                let diff = shown.is_some_and(|(_, diff)| !diff.is_empty());
-                if diff && !self.seen_end.contains(sha) {
+                if shown.is_some_and(|(detail, diff)| {
+                    !diff.is_empty() && !self.end_seen(&detail.run, sha)
+                }) {
                     dialog = dialog.child(marked(
                         "approve-unseen",
                         "You have not scrolled to the end of the change.",

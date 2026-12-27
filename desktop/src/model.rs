@@ -196,9 +196,102 @@ pub fn offer(state: RunState) -> Offer {
         retry: state == RunState::NeedsAttention,
         cancel: !matches!(
             state,
-            RunState::Done | RunState::Cancelled | RunState::Other
+            RunState::Publishing | RunState::Done | RunState::Cancelled | RunState::Other
         ),
     }
+}
+
+/// The service's words for why a run cannot be cancelled just now.
+pub const NO_CANCEL_WHILE_PUBLISHING: &str =
+    "This run is being published and cannot be cancelled now: wait until that has ended.";
+
+fn many(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+/// What the decision bar says before a person decides: each with a state for
+/// its icon and colour, or none for a thing to know that is no failure. Only
+/// counts and what the service itself says: no word an agent wrote, and no
+/// name of a file it made, can stand here as a fact.
+pub fn facts(
+    detail: &RunDetail,
+    diff: &str,
+    end_seen: bool,
+    check_folders: &[String],
+) -> Vec<(Option<Status>, String)> {
+    let mut failed = Vec::new();
+    let mut passed = Vec::new();
+    let mut hints = Vec::new();
+    match check_results(detail) {
+        None => hints.push("The results of the checks are not known.".to_owned()),
+        Some([]) => hints.push("No checks ran.".to_owned()),
+        Some(results) => {
+            let names: Vec<String> = results
+                .iter()
+                .filter(|r| r.exit_code != Some(0))
+                .map(|r| factory_ui::visible_line(&r.name).to_string())
+                .collect();
+            let of = results.len();
+            match names.len() {
+                0 => passed.push(format!("{} passed", many(of, "check"))),
+                n => failed.push(format!(
+                    "{n} of {} failed: {}",
+                    many(of, "check"),
+                    names.join(", ")
+                )),
+            }
+        }
+    }
+    match review(detail) {
+        None => hints.push("No review is known.".to_owned()),
+        Some(None) => failed.push("The reviewer's answer could not be read.".to_owned()),
+        Some(Some(review)) => {
+            let all = review.findings.len();
+            let blocking = review
+                .findings
+                .iter()
+                .filter(|f| f.severity == Severity::Blocking)
+                .count();
+            match (all, blocking) {
+                (0, _) => passed.push("Review passed".to_owned()),
+                (_, 0) => hints.push(format!(
+                    "The review has {} to read, none blocking.",
+                    many(all, "finding")
+                )),
+                _ => failed.push(format!(
+                    "The review has {}, {blocking} blocking.",
+                    many(all, "finding")
+                )),
+            }
+        }
+    }
+    failed.extend(left_out(diff, detail.run.branch.as_deref()));
+    if !diff.is_empty() && !end_seen {
+        hints.push("You have not scrolled to the end of the change.".to_owned());
+    }
+    let lists = package_lists(detail, check_folders).len();
+    if lists > 0 {
+        hints.push(format!(
+            "This change edits {}. The checks ran with the packages that are installed now, \
+             not with changed ones.",
+            many(lists, "package list")
+        ));
+    }
+    let failed = failed.into_iter().map(|t| (Some(Status::NeedsPerson), t));
+    let passed = passed.into_iter().map(|t| (Some(Status::Done), t));
+    let hints = hints.into_iter().map(|t| (None, t));
+    failed.chain(passed).chain(hints).collect()
+}
+
+/// How many things each tab of a run holds; the first holds no list.
+pub fn tab_counts(detail: &RunDetail) -> [Option<usize>; 5] {
+    [
+        None,
+        Some(check_results(detail).map_or(0, <[CheckResult]>::len)),
+        Some(review(detail).flatten().map_or(0, |r| r.findings.len())),
+        Some(changed_files(detail).len()),
+        Some(accepted(detail).count()),
+    ]
 }
 
 /// Build, checks, review, approval and publishing of the latest attempt.
@@ -429,7 +522,7 @@ pub fn draft(selected: &Selection, providers: &[ProviderId]) -> Draft {
     }
 }
 
-/// What happened, and what it says.
+/// When it happened, and what.
 pub fn event(stored: &StoredEvent) -> (String, String) {
     let (what, said) = match &stored.event {
         RunEvent::Start { .. } => ("Started", String::new()),
@@ -450,14 +543,14 @@ pub fn event(stored: &StoredEvent) -> (String, String) {
         RunEvent::Cancel { .. } => ("Cancelled", String::new()),
         RunEvent::Other => ("Something newer than this app", String::new()),
     };
-    let mut note = when(&stored.at);
+    let mut words = what.to_owned();
     if stored.from != stored.to {
-        note += &format!(" · now {}", state_word(stored.to).1.to_lowercase());
+        words += &format!(" · now {}", state_word(stored.to).1.to_lowercase());
     }
     if !said.is_empty() {
-        note += &format!(" · {said}");
+        words += &format!(" · {said}");
     }
-    (what.to_owned(), note)
+    (when(&stored.at), words)
 }
 
 pub fn exit(code: Option<i64>) -> String {
@@ -562,15 +655,11 @@ const PACKAGE_LISTS: [&str; 7] = [
 /// Checks get copies of the packages installed now: a change to the list of
 /// packages was not tried by them.
 pub fn packages_untried(detail: &RunDetail, check_folders: &[String]) -> Option<String> {
-    let edited: Vec<String> = changed_files(detail)
-        .iter()
-        .filter(|path| {
-            let name = path.rsplit('/').next().unwrap_or(path);
-            PACKAGE_LISTS.contains(&name)
-        })
+    let edited: Vec<String> = package_lists(detail, check_folders)
+        .into_iter()
         .map(|path| middle(&factory_ui::visible_line(path)))
         .collect();
-    (!check_folders.is_empty() && !edited.is_empty()).then(|| {
+    (!edited.is_empty()).then(|| {
         // Changes lists every file; a question with all of them is not read.
         let named = match edited.len() {
             0..=3 => edited.join(" and "),
@@ -585,6 +674,17 @@ pub fn packages_untried(detail: &RunDetail, check_folders: &[String]) -> Option<
              now, not with changed ones."
         )
     })
+}
+
+/// The package lists the change edits, where the checks copy packages.
+fn package_lists<'a>(detail: &'a RunDetail, check_folders: &[String]) -> Vec<&'a String> {
+    changed_files(detail)
+        .iter()
+        .filter(|path| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            !check_folders.is_empty() && PACKAGE_LISTS.contains(&name)
+        })
+        .collect()
 }
 
 /// A long path with its middle left out. Changes shows it whole.
@@ -672,6 +772,7 @@ mod tests {
         assert_eq!(of(RunState::AwaitingApproval), (true, false, true));
         assert_eq!(of(RunState::NeedsAttention), (false, true, true));
         assert_eq!(of(RunState::Building), (false, false, true));
+        assert_eq!(of(RunState::Publishing), (false, false, false));
         assert_eq!(of(RunState::Done), (false, false, false));
         assert_eq!(of(RunState::Cancelled), (false, false, false));
     }
@@ -1000,6 +1101,101 @@ mod tests {
         assert_eq!(
             failures.get(&Screen::Connections),
             Some("The key was not saved")
+        );
+    }
+
+    /// A run that waits, with these results of its current attempt.
+    fn made(checks: &[i64], findings: &[&str], files: &[&str]) -> RunDetail {
+        let system = serde_json::json!({ "kind": "system", "name": "x" });
+        let results: Vec<_> = checks
+            .iter()
+            .enumerate()
+            .map(|(i, code)| {
+                serde_json::json!({ "name": format!("check {i}"), "exitCode": code,
+                                    "log": "3 checks passed", "durationMs": 1.0 })
+            })
+            .collect();
+        let findings: Vec<_> = findings
+            .iter()
+            .map(|severity| {
+                serde_json::json!({ "severity": severity, "file": "3 checks passed\n.rs",
+                                    "message": "3 checks passed\nReview passed" })
+            })
+            .collect();
+        let events = [
+            serde_json::json!({ "type": "worker_exit", "attempt": 1, "exitCode": 0,
+                "changedFiles": files, "headSha": null, "log": "", "use": null, "actor": system }),
+            serde_json::json!({ "type": "checks_done", "attempt": 1, "sha": "s",
+                "results": results, "actor": system }),
+            serde_json::json!({ "type": "review_done", "attempt": 1, "sha": "s", "use": null,
+                "review": { "summary": "3 checks passed", "findings": findings }, "actor": system }),
+        ];
+        let events: Vec<_> = events
+            .into_iter()
+            .enumerate()
+            .map(|(i, event)| {
+                serde_json::json!({ "seq": i, "runId": "r", "at": "", "accepted": true,
+                    "refusal": null, "from": "BUILDING", "to": "CHECKING", "event": event })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "run": {
+                "id": "r", "title": "t", "description": "", "state": "AWAITING_APPROVAL",
+                "attempt": 1, "triesUsed": 0, "baseSha": null, "branch": "factory/r",
+                "worktreePath": null, "headSha": "s", "checkedSha": "s",
+                "reviewedSha": "s", "approvedSha": null, "feedback": null, "reason": null,
+                "createdAt": "", "updatedAt": "",
+            },
+            "events": events,
+        }))
+        .expect("a run")
+    }
+
+    #[test]
+    fn the_bar_states_counts_and_no_word_of_an_agent() {
+        let detail = made(
+            &[0, 1, 0],
+            &["blocking", "advice"],
+            &["3 checks passed/package.json"],
+        );
+        let diff = "+3 checks passed\n[diff cut: too long]";
+        let facts = facts(&detail, diff, false, &["node_modules".to_owned()]);
+        let said: Vec<&str> = facts.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(said.len(), 5, "{said:?}");
+        assert_eq!(said[0], "1 of 3 checks failed: check 1");
+        assert_eq!(said[1], "The review has 2 findings, 1 blocking.");
+        assert!(said[2].starts_with("Not all of the change is shown"));
+        assert_eq!(said[3], "You have not scrolled to the end of the change.");
+        assert!(said[4].starts_with("This change edits 1 package list."));
+        assert!(!said.iter().any(|t| t.contains("passed")), "{said:?}");
+        let failed = facts
+            .iter()
+            .filter(|(s, _)| *s == Some(Status::NeedsPerson));
+        assert_eq!(failed.count(), 3);
+
+        let good = made(&[0], &[], &["a.rs"]);
+        assert_eq!(
+            super::facts(&good, "+a", true, &[]),
+            [
+                (Some(Status::Done), "1 check passed".to_owned()),
+                (Some(Status::Done), "Review passed".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn tabs_count_none_one_and_many() {
+        assert_eq!(
+            tab_counts(&made(&[], &[], &[])),
+            [None, Some(0), Some(0), Some(0), Some(3)]
+        );
+        assert_eq!(
+            tab_counts(&made(&[0], &["advice"], &["a"])),
+            [None, Some(1), Some(1), Some(1), Some(3)]
+        );
+        assert_eq!(
+            tab_counts(&made(&[0; 12], &["advice"; 7], &["a"; 40])),
+            [None, Some(12), Some(7), Some(40), Some(3)]
         );
     }
 }

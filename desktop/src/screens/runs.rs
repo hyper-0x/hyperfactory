@@ -6,7 +6,7 @@ use factory_ui::{
 };
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, svg,
+    StatefulInteractiveElement as _, Styled as _, div, svg,
 };
 
 use super::{failed, loading, on, page, whole};
@@ -25,12 +25,12 @@ fn folder_name(path: &str) -> SharedString {
 impl App {
     /// The column at the left: the project, a new request, the runs in their
     /// groups, and the other screens.
-    pub(super) fn run_list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn run_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = theme::colors(cx);
         let me = cx.entity();
         // What was heard before the service stopped is not shown as current.
-        let state = match (&self.link, &self.state) {
-            (Link::Up(_), Some(Ok(state))) => Some(state),
+        let state = match &self.state {
+            Some(Ok(state)) if self.up() => Some(state),
             _ => None,
         };
         let go = |screen: Screen| on(&me, move |app, _, cx| app.go(screen.clone(), cx));
@@ -61,10 +61,7 @@ impl App {
                 app.ask(Ask::NewRequest, window, cx)
             }));
 
-        let list = window
-            .use_keyed_state("run-list", cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
+        let list = self.areas[0].clone();
         let within = list.clone();
         let mut runs = v_flex()
             .id("run-list")

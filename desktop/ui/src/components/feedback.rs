@@ -178,6 +178,8 @@ pub struct DecisionBar {
     /// Without a status a fact is a hint: to be known, but nothing failed.
     facts: Vec<(Option<Status>, SharedString)>,
     actions: Vec<AnyElement>,
+    stopped: bool,
+    of: SharedString,
 }
 
 impl DecisionBar {
@@ -187,7 +189,30 @@ impl DecisionBar {
             commit: None,
             facts: Vec::new(),
             actions: Vec::new(),
+            stopped: false,
+            of: SharedString::default(),
         }
+    }
+
+    /// What the decision is about, such as a run and its attempt.
+    pub fn of(mut self, of: impl Into<SharedString>) -> Self {
+        self.of = of.into();
+        self
+    }
+
+    /// Everything the bar says, in one: where it was scrolled to belongs to
+    /// this and to nothing else.
+    fn said(&self) -> String {
+        let facts: Vec<&str> = self.facts.iter().map(|(_, t)| t.as_ref()).collect();
+        let commit = self.commit.as_deref().unwrap_or_default();
+        format!("{}\n{commit}\n{}", self.of, facts.join("\n"))
+    }
+
+    /// The run has stopped and needs a person: the edge says so, and is never
+    /// the colour of a decision that waits.
+    pub fn stopped(mut self) -> Self {
+        self.stopped = true;
+        self
     }
 
     pub fn commit(mut self, commit: impl Into<SharedString>) -> Self {
@@ -226,8 +251,12 @@ impl DecisionBar {
 impl RenderOnce for DecisionBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = theme::colors(cx);
+        // A bar that says anything new starts at its top again, so that
+        // nobody finds themself past a fact they have not passed.
         let scroll = window
-            .use_keyed_state("decision-scroll-at", cx, |_, _| ScrollHandle::new())
+            .use_keyed_state(SharedString::from(self.said()), cx, |_, _| {
+                ScrollHandle::new()
+            })
             .read(cx)
             .clone();
         let beside = self.beside();
@@ -307,7 +336,7 @@ impl RenderOnce for DecisionBar {
             .px(tokens::space::M)
             .rounded(tokens::radius::L)
             .border_1()
-            .border_color(c.waiting)
+            .border_color(if self.stopped { c.blocked } else { c.waiting })
             .bg(c.raised)
             .child(
                 div()

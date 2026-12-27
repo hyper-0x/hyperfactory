@@ -73,6 +73,11 @@ pub mod layout {
     /// the window's height any gets: what it cannot show in that it scrolls.
     pub const BAR_MIN: Pixels = px(128.);
     pub const BAR_SHARE: f32 = 0.7;
+    /// What a run's view keeps beside a long bar, so that it can be read, and
+    /// its change scrolled to the end.
+    pub const CONTENT_MIN: Pixels = px(176.);
+    /// The least a run's title gets before its state goes under it.
+    pub const TITLE_MIN: Pixels = px(360.);
 
     /// Around the panels and between them.
     pub const GAP: Pixels = px(10.);

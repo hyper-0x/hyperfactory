@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use crate::{
-    app::{App, Ask, Link, Screen},
+    app::{App, Ask, Link, Screen, Tab},
     model,
     open::Then,
 };
@@ -296,6 +296,12 @@ fn step(app: &Entity<App>, line: &str, shots: &Path, window: &mut Window, cx: &m
             "description" => app
                 .description
                 .update(cx, |s, cx| s.set_value(rest.to_owned(), window, cx)),
+            "tab" => {
+                app.tab = Tab::ALL
+                    .into_iter()
+                    .find(|tab| format!("{tab:?}").eq_ignore_ascii_case(rest));
+                cx.notify();
+            }
             "comment" => app
                 .comment
                 .update(cx, |s, cx| s.set_value(rest.to_owned(), window, cx)),

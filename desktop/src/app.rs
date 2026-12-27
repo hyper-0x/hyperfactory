@@ -11,15 +11,15 @@ use std::{
 };
 
 use factory_client::{
-    Action, Change, Client, Connections, Error, Options, PaperclipStatus, ProviderId, RunDetail,
-    Selection, Service, State, ToolId, bundle_resources,
+    Action, Change, Client, Connections, Error, Options, PaperclipStatus, ProviderId, Run,
+    RunDetail, RunState, Selection, Service, State, ToolId, bundle_resources,
 };
 use factory_ui::{
     InputEvent, InputState, TextareaState, brand,
     theme::{self, Appearance, Choice, Library},
 };
 use futures::{StreamExt as _, channel::mpsc};
-use gpui::{AppContext as _, Context, Entity, Task, Window, WindowAppearance};
+use gpui::{AppContext as _, Context, Entity, FocusHandle, Task, Window, WindowAppearance};
 
 use crate::{
     model,
@@ -50,6 +50,26 @@ pub enum Link {
     Starting,
     Up(Arc<Service>),
     Down(String),
+}
+
+/// The views of a run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Overview,
+    Checks,
+    Review,
+    Changes,
+    Events,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 5] = [
+        Tab::Overview,
+        Tab::Checks,
+        Tab::Review,
+        Tab::Changes,
+        Tab::Events,
+    ];
 }
 
 #[derive(Clone, PartialEq)]
@@ -147,8 +167,12 @@ pub struct App {
     /// What the service said no to, in the open question.
     pub error: Option<String>,
     pub failures: model::Failures,
-    /// The commits whose diff has been on screen to its end.
+    /// The changes that have been on screen to their end.
     pub seen_end: HashSet<String>,
+    /// The view of the run on screen; none until the run has arrived.
+    pub tab: Option<Tab>,
+    /// The parts of the window Tab goes through, in order.
+    pub(crate) areas: [FocusHandle; 4],
     pub open_logs: HashSet<String>,
     /// Indexed by `ToolId as usize`.
     pub drafts: [Draft; 6],
@@ -163,6 +187,31 @@ pub struct App {
     detail_slot: Slot,
     connections_slot: Slot,
     paperclip_slot: Slot,
+    /// A test draws the screens without a service.
+    #[cfg(test)]
+    pub(crate) as_up: bool,
+    /// How often the service was to be changed: a request or an action.
+    #[cfg(test)]
+    pub(crate) requests: usize,
+}
+
+/// What `seen_end` holds: no other run, attempt or commit answers to it.
+pub(crate) fn seen_key(run: &str, attempt: u32, sha: &str) -> String {
+    format!("{run}/{attempt}/{sha}")
+}
+
+/// A run and its diff, of the same commit: they are two questions, and the run
+/// can move on between them.
+fn both(client: &Client, id: &str) -> Result<(RunDetail, String), Error> {
+    let mut before = client.run(id)?;
+    loop {
+        let diff = client.diff(id)?;
+        let after = client.run(id)?;
+        if (after.run.attempt, &after.run.head_sha) == (before.run.attempt, &before.run.head_sha) {
+            return Ok((after, diff));
+        }
+        before = after;
+    }
 }
 
 /// The service's own words when it refuses; ours around them otherwise.
@@ -304,6 +353,12 @@ impl App {
             failures: Default::default(),
             seen_end: HashSet::new(),
             open_logs: HashSet::new(),
+            tab: None,
+            areas: std::array::from_fn(|_| cx.focus_handle()),
+            #[cfg(test)]
+            as_up: false,
+            #[cfg(test)]
+            requests: 0,
             drafts: Default::default(),
             title,
             description,
@@ -567,13 +622,13 @@ impl App {
         let asked = id.clone();
         self.request(
             cx,
-            move |client| Ok((client.run(&id)?, client.diff(&id)?)),
+            move |client| both(&client, &id),
             move |app, result, cx| {
                 app.detail_slot.loading = false;
                 // The person may have moved on to another run meanwhile.
                 let current = app.screen == Screen::Run(asked);
                 if current {
-                    app.detail = Some(result);
+                    app.show_detail(result);
                 }
                 if std::mem::take(&mut app.detail_slot.again) || !current {
                     app.refresh_run(cx);
@@ -692,8 +747,8 @@ impl App {
         cx.notify();
     }
 
-    pub fn saw_end(&mut self, commit: String, cx: &mut Context<Self>) {
-        if self.seen_end.insert(commit) {
+    pub fn saw_end(&mut self, change: String, cx: &mut Context<Self>) {
+        if self.seen_end.insert(change) {
             cx.notify();
         }
     }
@@ -725,6 +780,7 @@ impl App {
         match self.screen {
             Screen::Run(_) => {
                 self.detail = None;
+                self.tab = None;
                 self.open_logs.clear();
                 self.refresh_run(cx);
             }
@@ -838,6 +894,27 @@ impl App {
         !working
     }
 
+    /// The run on screen has arrived. The first time, it says which view opens:
+    /// the change where it waits for approval. After that the person chooses.
+    pub(crate) fn show_detail(&mut self, result: Result<(RunDetail, String), String>) {
+        if let Ok((detail, _)) = &result
+            && self.tab.is_none()
+        {
+            self.tab = Some(if detail.run.state == RunState::AwaitingApproval {
+                Tab::Changes
+            } else {
+                Tab::Overview
+            });
+        }
+        self.detail = Some(result);
+    }
+
+    /// The end of this run's change, of this attempt and commit, has been on
+    /// screen.
+    pub(crate) fn end_seen(&self, run: &Run, sha: &str) -> bool {
+        self.seen_end.contains(&seen_key(&run.id, run.attempt, sha))
+    }
+
     fn create(&mut self, cx: &mut Context<Self>) {
         let title = self.title.read(cx).value().trim().to_owned();
         let description = self.description.read(cx).value().trim().to_owned();
@@ -876,6 +953,10 @@ impl App {
             Action::Retry => "Not retried",
         };
         self.busy = true;
+        #[cfg(test)]
+        {
+            self.requests += 1;
+        }
         self.error = None;
         self.failures.forget(&screen);
         self.request(

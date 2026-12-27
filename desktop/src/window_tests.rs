@@ -546,3 +546,5 @@ fn what_changes_about_paperclip_is_followed(cx: &mut TestAppContext) {
         assert!(app.reveal_refusal.get(), "the failure is not scrolled to");
     });
 }
+
+mod run_and_request;

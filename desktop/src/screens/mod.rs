@@ -75,8 +75,21 @@ fn loading(header: PageHeader, what: &'static str) -> AnyElement {
 }
 
 impl App {
+    /// Whether what the service last said is current.
+    fn up(&self) -> bool {
+        #[cfg(test)]
+        if self.as_up {
+            return true;
+        }
+        matches!(self.link, Link::Up(_))
+    }
+
     /// What a screen that needs the service shows while there is none.
     fn without_service(&self, title: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        #[cfg(test)]
+        if self.as_up {
+            return None;
+        }
         let header = PageHeader::new(title);
         match &self.link {
             Link::Up(_) => None,
@@ -133,7 +146,7 @@ impl Render for App {
             body
         } else {
             Shell::new()
-                .place(Place::Runs, self.run_list(window, cx))
+                .place(Place::Runs, self.run_list(cx))
                 .place(Place::Run, Panel::new().child(body))
                 .into_any_element()
         };
