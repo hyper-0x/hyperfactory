@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import { delimiter, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, test, type TestContext } from 'node:test';
@@ -646,12 +646,27 @@ describe('paperclip', { concurrency: 4 }, () => {
     await eventually('told again', WAIT, async () => (await m.patches(a.issueId)).at(-1).comment === 'Factory: this run needs your attention in Hyperfactory.');
   });
 
-  test('its ports are none the system hands out by itself, so none is taken before it listens', async (t) => {
-    const data = dataFolder(t);
+  test('its ports are kept from the system and from another start until it listens', async (t) => {
+    const data = dataFolder(t, { health: false });
     const m = await connect(t, data);
-    await m.on();
-    const database = JSON.parse(readFileSync(join(data, 'paperclip/instances/default/config.json'), 'utf8')).database.embeddedPostgresPort;
-    for (const port of [Number(new URL(m.paperclip.status().url!).port), database]) assert.ok(port >= 20_000 && port < 32_000, `port ${port}`);
+    await m.app('/api/paperclip/on', {});
+    const seen = join(data, 'paperclip/seen.json');
+    await eventually('started', WAIT, () => existsSync(seen));
+    const ports = [
+      Number(JSON.parse(readFileSync(seen, 'utf8')).env.PORT),
+      JSON.parse(readFileSync(join(data, 'paperclip/instances/default/config.json'), 'utf8')).database.embeddedPostgresPort as number,
+    ];
+    const taken = (port: number) => new Promise<boolean>((done) => {
+      const server = net.createServer().once('error', () => done(true));
+      server.listen(port, '127.0.0.1', () => server.close(() => done(false)));
+    });
+    for (const port of ports) {
+      assert.ok(port >= 20_000 && port < 26_000, `port ${port}`);
+      assert.ok(await taken(port + 6000), `port ${port} is claimed`);
+    }
+    await m.app('/api/paperclip/off', {});
+    await m.reaches('off');
+    for (const port of ports) await eventually('given up', WAIT, async () => !(await taken(port + 6000)));
   });
 
   test('its database gets a free port at each start, also before the first; the rest of its config is kept', async (t) => {
