@@ -1,4 +1,5 @@
-# Builds only what changed (scripts/ci/affected.ts). macOS is never built here: run scripts/ci/local.sh on the Mac.
+# Builds only what changed (scripts/ci/affected.ts). On macOS only codex's sign-in is tried here, with the real codex;
+# everything else there: run scripts/ci/local.sh on the Mac.
 name: ci
 
 on:
@@ -139,6 +140,26 @@ jobs:
         env:
           FACTORY_TEST_THROWAWAY: 1
         run: node --test --test-name-pattern='crontab|crash' test/attacks-linux.test.ts
+
+  # Codex's sign-in on macOS: the lock, the sandbox, and what the real codex does.
+  codex-mac:
+    needs: decide
+    if: contains(needs.decide.outputs.linux_tests, 'codex-real')
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - run: npm install --prefix "$RUNNER_TEMP/codex" --ignore-scripts --no-audit --no-fund @openai/codex@0.179.0
+      # The sign-ins are invented; still, the maker's hosts lead nowhere here.
+      - run: printf '127.0.0.1 %s\n' chatgpt.com ab.chatgpt.com auth.openai.com api.openai.com | sudo tee -a /etc/hosts
+      - run: node --test test/codex-renewal.test.ts test/codex-sign-in.test.ts
+      - run: FACTORY_CODEX="$RUNNER_TEMP/codex/node_modules/.bin/codex" node --test test/codex-real.test.ts
 
   # Ubuntu 24.04 as it comes: the service must refuse to start, and say how to put it right.
   sandbox-refusal:

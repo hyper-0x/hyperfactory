@@ -25,8 +25,14 @@ interface Job {
   abort: AbortController;
 }
 
-export function createEngine(options: { store: Store; config: FactoryConfig; worker: Worker; dataDir: string; retryMs?: number }): Engine {
-  const { store, config, worker, retryMs = RETRY_MS } = options;
+export function createEngine(options: {
+  store: Store; config: FactoryConfig; worker: Worker; dataDir: string; retryMs?: number;
+  /** Set: no run is made, retried or started here, and this is why. A run can only be cancelled. */
+  closed?: string | null;
+}): Engine {
+  const { store, config, worker, retryMs = RETRY_MS, closed = null } = options;
+  /** Why nothing can be built or reviewed now, or null. */
+  const unreadiness = () => closed ?? worker.unready?.() ?? null;
   const worktrees = join(resolve(options.dataDir), 'worktrees');
   const temps = join(resolve(options.dataDir), 'tmp');
   // Our own repository for the project, made once a start.
@@ -124,7 +130,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
 
   async function fill(): Promise<void> {
     while (running && store.listRuns().some((r) => r.state === 'QUEUED')) {
-      const unready = worker.unready?.();
+      const unready = unreadiness();
       // Asking costs nothing, so it is soon asked again: a person has just been told what to choose.
       if (unready) return wait(`Queued runs wait: ${unready}`, Math.min(retryMs, 2000));
       queue = new AbortController();
@@ -397,6 +403,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     },
 
     createRun(input) {
+      if (closed) throw new Error(closed);
       const run = store.createRun(input, now());
       notify(run.id);
       pump();
@@ -405,6 +412,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
 
     async act(runId: string, action: HumanAction, actor: Actor) {
       if (!store.getRun(runId)) return { ok: false, reason: 'no such run' };
+      if (closed && action.type !== 'cancel') return { ok: false, reason: closed };
       const result = apply(runId, { ...action, actor });
       if (!result.ok) return result;
       const job = jobs.get(runId);
@@ -429,7 +437,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       return cut ? `${text}\n[diff cut: only the first ${DIFF_LIMIT} characters are shown]` : text;
     },
 
-    unready: () => worker.unready?.() ?? null,
+    unready: unreadiness,
 
     waiting: () => (firstQueued() ? unread : null),
 

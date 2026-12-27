@@ -9,6 +9,7 @@ import type { Engine, PaperclipStatus, Store } from '../contract.ts';
 import { redact } from '../connections/redact.ts';
 import { lockSoon, toolsFolder } from '../connections/shared-tools.ts';
 import { LOG_LIMIT, run } from '../engine/process.ts';
+import { onWsl } from '../engine/sandbox-linux.ts';
 import { api, ID, id, ok, type Api } from './api.ts';
 import { setDatabasePort } from './config.ts';
 import { createInstaller, SYSTEM_PATH, type InstallerOptions } from './install.ts';
@@ -51,6 +52,8 @@ export interface PaperclipService {
   call(body: unknown): void;
 }
 
+const NOT_ON_WINDOWS = 'Paperclip does not work on Windows yet.';
+
 export function createPaperclip(options: {
   dataDir: string;
   /** FACTORY_TOOLS: where installed programs go, shared between projects. Without it `<dataDir>/tools`. */
@@ -59,11 +62,14 @@ export function createPaperclip(options: {
   store: Store;
   startMs?: number;
   handoverMs?: number;
+  wsl?: boolean;
   /** For tests. */
   installer?: Omit<InstallerOptions, 'dataDir' | 'tools' | 'changed'>;
 }): PaperclipService {
   const dataDir = resolve(options.dataDir);
   const tools = toolsFolder(dataDir, options.tools);
+  // Paperclip runs agents and keeps their keys, which the Windows user's programs could read in WSL.
+  const wsl = options.wsl ?? onWsl();
   const installed = join(tools, 'paperclip', 'node_modules');
   const program = join(installed, '.bin', 'paperclipai');
   const folder = join(dataDir, 'paperclip');
@@ -111,7 +117,8 @@ export function createPaperclip(options: {
       url: phase === 'on' ? session!.url! : null,
       version: have,
       detail: missing ? 'Paperclip is not installed.' : detail ?? older,
-      install: installer.info(),
+      // Null: there is nothing to offer.
+      install: wsl ? null : installer.info(),
     };
   }
 
@@ -230,6 +237,7 @@ export function createPaperclip(options: {
     status,
 
     on() {
+      if (wsl) throw new PaperclipError(409, NOT_ON_WINDOWS);
       const { state: now } = status();
       if (now !== 'off' && now !== 'failed') throw new PaperclipError(409, `Paperclip is ${now === 'missing' ? 'not installed' : now}`);
       saved.enabled = true;
@@ -251,6 +259,7 @@ export function createPaperclip(options: {
     },
 
     async install() {
+      if (wsl) throw new PaperclipError(409, NOT_ON_WINDOWS);
       const refused = await installer.start();
       if (refused) throw new PaperclipError(409, refused);
       return status();
@@ -280,7 +289,7 @@ export function createPaperclip(options: {
 
     boot(own) {
       address = own;
-      if ((saved.enabled || state.unreadable) && existsSync(program)) void start();
+      if (!wsl && (saved.enabled || state.unreadable) && existsSync(program)) void start();
     },
 
     async stop() {

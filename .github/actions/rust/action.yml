@@ -31,8 +31,8 @@ runs:
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           desktop/target
-        key: rust-1.95.0-${{ runner.os }}-${{ inputs.profile }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/Cargo.toml', 'desktop/vendor/**') }}
-        restore-keys: rust-1.95.0-${{ runner.os }}-${{ inputs.profile }}-
+        key: rust-1.95.0-${{ runner.os }}-${{ runner.arch == 'ARM64' && 'arm64-' || '' }}${{ inputs.profile }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/Cargo.toml', 'desktop/vendor/**') }}
+        restore-keys: rust-1.95.0-${{ runner.os }}-${{ runner.arch == 'ARM64' && 'arm64-' || '' }}${{ inputs.profile }}-
     # A fresh checkout makes the vendored crates look newer than the cache, so cargo would rebuild them.
     # Only on an exact hit, when the key proves their content is the same.
     - if: steps.cache.outputs.cache-hit == 'true'

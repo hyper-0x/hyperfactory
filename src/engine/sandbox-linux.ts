@@ -8,6 +8,9 @@ import { homedir, userInfo } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 
 export const BWRAP = '/usr/bin/bwrap';
+// The Linux package's own way to it: its AppArmor profile is attached to this path (scripts/package/apparmor).
+const PACKAGED = '/usr/lib/hyperfactory/bwrap';
+const PROFILE = '/usr/lib/hyperfactory/apparmor';
 
 // ---- The system-call filter: a small program for the kernel (classic BPF), eight bytes an instruction.
 
@@ -135,7 +138,7 @@ function homes(): string[] {
 }
 
 interface Mount { device: string; root: string; at: string; type: string }
-const mounted = (): Mount[] => readFileSync('/proc/self/mountinfo', 'utf8').split('\n').filter(Boolean).map((line) => {
+export const mounted = (): Mount[] => readFileSync('/proc/self/mountinfo', 'utf8').split('\n').filter(Boolean).map((line) => {
   const fields = line.split(' ').map((field) => field.replace(/\\(\d{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))));
   const [, , device = '', root = '', at = ''] = fields;
   return { device, root, at, type: fields[fields.indexOf('-', 6) + 1] ?? '' };
@@ -186,7 +189,7 @@ function view({ writable, readable = [], shown = [], hidden = [], agent = false 
   });
   // Touching such a folder makes the system mount something there, and that would arrive writable. So it is not touched here.
   const automatic = mounts.filter((mount) => mount.type === 'autofs' && !within(mount.at, '/proc')).map((mount) => mount.at);
-  const places = outermost([...['/run', '/tmp', '/var/tmp', '/media', '/mnt', ...secrets.moved].filter((path) => existsSync(path)).map(real), ...linked, ...kept, ...automatic, ...closed]);
+  const places = outermost([...['/run', '/tmp', '/var/tmp', '/media', '/mnt', '/usr/lib/wsl', ...secrets.moved].filter((path) => existsSync(path)).map(real), ...linked, ...kept, ...automatic, ...closed]);
   const covered = (path: string) => places.some((place) => within(path, place));
 
   // Programs from PATH that are hidden now, and a `lib` beside them; never what holds the home folder, sign-ins or a hidden folder, or lies in one.
@@ -243,7 +246,7 @@ export function linuxSandbox(command: string[], places: Places, secrets: Secrets
   const octal = [...filter()].map((byte) => `\\${byte.toString(8).padStart(3, '0')}`).join('');
   return [
     ...DIES_TOO, ...(crashesOff() ? [] : CRASHES), '/bin/sh', '-c', START, octal,
-    BWRAP, '--unshare-all', '--unshare-user', ...(version >= 8 ? ['--disable-userns'] : []), '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--as-pid-1',
+    existsSync(PACKAGED) ? PACKAGED : BWRAP, '--unshare-all', '--unshare-user', ...(version >= 8 ? ['--disable-userns'] : []), '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--as-pid-1',
     '--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', '/dev/shm', '--remount-ro', '/dev', '--proc', '/proc',
     ...view(places, secrets),
     '--seccomp', '3', '--', ...DIES_TOO, '/bin/sh', '-c', FIRST, 'sh', ...command,
@@ -252,9 +255,22 @@ export function linuxSandbox(command: string[], places: Places, secrets: Secrets
 
 // ---- Why it cannot work here, in one sentence with what to do.
 
+/** A Windows program that the set-up of our own system in WSL puts there, for the self-test to try. */
+export const WINDOWS_PROGRAM = '/opt/hyperfactory/windows-probe.exe';
+/** What only WSL, or our system in it, has. A kernel of the person's own (`.wslconfig`) need not name Microsoft,
+ * and our settings switch WSLInterop off; WSL's `/run/WSL` is there all the same. */
+export const wslSystem = (kernel: string, exists: (path: string) => boolean): boolean => /microsoft/i.test(kernel)
+  || ['/proc/sys/fs/binfmt_misc/WSLInterop', '/run/WSL', WINDOWS_PROGRAM].some(exists);
+/** Any sign counts, also what only our Windows program sets, whatever its value. */
+export const windowsSign = (kernel: string, exists: (path: string) => boolean, env: NodeJS.ProcessEnv): boolean =>
+  wslSystem(kernel, exists) || env.FACTORY_TEST_RUNS !== undefined || env.FACTORY_SOCKET !== undefined;
+const kernel = () => readFileSync('/proc/sys/kernel/osrelease', 'utf8');
+export const onWsl = (): boolean => process.platform === 'linux' && windowsSign(kernel(), existsSync, process.env);
+
 export function linuxCannot(): string | null {
-  if (/microsoft/i.test(readFileSync('/proc/sys/kernel/osrelease', 'utf8')) || existsSync('/proc/sys/fs/binfmt_misc/WSLInterop')) {
-    return 'the Windows Subsystem for Linux is not supported yet, because checks could read your Windows drives and sign-ins there; use a computer or virtual machine that runs Linux itself';
+  // Whether checks are kept from Windows there, the self-test tries. It can only where there is a program to try.
+  if (wslSystem(kernel(), existsSync) && !existsSync(WINDOWS_PROGRAM)) {
+    return 'the Windows Subsystem for Linux is supported only in the private system that Hyperfactory for Windows sets up itself, because checks could otherwise reach your Windows drives and programs';
   }
   const file = statSync(BWRAP, { throwIfNoEntry: false });
   if (!file) return `bubblewrap (${BWRAP}) is not installed, and checks never run without their sandbox; install it, on Debian and Ubuntu with "sudo apt install bubblewrap", and start again`;
@@ -277,6 +293,10 @@ export function linuxCannot(): string | null {
 export function linuxFailure(log: string): string {
   const setting = '/proc/sys/kernel/apparmor_restrict_unprivileged_userns';
   if (existsSync(setting) && readFileSync(setting, 'utf8').trim() !== '0' && /permission denied|not permitted/i.test(log)) {
+    if (existsSync(PACKAGED)) {
+      const installed = '/etc/apparmor.d/hyperfactory';
+      return `Ubuntu does not let bubblewrap make a sandbox, and Hyperfactory's own AppArmor profile for it is not loaded; an administrator loads it with "sudo cp ${PROFILE} ${installed}" and "sudo apparmor_parser -r ${installed}"; then start again`;
+    }
     const profile = 'bwrap-userns-restrict';
     return `Ubuntu does not let bubblewrap make a sandbox yet; an administrator allows it, for bubblewrap only, with "sudo apt install apparmor-profiles", "sudo cp /usr/share/apparmor/extra-profiles/${profile} /etc/apparmor.d/" and "sudo apparmor_parser -r /etc/apparmor.d/${profile}"; then start again`;
   }

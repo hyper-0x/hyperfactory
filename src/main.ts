@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { connect } from 'node:net';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { claudeEnvNames } from './connections/claude-env.ts';
 import { createConnections } from './connections/connections.ts';
@@ -9,6 +11,7 @@ import { parseConfig } from './core/guards.ts';
 import { createEngine } from './engine/engine.ts';
 import { git, revParse } from './engine/git.ts';
 import { closeInherited } from './engine/inherited.ts';
+import { onWsl } from './engine/sandbox-linux.ts';
 import { selfTest } from './engine/self-test.ts';
 import { createPaperclip } from './paperclip/paperclip.ts';
 import { createServer } from './server/server.ts';
@@ -45,6 +48,9 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 // Checks run only inside a sandbox, and there is one for these.
 if (!['darwin', 'linux'].includes(process.platform)) fail(`this factory runs on macOS and Linux only, not ${process.platform}`);
 
+// In our system in WSL root can reach the Windows drives, so nothing that runs project code is root there.
+if (onWsl() && process.getuid!() === 0) fail('Hyperfactory on Windows does not run as root');
+
 const configFile = process.env.FACTORY_CONFIG;
 if (!configFile) fail('set FACTORY_CONFIG to the path of a JSON config file');
 
@@ -60,6 +66,28 @@ const config = parsed.config;
 
 const port = Number(process.env.PORT || 4300);
 if (!Number.isInteger(port) || port < 0 || port > 65535) fail(`bad PORT: ${process.env.PORT}`);
+
+// A socket file in place of the port: then nothing listens on TCP, which in WSL Windows programs could reach.
+const socket = process.env.FACTORY_SOCKET;
+if (socket) {
+  if (process.platform !== 'linux') fail('FACTORY_SOCKET works on Linux only');
+  // Checks see an empty home folder, so there they cannot even find it.
+  if (!isAbsolute(socket) || !resolve(socket).startsWith(homedir() + sep)) fail(`FACTORY_SOCKET must be a path in the home folder: ${socket}`);
+  mkdirSync(dirname(socket), { recursive: true, mode: 0o700 });
+  const folder = lstatSync(dirname(socket));
+  if (!folder.isDirectory() || folder.uid !== process.getuid?.() || (folder.mode & 0o77) !== 0) {
+    fail(`the folder of FACTORY_SOCKET must be a folder of this user that nobody else can open (0700): ${dirname(socket)}`);
+  }
+  const there = lstatSync(socket, { throwIfNoEntry: false });
+  if (there) {
+    if (!there.isSocket()) fail(`FACTORY_SOCKET names something that is not a socket: ${socket}`);
+    const answers = await new Promise<boolean>((done) => {
+      const other = connect(socket).on('connect', () => { other.destroy(); done(true); }).on('error', () => done(false));
+    });
+    if (answers) fail(`another factory is listening on ${socket}`);
+    unlinkSync(socket); // left by a service that was killed
+  }
+}
 
 // Without a readable base branch every run would sit in QUEUED.
 if (!statSync(config.repoPath, { throwIfNoEntry: false })?.isDirectory()) {
@@ -86,7 +114,9 @@ try {
   // Installed programs, which several projects may share.
   const tools = process.env.FACTORY_TOOLS;
   const connections = createConnections({ dataDir, tools });
-  const engine = createEngine({ store, config, worker: connections.worker(), dataDir });
+  // Runs on Windows are not offered yet: only a build of the Windows program made for tests asks for them.
+  const closed = onWsl() && process.env.FACTORY_TEST_RUNS !== '1' ? 'runs are not available on Windows yet' : null;
+  const engine = createEngine({ store, config, worker: connections.worker(), dataDir, closed });
   const paperclip = createPaperclip({ dataDir, tools, engine, store });
   const webDir = fileURLToPath(new URL('../web/dist', import.meta.url));
   // Kept in memory only: whoever started the service reads it from the line printed below.
@@ -96,7 +126,10 @@ try {
   // Listen before starting the engine: a taken port usually means another factory owns these runs.
   await new Promise<void>((done, reject) => {
     server.once('error', reject);
-    server.listen(port, '127.0.0.1', done);
+    if (!socket) return void server.listen(port, '127.0.0.1', done);
+    const mask = process.umask(0o177);
+    server.listen(socket, () => { chmodSync(socket, 0o600); done(); });
+    process.umask(mask);
   });
 
   let stopping = false;
@@ -122,8 +155,9 @@ try {
   await engine.start();
   const address = server.address();
   const url = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : port}`;
-  process.stdout.write(`${JSON.stringify({ factory: 1, url, token })}\n`);
-  if (!stopping) paperclip.boot(url);
+  process.stdout.write(`${JSON.stringify({ factory: 1, ...(socket ? { socket } : { url }), token })}\n`);
+  // Paperclip calls us on a port; on a socket there is none.
+  if (!stopping && !socket) paperclip.boot(url);
 } catch (error) {
   fail(message(error));
 }

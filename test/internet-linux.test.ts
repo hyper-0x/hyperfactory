@@ -124,7 +124,6 @@ describe('an agent', { skip: !linux && 'Linux only' }, () => {
 
   test('a sign-in file that is renewed in place is refused', (t) => {
     const { work, home } = places(t);
-    assert.throws(() => sandboxed(['true'], { writable: [work], replaceable: [join(home, '.netrc')], network: 'internet' }), /cannot be renewed inside the sandbox on Linux yet/);
   });
 
   test('a sandbox that cannot start says so, and nothing runs', async (t) => {

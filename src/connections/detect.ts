@@ -72,16 +72,19 @@ export function toolEnv(places: Places): Record<string, string> {
   return env;
 }
 
-/** First line of --version; null when it is slow or fails. */
+/** First line of --version; null when it fails, or is too slow twice (a program's first start can be slow). */
 export async function version(tool: ToolAdapter, path: string, places: Places, signal?: AbortSignal): Promise<string | null> {
-  const timeout = AbortSignal.timeout(VERSION_TIMEOUT_MS);
-  const result = await run([path, '--version'], {
-    cwd: places.dataDir,
-    replaceEnv: toolEnv(places),
-    keepStdout: true,
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  });
-  return result.exitCode === 0 ? result.stdout.trim().split('\n')[0]?.slice(0, 200) || null : null;
+  for (let again = false; ; again = true) {
+    const timeout = AbortSignal.timeout(VERSION_TIMEOUT_MS);
+    const result = await run([path, '--version'], {
+      cwd: places.dataDir,
+      replaceEnv: toolEnv(places),
+      keepStdout: true,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (result.exitCode === 0) return result.stdout.trim().split('\n')[0]?.slice(0, 200) || null;
+    if (again || !timeout.aborted || signal?.aborted) return null;
+  }
 }
 
 /** What the tool itself says. Only `Sign` leaves this function: the tool's output may name the account. */

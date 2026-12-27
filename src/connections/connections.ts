@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import type { Connections, ProviderId, ToolId, ToolStatus, Worker } from '../contract.ts';
+import { onWsl } from '../engine/sandbox-linux.ts';
 import { findProgram, findTool, installFolder, signInStatus, version } from './detect.ts';
 import { toolsFolder } from './shared-tools.ts';
 import type { Places } from './detect.ts';
@@ -15,7 +16,7 @@ import { claude } from './tools/claude.ts';
 import { codex } from './tools/codex.ts';
 import { opencode } from './tools/opencode.ts';
 import { pi } from './tools/pi.ts';
-import { connectedWorker } from './worker.ts';
+import { connectedWorker, WINDOWS_REFUSAL } from './worker.ts';
 
 const TOOLS: ToolAdapter[] = [claude, codex, opencode, pi];
 const PROVIDERS: { id: ProviderId; name: string }[] = [
@@ -24,8 +25,6 @@ const PROVIDERS: { id: ProviderId; name: string }[] = [
   { id: 'openrouter', name: 'OpenRouter' },
 ];
 const linux = process.platform === 'linux';
-/** Agents and keys need a sandbox and a key store that only these two have here. */
-const refusal = linux || process.platform === 'darwin' ? null : 'Works on macOS and Linux only.';
 const KEY = /^[\x21-\x7e]{8,512}$/;
 
 /** A refusal the server can answer with: its status and a message that is safe to show. */
@@ -46,6 +45,8 @@ export interface ConnectionsOptions {
   /** A keychain file instead of the login Keychain. */
   keychain?: string;
   programs?: { security?: string; secretTool?: string; open?: string; npm?: string };
+  /** For tests. */
+  wsl?: boolean;
 }
 
 export interface ConnectionsService {
@@ -76,6 +77,10 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
   } catch (error) {
     console.error(`factory: programs cannot be installed: ${error instanceof Error ? error.message : error}`);
   }
+  const wsl = options.wsl ?? onWsl();
+  // Agents and keys need a sandbox and a key store that only these two have here. In WSL neither would keep
+  // anything from the programs of the Windows user, so no key or sign-in is put there.
+  const refusal = wsl ? WINDOWS_REFUSAL : linux || process.platform === 'darwin' ? null : 'Works on macOS and Linux only.';
   const programs = options.programs ?? {};
   const keychain = linux
     ? openSecretStore({ secretTool: programs.secretTool ?? '/usr/bin/secret-tool', cwd: places.dataDir })
@@ -135,7 +140,7 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
       : [null, { signIn: tool.status ? 'unknown' : 'not-needed', billing: 'unknown' } satisfies Sign];
     const missing = tool.install ? 'Not installed.' : `Not installed. Get ${tool.name} from its maker.`;
     const offered = Boolean(tool.install) && (await wanting(tool, path, found));
-    const other = path && offered ? `Hyperfactory uses ${tool.name} ${tool.install!.version} for your sign-in. Install it here; your own ${tool.name} stays as it is.` : null;
+    const other = path && offered ? (found === null ? `${tool.name} did not say its version.` : `Hyperfactory uses ${tool.name} ${tool.install!.version} for your sign-in. Install it here; your own ${tool.name} stays as it is.`) : null;
     return {
       id: tool.id,
       name: tool.name,
@@ -231,6 +236,6 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    worker: () => connectedWorker({ places, tools: TOOLS, keychain }),
+    worker: () => connectedWorker({ places, tools: TOOLS, keychain, wsl }),
   };
 }

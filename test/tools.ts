@@ -26,6 +26,8 @@ export interface Behaviour {
   /** What `codex --version` says, instead of the tested one. */
   codexVersion?: string;
   renewMs?: number;
+  /** It renews only once the file `renew.go` is beside the tool. */
+  renewHeld?: boolean;
   /** `codex login status` tells of an API key, not of a ChatGPT plan. */
   apiKey?: boolean;
   /** What `claude auth status` says, instead of a plan. */
@@ -95,6 +97,7 @@ const get = (url) => new Promise((done) => http.get(url, (r) => { r.resume(); do
         if (asked.id !== 2 || be.renew === 'hangs' || be.renew === 'waits') return;
         note({ asked: [asked.method, asked.params] });
         await nap(be.renewMs || 0);
+        while (be.renewHeld && !fs.existsSync(path.join(path.dirname(process.argv[1]), 'renew.go'))) await nap(20);
         if (be.renew !== 'fails') save();
         note({ end: process.pid });
         process.stdout.write(JSON.stringify(be.renew === 'fails' ? { id: 2, error: { message: 'someone@example.com' } } : { id: 2, result: { account: { email: 'someone@example.com' } } }) + '\\n');
@@ -195,9 +198,9 @@ export function workshop(t: TestContext, options: { tools?: string[]; keychain?:
   return {
     bin, home, dataDir, work, side, keychain, security, saved, connections, connect, behave, env, log, run, worker,
     choose: (tool: Selection['tool'], changes: Partial<Selection> = {}) => {
-      // Linux: codex with its own sign-in has to have the file, which is renewed before each stage.
+      // Codex with its own sign-in has to have the file, which is renewed before each stage.
       const signIn = join(process.env.CODEX_HOME || join(home, '.codex'), 'auth.json');
-      if (!mac && tool === 'codex' && (changes.auth ?? 'own') === 'own' && !existsSync(signIn)) put(home, { '.codex/auth.json': 'SIGN-IN' });
+      if (tool === 'codex' && (changes.auth ?? 'own') === 'own' && !existsSync(signIn)) put(home, { '.codex/auth.json': 'SIGN-IN' });
       return connections.select({ tool, auth: 'own', provider: null, model: null, ...changes });
     },
     withKey: (tool: Selection['tool'], provider: ProviderId, model: string | null = 'm') => connections.select({ tool, auth: 'key', provider, model }),

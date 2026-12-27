@@ -38,7 +38,6 @@ export const pi: ToolAdapter = {
       ],
       env,
       files: {},
-      signInFiles: [],
     };
   },
 

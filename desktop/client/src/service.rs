@@ -89,12 +89,17 @@ pub struct Options {
     pub node: Option<PathBuf>,
 }
 
-/// `X.app/Contents/Resources`, when the program lies in `X.app/Contents/MacOS/`.
+/// Where an installed app keeps its service, Node and licences:
+/// `X.app/Contents/Resources`, when the program lies in `X.app/Contents/MacOS/`;
+/// on Linux the program's own folder, when that is the package's `lib/hyperfactory`.
 pub fn bundle_resources(program: &Path) -> Option<PathBuf> {
     let programs = program.parent()?;
     let contents = programs.parent()?;
     let app = contents.parent()?;
     let is = |path: &Path, name: &str| path.file_name().is_some_and(|n| n == name);
+    if cfg!(target_os = "linux") && is(programs, "hyperfactory") && is(contents, "lib") {
+        return Some(programs.to_path_buf());
+    }
     let bundle = is(programs, "MacOS")
         && is(contents, "Contents")
         && app.extension().is_some_and(|e| e == "app");
@@ -140,14 +145,14 @@ pub struct Service {
     lines: Lines,
     /// Disconnects when stderr is closed.
     stderr_done: Mutex<Receiver<()>>,
-    addr: SocketAddr,
+    client: Option<Client>,
     token: String,
 }
 
 impl std::fmt::Debug for Service {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Service")
-            .field("addr", &self.addr)
+            .field("client", &self.client)
             .finish_non_exhaustive()
     }
 }
@@ -198,12 +203,37 @@ impl Service {
             let tools = absolute(&options.tools_dir, "FACTORY_TOOLS")?;
             command.env("FACTORY_TOOLS", tools);
         }
+        Service::launch(command, limit, |line| {
+            read_ready(line).map(|(addr, token)| (Client::new(addr, token.clone()), token))
+        })
+    }
+
+    /// A service that `command` runs somewhere with no port, on a socket file there. `relay`
+    /// makes the program that joins its own input and output to that file.
+    pub fn over(
+        command: Command,
+        limit: Duration,
+        relay: impl Fn(&str) -> Command + Send + Sync + 'static,
+    ) -> Result<Service, Error> {
+        Service::launch(command, limit, |line| {
+            let (socket, token) = read_socket(line)?;
+            let client = Client::relayed(move || relay(&socket), token.clone());
+            Some((client, token))
+        })
+    }
+
+    fn launch(
+        mut command: Command,
+        limit: Duration,
+        ready_line: impl FnOnce(&[u8]) -> Option<(Client, String)>,
+    ) -> Result<Service, Error> {
+        let program = command.get_program().to_string_lossy().into_owned();
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| Error::Start(format!("cannot run {}: {e}", node.display())))?;
+            .map_err(|e| Error::Start(format!("cannot run {program}: {e}")))?;
 
         let lines = Lines::default();
         let (done, stderr_done) = channel::<()>();
@@ -227,15 +257,15 @@ impl Service {
             child: Mutex::new(child),
             lines,
             stderr_done: Mutex::new(stderr_done),
-            addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            client: None,
             token: String::new(),
         };
         // The line itself is never quoted in an error: it may hold the token.
         let problem = match ready.recv_timeout(limit) {
             Err(RecvTimeoutError::Timeout) => format!("the service was not ready within {limit:?}"),
-            Ok(line) if line.ends_with(b"\n") => match read_ready(&line) {
-                Some((addr, token)) => {
-                    service.addr = addr;
+            Ok(line) if line.ends_with(b"\n") => match ready_line(&line) {
+                Some((client, token)) => {
+                    service.client = Some(client);
                     service.token = token;
                     return Ok(service);
                 }
@@ -250,7 +280,7 @@ impl Service {
     }
 
     pub fn client(&self) -> Client {
-        Client::new(self.addr, self.token.clone())
+        self.client.clone().expect("a started service has one")
     }
 
     /// Why the service is no longer running, or None while it is.
@@ -472,6 +502,25 @@ fn read_ready(line: &[u8]) -> Option<(SocketAddr, String)> {
     (ready.factory == 1 && addr.ip().is_loopback() && plain).then_some((addr, ready.token))
 }
 
+#[derive(Deserialize)]
+struct OnSocket {
+    factory: u32,
+    socket: String,
+    token: String,
+}
+
+/// The socket file and token, if this is the ready line of a service on a socket.
+fn read_socket(line: &[u8]) -> Option<(String, String)> {
+    let ready: OnSocket = serde_json::from_slice(line).ok()?;
+    let plain =
+        |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic() && b != b'"');
+    (ready.factory == 1
+        && ready.socket.starts_with('/')
+        && plain(&ready.socket)
+        && plain(&ready.token))
+    .then_some((ready.socket, ready.token))
+}
+
 fn find_node(chosen: Option<&Path>) -> Result<PathBuf, Error> {
     let node = match chosen {
         // A bare name is looked up in PATH by the system; a relative path must not move with the folder.
@@ -554,6 +603,12 @@ mod tests {
         let inside = Path::new("/Applications/My Apps/H.app/Contents/MacOS/hyperfactory");
         let resources = PathBuf::from("/Applications/My Apps/H.app/Contents/Resources");
         assert_eq!(bundle_resources(inside), Some(resources.clone()));
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                bundle_resources(Path::new("/usr/lib/hyperfactory/hyperfactory")),
+                Some(PathBuf::from("/usr/lib/hyperfactory")),
+            );
+        }
         let options = Options::for_program(inside);
         assert_eq!(options.service_dir, resources.join("service"));
         assert_eq!(options.node, Some(resources.join("node/bin/node")));

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Ubuntu 23.10 and later keep unprivileged programs from the user namespaces the sandbox is made of. Where that is
+# switched on, our own profile allows them to /usr/lib/hyperfactory/bwrap and to nothing else.
+set -e
+profile=/etc/apparmor.d/hyperfactory
+setting=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+# Only when the package is being set up, and only where the restriction is there and on.
+if [ "$1" = configure ] && [ -e "$setting" ] && [ "$(cat "$setting")" != 0 ]; then
+  # Our own file under our own name, loaded now; at every boot AppArmor loads it by itself. A failure does not
+  # fail the installation: the application then says why it refuses to run.
+  cp /usr/lib/hyperfactory/apparmor "$profile" && apparmor_parser -r "$profile" ||
+    echo "hyperfactory: warning: AppArmor did not load $profile; the application will not run checks until it is loaded" >&2
+fi

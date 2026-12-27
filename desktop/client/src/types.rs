@@ -312,6 +312,8 @@ pub struct Install {
     pub version: String,
     pub folder: String,
     /// There is something to install: no program, or none that its own sign-in is used with.
+    /// An older service does not say.
+    #[serde(default)]
     pub offered: bool,
     pub running: bool,
     pub error: Option<String>,

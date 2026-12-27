@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { describe, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { renewCodex, type Renewal } from '../src/connections/codex-renewal.ts';
-import { cleanup, eventually, linux, node, put, tempDir } from './helpers.ts';
+import { cleanup, eventually, linux, mac, node, put, tempDir } from './helpers.ts';
 import { workshop, type Behaviour } from './tools.ts';
 
 const signInFile = '.codex/auth.json';
@@ -19,7 +19,7 @@ function shop(t: TestContext, behaviour: Behaviour = {}) {
   put(w.home, { [signInFile]: 'SIGN-IN' });
   w.behave(behaviour);
   const options = {
-    program: join(w.bin, 'codex'), env: { PATH: '/usr/bin:/bin', HOME: w.home }, home: w.home, cwd: w.work, billing: 'plan' as const,
+    program: join(w.bin, 'codex'), env: { PATH: '/usr/bin:/bin', HOME: w.home }, home: w.home, cwd: w.work,
   };
   const renew = (changes: Partial<Renewal> = {}) => renewCodex({ ...options, signal: AbortSignal.timeout(60_000), ...changes });
   const started = (): any[] => (existsSync(join(w.bin, 'app.log')) ? readFileSync(join(w.bin, 'app.log'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
@@ -35,7 +35,7 @@ const alive = (pid: number) => {
   }
 };
 
-describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, () => {
+describe('letting codex renew its sign-in', { skip: !linux && !mac && 'macOS and Linux only' }, () => {
   test('codex is asked, never told to renew, with nothing of its own to start', async (t) => {
     const w = shop(t);
     const before = w.inode();
@@ -54,11 +54,10 @@ describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, ()
     assert.equal(await w.renew(), null);
   });
 
-  test('a codex that could not save a new sign-in is not started, nor for a key', async (t) => {
+  test('a codex that could not save a new sign-in is not started', async (t) => {
     const w = shop(t);
     const folder = join(w.home, '.codex');
     const file = join(w.home, signInFile);
-    assert.match((await w.renew({ billing: 'key' }))!, /API key of its own.*Save that key in Hyperfactory under Connections and choose API key/);
     assert.match((await w.renew({ room: Number.MAX_SAFE_INTEGER }))!, /could not save .*nothing was sent/);
     linkSync(file, join(w.home, 'second-name'));
     assert.match((await w.renew())!, /could not save/);
@@ -115,17 +114,20 @@ describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, ()
   test('a renewal that takes long is not cut: its input is closed, and it ends by itself', async (t) => {
     const w = shop(t, { renew: 'waits' });
     const before = w.inode();
-    assert.equal(await w.renew({ within: 2000, grace: 20_000 }), null);
+    assert.equal(await w.renew({ within: 2000 }), null);
     assert.notEqual(w.inode(), before);
   });
 
   test('a codex that still does not end is killed, last of all, and the stage says so', async (t) => {
     const w = shop(t, { renew: 'hangs' });
-    const before = performance.now();
-    assert.match((await w.renew({ within: 1500, grace: 1500 }))!, /was stopped.*Check the connection/);
-    const took = performance.now() - before;
-    assert.ok(took >= 3000 && took < 20_000, String(took));
-    await eventually('gone', 5000, () => !alive(w.started()[0].pid));
+    // The limits count from the start of codex, which a loaded computer may make slower than they are: then
+    // longer ones, until it was there to be ended.
+    for (let limit = 1500; !w.started().length; limit *= 4) {
+      const before = performance.now();
+      assert.match((await w.renew({ within: limit, grace: limit }))!, /was stopped.*Check the connection/);
+      assert.ok(performance.now() - before >= 2 * limit, 'not before its input was closed, and the time after that');
+    }
+    await eventually('gone', 10_000, () => !alive(w.started()[0].pid));
   });
 
   test('one at a time; waiting for another can be cancelled', async (t) => {
@@ -134,7 +136,7 @@ describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, ()
     assert.deepEqual(w.order(), ['start', 'end', 'start', 'end', 'start', 'end'], 'never two at once');
 
     const lock = join(w.home, '.cache/hyperfactory/codex-renewal.lock');
-    const other = spawn('/usr/bin/flock', [lock, 'sh', '-c', 'echo held; exec sleep 60'], { detached: true, stdio: ['ignore', 'pipe', 'inherit'] });
+    const other = spawn(mac ? '/usr/bin/lockf' : '/usr/bin/flock', [...(mac ? ['-k'] : []), lock, 'sh', '-c', 'echo held; exec sleep 60'], { detached: true, stdio: ['ignore', 'pipe', 'inherit'] });
     const ended = once(other, 'exit');
     const release = async () => {
       try { process.kill(-other.pid!, 'SIGKILL'); } catch {}
@@ -157,29 +159,33 @@ describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, ()
 
   // The app kills the service 5 s after quitting: codex is not ended with it, and keeps the lock.
   test('the service is killed in the middle: codex finishes, and a new service waits for it', async (t) => {
-    const w = shop(t, { renewMs: 4000 });
+    const w = shop(t, { renewHeld: true });
     const source = new URL('../src/connections/codex-renewal.ts', import.meta.url).href;
     const service = spawn(node, ['--input-type=module', '-e', `const { renewCodex } = await import(${JSON.stringify(source)}); await renewCodex({ ...${JSON.stringify(w.options)}, signal: AbortSignal.timeout(60000) });`], { stdio: ['ignore', 'ignore', 'inherit'] });
     const ended = once(service, 'exit');
     cleanup(t, async () => { service.kill('SIGKILL'); await ended; });
-    await eventually('codex started', 20_000, () => w.started().length > 1);
-    const before = w.inode();
+    await eventually('codex started', 60_000, () => w.started().length > 1);
     service.kill('SIGKILL');
     await ended;
     assert.equal(alive(w.started()[0].pid), true, 'codex goes on');
-    assert.equal(await w.renew(), null);
+    const next = w.renew();
+    await sleep(1500);
+    assert.deepEqual(w.order(), ['start'], 'the new one waits');
+    put(w.bin, { 'renew.go': '' });
+    assert.equal(await next, null);
+    // An end is noted after the new file is in place; the inode would not tell, as a freed one is used again.
     assert.deepEqual(w.order(), ['start', 'end', 'start', 'end']);
-    assert.notEqual(w.inode(), before);
   });
 
   test('a process that codex starts and leaves does not keep the lock', async (t) => {
     const w = shop(t);
     const folder = tempDir(t);
-    put(folder, { codex: `#!/bin/sh\nsetsid sleep 60 >/dev/null 2>&1 </dev/null &\necho $! >> ${folder}/left\n# Time to leave the group, which is ended with it.\nsleep 0.5\n` });
+    // It ends only once its child has left the group, which is ended with it.
+    put(folder, { left: '', codex: `#!/bin/sh\nn=$(wc -l < ${folder}/left)\nperl -e 'use POSIX; POSIX::setsid(); open F, ">>", $ARGV[0]; print F "$$\\n"; close F; exec "sleep", 60' ${folder}/left >/dev/null 2>&1 </dev/null &\nwhile [ $(wc -l < ${folder}/left) -le $n ]; do sleep 0.05; done\n` });
     chmodSync(join(folder, 'codex'), 0o755);
     const left = () => readFileSync(join(folder, 'left'), 'utf8').split('\n').filter(Boolean).map(Number);
     cleanup(t, () => { for (const pid of left()) if (alive(pid)) process.kill(pid, 'SIGKILL'); });
-    const renew = () => w.renew({ program: join(folder, 'codex'), signal: AbortSignal.timeout(10_000) });
+    const renew = () => w.renew({ program: join(folder, 'codex'), signal: AbortSignal.timeout(30_000) });
     assert.equal(await renew(), null);
     assert.equal(await renew(), null);
     assert.equal(left().filter(alive).length, 2);

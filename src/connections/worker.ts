@@ -43,6 +43,7 @@ function gitFolder(worktree: string): string | undefined {
 }
 
 const LINUX = process.platform === 'linux';
+export const WINDOWS_REFUSAL = 'AI tools do not work on Windows yet.';
 
 // Event streams repeat much of the conversation; the engine limits the final text itself.
 const OUTPUT_LIMIT = 50_000_000;
@@ -80,6 +81,7 @@ export function connectedWorker(deps: {
   places: Places;
   tools: ToolAdapter[];
   keychain: Keychain;
+  wsl: boolean;
 }): Worker {
   const { places, keychain } = deps;
 
@@ -95,6 +97,8 @@ export function connectedWorker(deps: {
     const stop = (message: string): StageResult => ({ exitCode: null, text: message, log: message, use });
     const tool = deps.tools.find((t) => t.id === id);
     if (!tool) throw new Error(`no adapter for ${id}`);
+    // Before the tool is looked for: a selection may have come with the data folder.
+    if (deps.wsl) return stop(WINDOWS_REFUSAL);
     if (process.platform !== 'darwin' && !LINUX) return stop(`${tool.name} works on macOS and Linux only. Choose another tool on the Connections screen.`);
 
     const cannot = tool.wrap && LINUX ? linuxCannot() : null;
@@ -103,6 +107,7 @@ export function connectedWorker(deps: {
     if (!path) return stop(`${tool.name} was not found. Install it, or choose another tool, on the Connections screen.`);
     use.version = await version(tool, path, places, signal);
 
+    if (provider === null && tool.tested && use.version === null) return stop(`${tool.name} did not say its version, so it was not run. Try again.`);
     if (provider === null && tool.tested && !tool.tested(use.version)) {
       return stop(`Hyperfactory uses ${tool.name} ${tool.install!.version} for your sign-in. Install it on the Connections screen; your own ${tool.name} stays as it is.`);
     }
@@ -132,7 +137,7 @@ export function connectedWorker(deps: {
       // A link to a folder on the way would be closed inside the sandbox.
       const program = tool.wrap ? realpathSync.native(path) : path;
       if (key === null && tool.renew) {
-        const why = await tool.renew({ program: path, env: toolEnv(places), home: places.home, cwd: temporary, billing: use.billing, signal });
+        const why = await tool.renew({ program: path, env: toolEnv(places), home: places.home, cwd: temporary, signal });
         if (why) return stop(why);
         signal.throwIfAborted();
       }
@@ -151,15 +156,16 @@ export function connectedWorker(deps: {
         // The tool's home is new with every stage: nothing it writes there reaches the user or a later stage.
         env.HOME = join(stateDir, 'home');
         mkdirSync(env.HOME);
-        for (const { at, file } of call.signInFiles) symlinkSync(file, join(stateDir, at));
         const shown = (call.shown ?? []).map(({ at, file }) => ({ from: file, at: join(stateDir, at) }));
-        // The place a file is shown at has to be there.
-        for (const { at } of shown) writeFileSync(at, '', { flag: 'wx' });
+        // On Linux the file is shown at a place that has to be there; on macOS a link leads to it.
+        for (const { from, at } of shown) {
+          if (LINUX) writeFileSync(at, '', { flag: 'wx' });
+          else symlinkSync(from, at);
+        }
         command = sandboxed(command, {
           writable: [...(mode === 'build' ? [worktreePath] : []), stateDir],
           // The factory's repository, which the copy's git reads; the rest of the data folder stays closed.
           readable: [worktreePath, ...(gitDir ? [dirname(dirname(gitDir))] : []), ...programFolders([path, process.execPath], realpathSync.native(homedir()))],
-          replaceable: call.signInFiles.map((signIn) => signIn.file),
           shown,
           // A tools folder that could not be made holds nothing to close, and the Linux sandbox needs what it closes.
           closed: [places.dataDir, toolsFolder(places.dataDir, places.tools)].filter((folder) => existsSync(folder)),

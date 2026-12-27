@@ -87,7 +87,6 @@ export const opencode: ToolAdapter = {
       ],
       env,
       files: { 'config/opencode.json': config(mode, worktree) },
-      signInFiles: [],
     };
   },
 

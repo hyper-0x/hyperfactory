@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs';
-import { dirname, join, parse } from 'node:path';
+import { join } from 'node:path';
 import { proxyEnv } from '../../engine/relay.ts';
 import { MARKER } from '../../engine/sweep.ts';
 import { renewCodex, testedVersion } from '../codex-renewal.ts';
@@ -17,7 +17,7 @@ function real(path: string): string {
 
 const LINUX = process.platform === 'linux';
 
-// Linux: where the codex inside is sent to renew, a port that refuses. Its error names it when it has tried.
+// Where the codex inside is sent to renew, a port that refuses. Its error names it when it has tried.
 const NO_RENEWAL = 'http://127.0.0.1:9/';
 const RAN_OUT = "Codex's sign-in ran out or was refused during this step. Try again: it is renewed before each step. If it happens again, check the connection, or sign in again under Connections.";
 
@@ -45,23 +45,16 @@ export const codex: ToolAdapter = {
   runsCommands: true,
   wrap: true,
   loopback: false,
-  // On macOS it renews from inside, by the sandbox's `replaceable`.
-  ...(LINUX ? { renew: renewCodex } : {}),
+  renew: renewCodex,
 
   prepare({ mode, model, key, stateDir, home, marker, program }) {
-    // Codex follows a link to these and replaces the file behind it, so a refreshed sign-in reaches the user's own.
-    // It makes both locks, one beside the real auth.json, with its extension replaced. Without one of them it renews the sign-in, cannot save
-    // it, and drops the new one: the user may then be signed out for good.
-    const codexHome = real(process.env.CODEX_HOME || join(home, '.codex'));
-    const signIn = real(join(codexHome, 'auth.json'));
-    const signInFiles = Object.entries({ 'auth.json': signIn, 'auth.lock': real(join(codexHome, 'auth.lock')), 'auth.json.lock': join(dirname(signIn), `${parse(signIn).name}.json.lock`) })
-      .map(([name, file]) => ({ at: `codex/${name}`, file }));
-    // Linux: renewed already, so it is only shown, and only read. Inside, renewing is sent where nothing answers,
-    // and Codex goes on with the token it has. The shell of a misled agent can take that variable away again, so
-    // the way to the sign-in server is closed outside too.
+    const signIn = real(join(process.env.CODEX_HOME || join(home, '.codex'), 'auth.json'));
+    // Its own sign-in is renewed already, so it is only shown, and only read. Inside, renewing is sent where
+    // nothing answers, and Codex goes on with the token it has. On Linux the way to the sign-in server is closed
+    // outside too, since the shell of a misled agent can take that variable away again; macOS cannot close one name.
     const own = key === null;
     return {
-      ...(LINUX && own ? { shown: [{ at: 'codex/auth.json', file: signIn }], refused: ['auth.openai.com'] } : {}),
+      ...(own ? { shown: [{ at: 'codex/auth.json', file: signIn }], refused: ['auth.openai.com'] } : {}),
       command: [
         program,
         'exec',
@@ -85,11 +78,10 @@ export const codex: ToolAdapter = {
       env: {
         CODEX_HOME: join(stateDir, 'codex'),
         ...(key === null ? {} : { CODEX_API_KEY: key }),
-        ...(LINUX && own ? { CODEX_REFRESH_TOKEN_URL_OVERRIDE: NO_RENEWAL } : {}),
+        ...(own ? { CODEX_REFRESH_TOKEN_URL_OVERRIDE: NO_RENEWAL } : {}),
       } as Record<string, string>,
       // Codex wants the folder to be there.
       files: { 'codex/.factory': '' },
-      signInFiles: own && !LINUX ? signInFiles : [],
     };
   },
 

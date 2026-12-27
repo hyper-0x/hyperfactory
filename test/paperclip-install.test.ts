@@ -106,10 +106,10 @@ else {
 }
 
 /** The service's Paperclip behind the real server. */
-async function connect(t: TestContext, installer: Omit<InstallerOptions, 'dataDir' | 'tools' | 'changed'> = {}, data = join(tempDir(t), 'data'), shared?: string) {
+async function connect(t: TestContext, installer: Omit<InstallerOptions, 'dataDir' | 'tools' | 'changed'> = {}, data = join(tempDir(t), 'data'), shared?: string, wsl?: boolean) {
   const store = openStore(':memory:');
   const engine = { subscribe: () => () => {}, unready: () => null } as unknown as Engine;
-  const paperclip = createPaperclip({ dataDir: data, tools: shared, engine, store, installer });
+  const paperclip = createPaperclip({ dataDir: data, tools: shared, engine, store, installer, wsl });
   const connections = { subscribe: () => () => {} } as never;
   const server = createServer({ engine, store, config: makeConfig('/unused'), connections, paperclip, webDir: data, token });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
@@ -266,6 +266,18 @@ describe('installing Paperclip', { concurrency: 4 }, () => {
     put(m.folder, { 'node_modules/paperclipai/package.json': `{"version":"${VERSION}"}` });
     const status = m.paperclip.status();
     assert.deepEqual([status.state, status.install, status.detail], ['off', null, 'Hyperfactory now comes with Paperclip 2026.1221.0. Remove and install it to update.']);
+  });
+
+  test('in the Windows Subsystem for Linux: not offered, and refused as switching on is', async (t) => {
+    const fake = standInNpm(t, 'install');
+    const m = await connect(t, { npm: fake.npm }, undefined, undefined, true);
+    assert.equal(m.paperclip.status().install, null);
+    for (const path of ['/api/paperclip/install', '/api/paperclip/on']) {
+      const reply = await m.app(path);
+      assert.deepEqual([reply.status, reply.json.error], [409, 'Paperclip does not work on Windows yet.']);
+    }
+    assert.ok(!existsSync(fake.seen));
+    assert.deepEqual(m.inTools(), []);
   });
 
   test('one at a time; cancel ends npm and leaves nothing', async (t) => {
