@@ -1,3 +1,4 @@
+// Starts the web page.
 import { createRoot } from 'react-dom/client';
 import { App } from './App.tsx';
 import './style.css';

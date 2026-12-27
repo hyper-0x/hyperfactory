@@ -1,3 +1,4 @@
+// Kills what the factory started once the factory is gone.
 // Started by process.ts. Reads "+pid" and "-pid" lines for process groups; when the pipe
 // closes, the factory is gone and whatever is left is killed.
 import { descendants, end } from './descendants.ts';

@@ -1,3 +1,4 @@
+// Starting the service: refusals, token, socket and port.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';

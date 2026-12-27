@@ -1,3 +1,4 @@
+// Opens a tool's own sign-in in a terminal window, on macOS and Linux.
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';

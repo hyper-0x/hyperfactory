@@ -1,3 +1,4 @@
+// The tool adapters: valid selections, command lines and redaction.
 import assert from 'node:assert/strict';
 import { realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';

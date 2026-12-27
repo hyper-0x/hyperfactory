@@ -1,3 +1,4 @@
+// Finds and stops the processes that a process started, and theirs.
 /** Linux only; elsewhere nothing is found. macOS stops what a stage leaves with sweep.ts. */
 import { readdirSync, readFileSync } from 'node:fs';
 

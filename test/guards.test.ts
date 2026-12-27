@@ -1,3 +1,4 @@
+// Protected paths, the reviewer's answer and the config.
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { parseConfig, parseReview, touchedProtected } from '../src/core/guards.ts';

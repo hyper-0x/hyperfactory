@@ -1,3 +1,4 @@
+// The server's routes for connections.
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { join } from 'node:path';

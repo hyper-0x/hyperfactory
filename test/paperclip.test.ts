@@ -1,3 +1,4 @@
+// The Paperclip connection, against a stand-in.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';

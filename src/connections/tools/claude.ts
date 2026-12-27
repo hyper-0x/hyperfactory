@@ -1,3 +1,4 @@
+// The adapter for Claude Code: its sign-in state, command line and output.
 import { jsonLines, number, object, string } from './adapter.ts';
 import type { Ask, Sign, ToolAdapter } from './adapter.ts';
 

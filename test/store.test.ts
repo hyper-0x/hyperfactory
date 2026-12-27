@@ -1,3 +1,4 @@
+// Saving runs and events, with one user of the file at a time.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';

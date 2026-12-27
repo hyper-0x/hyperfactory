@@ -1,3 +1,4 @@
+// The chosen tool, sign-in, provider and model: checks a choice, and reads and writes connections.json.
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ProviderId, Selection, ToolId } from '../contract.ts';

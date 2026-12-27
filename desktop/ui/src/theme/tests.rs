@@ -1,3 +1,4 @@
+//! Loading theme files and choosing a theme.
 use super::*;
 
 #[test]

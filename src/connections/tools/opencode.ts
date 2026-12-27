@@ -1,3 +1,4 @@
+// The adapter for OpenCode: its command line, settings and output.
 import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';

@@ -1,3 +1,4 @@
+//! Buttons: with words, an icon or both, in several kinds and sizes.
 use std::rc::Rc;
 
 use gpui::{

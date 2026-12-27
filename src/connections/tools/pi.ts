@@ -1,3 +1,4 @@
+// The adapter for Pi: its command line and output.
 import { KEY_VARIABLES, jsonLines, number, object, qualified, string } from './adapter.ts';
 import type { Json, ToolAdapter } from './adapter.ts';
 

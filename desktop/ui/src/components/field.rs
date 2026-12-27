@@ -1,3 +1,4 @@
+//! Form fields: labelled text input and text area, switch and tabs.
 use std::rc::Rc;
 
 use gpui::{

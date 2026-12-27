@@ -9,6 +9,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test 'test/**/*.test.ts'",
     "web:build": "vite build web",
+    "map": "node scripts/ci/map.ts",
+    "map:check": "node scripts/ci/map.ts --check",
     "deps:check": "node scripts/deps-check.ts & a=$!; npm audit --audit-level=high & b=$!; npm audit signatures & c=$!; wait $a; ra=$?; wait $b; rb=$?; wait $c; rc=$?; exit $((ra + rb + rc))"
   },
   "dependencies": { "react": "19.3.1", "react-dom": "19.3.1" },

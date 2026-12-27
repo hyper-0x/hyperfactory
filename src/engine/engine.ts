@@ -1,3 +1,4 @@
+// Drives runs: queue, build, checks, review and publishing, with every event recorded.
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';

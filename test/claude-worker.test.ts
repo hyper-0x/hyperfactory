@@ -1,3 +1,4 @@
+// Stages with a stand-in `claude`: arguments, prompt, exit codes and abort.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';

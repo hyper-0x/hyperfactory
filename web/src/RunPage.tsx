@@ -1,3 +1,4 @@
+// One run on the web page: its actions, timeline and diff.
 import { useState, type FormEvent } from 'react';
 import type { HumanAction, Run, RunEvent, StoredEvent } from '../../src/contract.ts';
 import { api, Badge, label, short, Time, useData } from './common.tsx';

@@ -1,3 +1,4 @@
+//! Spinner, empty state, error note and dialog.
 use std::rc::Rc;
 
 use gpui::{

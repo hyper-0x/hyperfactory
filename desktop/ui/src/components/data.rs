@@ -1,3 +1,4 @@
+//! Showing data: badges, the card, the list row, and a name with its value.
 use std::rc::Rc;
 
 use gpui::{

@@ -1,3 +1,4 @@
+// API keys on macOS, in the login Keychain through `security`.
 import type { ProviderId } from '../contract.ts';
 import { run } from '../engine/process.ts';
 

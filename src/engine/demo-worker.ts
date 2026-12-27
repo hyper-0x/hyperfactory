@@ -1,3 +1,4 @@
+// A worker without AI, to try the flow: its build writes one file and its review finds nothing.
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PinnedWorker, ToolUse, Worker } from '../contract.ts';

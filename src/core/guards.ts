@@ -1,3 +1,4 @@
+// Pure checks of data from outside: protected paths, the reviewer's answer and the config.
 import { isAbsolute } from 'node:path';
 import type { FactoryConfig, Finding, Review } from '../contract.ts';
 

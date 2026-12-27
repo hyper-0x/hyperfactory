@@ -1,3 +1,4 @@
+// Runs a build or review stage with the chosen AI tool, and takes the key out of what comes back.
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';

@@ -54,6 +54,8 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
       - run: node --test scripts/ci/affected.test.ts
+      # Here, not in `core`: a change to Rust alone does not start that job.
+      - run: node scripts/ci/map.ts --check
       - id: affected
         env:
           ALL: ${{ inputs.all || github.event_name == 'workflow_dispatch' }}

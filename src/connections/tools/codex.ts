@@ -1,3 +1,4 @@
+// The adapter for Codex: its sign-in state, command line and output.
 import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { proxyEnv } from '../../engine/relay.ts';

@@ -1,3 +1,4 @@
+# Sets up our Linux system on Windows: packages, its user and folders.
 # Runs once, as root, inside our own new system only.
 set -e
 export DEBIAN_FRONTEND=noninteractive

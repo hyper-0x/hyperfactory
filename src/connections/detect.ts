@@ -1,3 +1,4 @@
+// Finds a tool's program and asks its version and sign-in state; also the environment a tool is started with.
 import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { run } from '../engine/process.ts';

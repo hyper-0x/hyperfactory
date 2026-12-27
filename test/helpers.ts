@@ -1,3 +1,4 @@
+// Helpers that the tests share.
 // For every test. Loads no module of the factory (types only), so that tests of the pure parts depend on nothing else.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

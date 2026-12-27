@@ -1,3 +1,4 @@
+// The contract between the parts: runs, states, events, config, and what the engine, store and worker offer.
 /**
  * FROZEN CONTRACT. Only the orchestrator changes this file.
  * Every state change is plain code over recorded evidence. No model decides a transition.

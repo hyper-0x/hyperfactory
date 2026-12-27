@@ -1,3 +1,4 @@
+//! How code and diffs are split into rows, copied and scrolled.
 use gpui::px;
 
 use super::{CHUNK, Diff, Kind, Row, copied, keeps_wheel, rows};

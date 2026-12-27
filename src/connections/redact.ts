@@ -1,3 +1,4 @@
+// Takes an API key out of a tool's output.
 const MARK = '[key removed]';
 
 /** `text` must be whole (all chunks joined), so a key that arrived in pieces is found. */

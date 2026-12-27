@@ -1,3 +1,4 @@
+# AppArmor profile for the sandbox of the installed Linux app.
 # Hyperfactory's sandbox, where the system keeps user namespaces from unprivileged programs (Ubuntu 23.10 and
 # later). The system's own bwrap stays as it was.
 abi <abi/4.0>,

@@ -1,3 +1,4 @@
+// The local HTTP API and the built web page; the API takes a token, Paperclip's calls their own secret.
 import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import { readFile, realpath } from 'node:fs/promises';

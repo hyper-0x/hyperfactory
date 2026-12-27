@@ -1,3 +1,4 @@
+// Starts the service: clears the environment, reads the config, checks the project, then starts the parts.
 import { randomBytes } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { connect } from 'node:net';

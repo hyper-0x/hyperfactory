@@ -1,3 +1,4 @@
+// The HTTP API: a whole run, refusals and the token.
 import assert from 'node:assert/strict';
 import { symlinkSync } from 'node:fs';
 import http from 'node:http';

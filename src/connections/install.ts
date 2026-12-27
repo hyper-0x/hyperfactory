@@ -1,3 +1,4 @@
+// Installs a tool's pinned npm package into the data folder, and keeps it only if it starts.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { run } from '../engine/process.ts';

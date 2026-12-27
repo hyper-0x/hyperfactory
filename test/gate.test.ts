@@ -1,3 +1,4 @@
+// The gate that keeps agents with a key and checks apart.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createGate, type Kind } from '../src/engine/gate.ts';

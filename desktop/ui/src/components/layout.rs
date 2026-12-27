@@ -1,3 +1,4 @@
+//! Icon, logo, sidebar, page header and scroll area.
 use gpui::{
     AnyElement, App, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement,
     RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window, div,

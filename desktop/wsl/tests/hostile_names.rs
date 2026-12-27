@@ -1,3 +1,4 @@
+//! On real Windows, a branch with `.git` under another spelling is refused.
 //! Area 2 (the way out), on real Windows: a branch whose tree holds a `.git` entry under one of the spellings
 //! Windows treats as `.git` (case, 8.3, trailing dot or space, an alternate data stream). `project::take` must
 //! refuse every one, so nothing a later checkout does can write into the project's own git folder. The builder's

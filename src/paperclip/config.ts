@@ -1,3 +1,4 @@
+// Sets the database port in Paperclip's config file, or makes the file before the first start.
 // Paperclip reads its database's port from its config file only, and keeps a file that is already there.
 // Without one it takes the same fixed port at every start, where two of them, or another program, clash.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';

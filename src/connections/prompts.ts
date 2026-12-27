@@ -1,3 +1,4 @@
+// What the build and review stages tell an AI tool; the work item and the diff are marked as data.
 import { randomUUID } from 'node:crypto';
 import type { Run } from '../contract.ts';
 

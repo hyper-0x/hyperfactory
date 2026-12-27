@@ -1,3 +1,4 @@
+// The web page's overview, board, list of runs and new-run form.
 import { useState, type FormEvent } from 'react';
 import type { FactoryConfig, Run, RunState } from '../../src/contract.ts';
 import { api, Badge, label, needsYou, runHref, STAGES, Time } from './common.tsx';

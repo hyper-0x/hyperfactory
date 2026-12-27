@@ -1,3 +1,4 @@
+// What the adapter of each AI tool has to give, and helpers to read a tool's JSON output.
 import type { Billing, ProviderId, ToolId, ToolStatus, Usage } from '../../contract.ts';
 import type { Renewal } from '../codex-renewal.ts';
 

@@ -1,3 +1,4 @@
+// Runs and their append-only events, in one SQLite file.
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';

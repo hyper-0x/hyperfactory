@@ -1,3 +1,4 @@
+// Closes the files that whoever started the service left open (Linux).
 import { closeSync, readdirSync, readFileSync } from 'node:fs';
 
 const O_CLOEXEC = 0o2000000;

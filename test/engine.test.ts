@@ -1,3 +1,4 @@
+// Whole runs through the engine, and the queue.
 import assert from 'node:assert/strict';
 import { existsSync, renameSync } from 'node:fs';
 import { join } from 'node:path';

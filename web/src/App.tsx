@@ -1,3 +1,4 @@
+// The frame of the web page: navigation, and the view that the address names.
 import { useEffect, useState } from 'react';
 import type { FactoryConfig, Run } from '../../src/contract.ts';
 import { useChanges, useData } from './common.tsx';

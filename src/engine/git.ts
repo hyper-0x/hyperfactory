@@ -1,3 +1,4 @@
+// All git work: our own copy of the project, worktrees, commits, diffs and publishing a branch.
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';

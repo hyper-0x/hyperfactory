@@ -1,3 +1,4 @@
+// Runs a program without a shell, in its own process group, with limits on output and a way to stop it.
 import { spawn } from 'node:child_process';
 import type { ChildProcess, ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Socket } from 'node:net';

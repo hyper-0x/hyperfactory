@@ -1,3 +1,4 @@
+// Which CI jobs a change starts (affected.ts).
 // node --test scripts/ci/affected.test.ts
 import assert from 'node:assert/strict';
 import { join } from 'node:path';

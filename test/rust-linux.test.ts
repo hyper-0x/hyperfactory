@@ -1,3 +1,4 @@
+// Linux: what a check has of Rust in its empty home folder.
 // Linux: a check's home folder is empty. Rust as rustup installs it is put back (check.ts), never `~/.cargo` as a whole,
 // and the test before a build says no to a program that checks cannot see.
 import assert from 'node:assert/strict';

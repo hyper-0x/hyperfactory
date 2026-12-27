@@ -1,3 +1,4 @@
+// The engine's steps: checks, review, diffs and a new copy for every step.
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';

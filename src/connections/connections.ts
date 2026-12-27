@@ -1,3 +1,4 @@
+// What the Connections screen does: lists tools, saves keys, chooses, installs, signs in; gives the engine its worker.
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';

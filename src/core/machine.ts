@@ -1,3 +1,4 @@
+// The state machine of a run: which event moves it from which state to which. Pure code.
 import { TERMINAL_STATES } from '../contract.ts';
 import type { CheckResult, FactoryConfig, Run, RunEvent, Transition, TransitionResult } from '../contract.ts';
 import { touchedProtected } from './guards.ts';

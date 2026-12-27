@@ -1,3 +1,4 @@
+// Every state of a run with every event.
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { CheckResult, Run, RunEvent, RunState } from '../src/contract.ts';

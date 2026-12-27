@@ -1,3 +1,4 @@
+// Checks never run while an agent with a key does.
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import type { FactoryConfig } from '../src/contract.ts';

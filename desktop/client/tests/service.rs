@@ -1,3 +1,4 @@
+//! The client against a stand-in service: start, calls, errors and stop.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

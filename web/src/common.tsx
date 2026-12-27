@@ -1,3 +1,4 @@
+// What the web views share: state names, the badge, calls to the service and live updates.
 import { useEffect, useRef, useState } from 'react';
 import type { Run, RunState } from '../../src/contract.ts';
 

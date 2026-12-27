@@ -1,3 +1,4 @@
+// Lets the user's own codex renew its sign-in before a stage, so that a stage only reads it.
 /**
  * Codex with its own sign-in (SPEC.md, "Codex's sign-in"). Codex renews by renaming a new auth.json over the old
  * one, and it loses the new token when it cannot save it or is ended half way: the user is then signed out for
