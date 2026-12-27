@@ -42,6 +42,7 @@ function gitFolder(worktree: string): string | undefined {
 }
 
 const LINUX = process.platform === 'linux';
+export const WINDOWS_REFUSAL = 'AI tools do not work on Windows yet.';
 
 // Event streams repeat much of the conversation; the engine limits the final text itself.
 const OUTPUT_LIMIT = 50_000_000;
@@ -79,6 +80,7 @@ export function connectedWorker(deps: {
   places: Places;
   tools: ToolAdapter[];
   keychain: Keychain;
+  wsl: boolean;
 }): Worker {
   const { places, keychain } = deps;
 
@@ -94,6 +96,8 @@ export function connectedWorker(deps: {
     const stop = (message: string): StageResult => ({ exitCode: null, text: message, log: message, use });
     const tool = deps.tools.find((t) => t.id === id);
     if (!tool) throw new Error(`no adapter for ${id}`);
+    // Before the tool is looked for: a selection may have come with the data folder.
+    if (deps.wsl) return stop(WINDOWS_REFUSAL);
     if (process.platform !== 'darwin' && !LINUX) return stop(`${tool.name} works on macOS and Linux only. Choose another tool on the Connections screen.`);
 
     const cannot = tool.wrap && LINUX ? linuxCannot() : null;

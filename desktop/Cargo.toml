@@ -1,5 +1,5 @@
 [workspace]
-members = ["ui", "client"]
+members = ["ui", "client", "wsl"]
 exclude = ["vendor"]
 
 [workspace.package]

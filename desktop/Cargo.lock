@@ -2785,6 +2785,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperfactory-wsl"
+version = "0.0.1"
+dependencies = [
+ "factory-client",
+ "serde_json",
+]
+
+[[package]]
 name = "iana-time-zone"
 version = "0.1.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"
