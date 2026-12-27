@@ -49,10 +49,10 @@ const SWITCHES = [
 ];
 
 const MISSING = 'Codex has no sign-in file (auth.json), which the sandbox needs: it may keep its sign-in in the system keyring. Set cli_auth_credentials_store = "file" in its config.toml and sign in again under Connections.';
-const NOT_PLAIN = 'The sign-in file of Codex (auth.json) does not lead to a plain file of yours, so Codex was not run.';
+const NOT_PLAIN = 'The sign-in file of Codex (auth.json) does not lead to a plain file of yours, so Codex was not run. Make it one (a file left by "sudo codex" belongs to someone else: remove it), then sign in again under Connections.';
 const CANNOT_SAVE = 'Codex could not save a new sign-in, so it was not started and nothing was sent. Its auth.json must be a file with one name that you can write, in a folder you can write, on a disk with free space, and its lock files auth.lock and auth.json.lock, where they are there, must be yours and writable (one left by "sudo codex" is not).';
 const STOPPED = 'Codex did not finish renewing its sign-in and was stopped, so it was not run. Check the connection and try again; if Codex then asks you to sign in, sign in again under Connections.';
-const NO_LOCK = `Codex's sign-in is renewed with the program ${LOCK[0]}, which could not be started, so Codex was not run.`;
+const NO_LOCK = `Codex's sign-in is renewed with the program ${LOCK[0]}, which could not be started, so Codex was not run. ${process.platform === 'darwin' ? 'It is part of macOS: restart the computer and try again.' : 'Install the package "util-linux" and try again.'}`;
 const STUCK = (lock: string) => `Codex was not run: another codex that renews its sign-in has not ended for 4 minutes and holds ${lock}. End that "codex app-server" process, or restart the computer, then try again.`;
 
 /** Why codex must not be started to renew, or null. Only looks at the file, never into it. */

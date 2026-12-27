@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { linux, mac, put } from './helpers.ts';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { cleanup, eventually, linux, mac, put } from './helpers.ts';
 import { seenIn, workshop } from './tools.ts';
 
 const signInFile = '.codex/auth.json';
@@ -78,6 +79,28 @@ describe('codex with its own sign-in', { skip: !linux && !mac && 'macOS and Linu
     assert.equal(got.exitCode, 0, JSON.stringify(got));
     assert.equal(got.use!.billing, 'key');
     assert.equal(seenIn(got.log).signIn, 'SIGN-IN');
+  });
+
+  // The words the engine aborts a stage with. A renewal that is cut may lose the new token.
+  for (const why of ['cancel', 'timeout']) test(`${why} during a renewal: codex goes on and saves`, async (t) => {
+    const w = workshop(t);
+    put(w.home, { [signInFile]: 'SIGN-IN' });
+    await w.choose('codex');
+    w.behave({ renewHeld: true });
+    const release = () => put(w.bin, { 'renew.go': '' });
+    cleanup(t, release);
+    const noted = () => (existsSync(join(w.bin, 'app.log')) ? readFileSync(join(w.bin, 'app.log'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+    const inode = statSync(join(w.home, signInFile)).ino;
+    const stage = new AbortController();
+    const over = w.build(stage.signal).then(() => 'built', () => 'stopped');
+    await eventually('codex asked', 60_000, () => noted().some((entry) => entry.asked));
+    stage.abort(why);
+    await sleep(1500);
+    assert.doesNotThrow(() => process.kill(noted()[0].pid, 0), 'codex goes on');
+    release();
+    assert.equal(await over, 'stopped');
+    assert.ok(noted().some((entry) => entry.end));
+    assert.notEqual(statSync(join(w.home, signInFile)).ino, inode, 'saved');
   });
 
   test('a link to the file is followed; with a key of ours nothing is renewed or shown', async (t) => {

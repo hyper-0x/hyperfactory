@@ -26,6 +26,8 @@ export interface Behaviour {
   /** What `codex --version` says, instead of the tested one. */
   codexVersion?: string;
   renewMs?: number;
+  /** It renews only once the file `renew.go` is beside the tool. */
+  renewHeld?: boolean;
   /** `codex login status` tells of an API key, not of a ChatGPT plan. */
   apiKey?: boolean;
   /** What `claude auth status` says, instead of a plan. */
@@ -95,6 +97,7 @@ const get = (url) => new Promise((done) => http.get(url, (r) => { r.resume(); do
         if (asked.id !== 2 || be.renew === 'hangs' || be.renew === 'waits') return;
         note({ asked: [asked.method, asked.params] });
         await nap(be.renewMs || 0);
+        while (be.renewHeld && !fs.existsSync(path.join(path.dirname(process.argv[1]), 'renew.go'))) await nap(20);
         if (be.renew !== 'fails') save();
         note({ end: process.pid });
         process.stdout.write(JSON.stringify(be.renew === 'fails' ? { id: 2, error: { message: 'someone@example.com' } } : { id: 2, result: { account: { email: 'someone@example.com' } } }) + '\\n');
