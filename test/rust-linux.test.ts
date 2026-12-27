@@ -68,15 +68,15 @@ describe('Rust in a check', { skip: !linux && 'Linux only' }, () => {
     const w = folders(t);
     const repo = initRepo(join(w.root, 'repo'));
     for (const path of ['tools/away', 'bin/here', 'other/target']) script(join(w.home, path), '#!/bin/sh\necho ran\n');
-    symlinkSync(join(w.home, 'other/target'), join(w.home, 'bin/link'));
+    symlinkSync(join(w.home, 'other/target'), join(w.home, 'bin/shortcut'));
     environment(t, { HOME: w.home, PATH: [join(w.home, 'bin'), process.env.PATH].join(delimiter) });
 
     assert.equal(await canStart(repo, 'main', 'here', []), true);
     assert.equal((await w.check(['here'])).log, 'ran\n');
     assert.equal(unseen(repo, 'here'), undefined);
     assert.equal(unseen(repo, 'nosuchcommand'), undefined);
-    for (const program of [join(w.home, 'tools/away'), 'link']) {
-      const path = program === 'link' ? join(w.home, 'bin/link') : program;
+    for (const program of [join(w.home, 'tools/away'), 'shortcut']) {
+      const path = program === 'shortcut' ? join(w.home, 'bin/shortcut') : program;
       assert.equal(execFileSync(path, { encoding: 'utf8' }), 'ran\n', 'outside it runs');
       assert.notEqual((await w.check([program])).exitCode, 0);
       assert.equal(await canStart(repo, 'main', program, []), false, program);

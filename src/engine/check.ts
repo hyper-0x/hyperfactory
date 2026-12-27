@@ -19,8 +19,9 @@ function rustFor(temp: string): { readable: string[]; env: Record<string, string
   const cargo = process.env.CARGO_HOME || join(homedir(), '.cargo');
   if (!existsSync(rustup) && !existsSync(cargo)) return { readable: [], env: {} };
   const readable: string[] = [];
+  // Named with a dot, so that the temporary folder looks empty to whatever lists it.
   const own = (name: string) => {
-    const folder = join(temp, name);
+    const folder = join(temp, `.${name}`);
     mkdirSync(folder);
     return folder;
   };
