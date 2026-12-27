@@ -7,9 +7,11 @@ mod run;
 mod windows;
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Mutex;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use factory_client::{Error, Service};
@@ -44,25 +46,26 @@ pub const DISK_FULL: &str = "The disk is almost full, so Hyperfactory stopped it
 /// The service while it runs, with the watch over the disk beside it.
 pub struct Running {
     pub service: Service,
-    watch: Mutex<Child>,
+    watch: Child,
+    /// The watch has said that it stops our system.
+    full: Arc<AtomicBool>,
 }
 
 impl Running {
     /// Why the service is gone, or None while it runs.
     pub fn exited(&self) -> Option<String> {
-        let mut watch = self.watch.lock().unwrap_or_else(|p| p.into_inner());
-        match watch.try_wait() {
-            Ok(Some(status)) if status.code() == Some(9) => Some(DISK_FULL.into()),
-            _ => self.service.exited(),
+        if self.full.load(Ordering::SeqCst) {
+            Some(DISK_FULL.into())
+        } else {
+            self.service.exited()
         }
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let watch = self.watch.get_mut().unwrap_or_else(|p| p.into_inner());
-        let _ = watch.kill();
-        let _ = watch.wait();
+        let _ = self.watch.kill();
+        let _ = self.watch.wait();
     }
 }
 
@@ -552,10 +555,18 @@ impl Places {
             Error::Start(said) => start_failure(&said),
             other => other.to_string(),
         })?;
-        let watch = windows::watch_disk(&self.data, STOP_BELOW, NAME)?;
+        let mut watch = windows::watch_disk(&self.data, STOP_BELOW, NAME)?;
+        let full = Arc::new(AtomicBool::new(false));
+        let (mut said, low) = (watch.stdout.take().expect("stdout is piped"), full.clone());
+        std::thread::spawn(move || {
+            if said.read(&mut [0]).is_ok_and(|n| n > 0) {
+                low.store(true, Ordering::SeqCst);
+            }
+        });
         Ok(Running {
             service,
-            watch: Mutex::new(watch),
+            watch,
+            full,
         })
     }
 
