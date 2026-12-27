@@ -22,7 +22,8 @@ closeInherited();
 const KEEP = [
   'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR',
   'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'PORT',
-  // Linux: the way to the key store and to a terminal window. Only secret-tool and the terminal are handed them.
+  // Linux: the way to the key store and to a terminal window. Checks and agents are not handed them; programs the
+  // service runs for itself (secret-tool, the terminal, its git) have them.
   ...(process.platform === 'linux' ? DESKTOP : []),
 ];
 const claudeNames = claudeEnvNames(process.env);

@@ -207,8 +207,9 @@ async function reach(authority: string, signal: { late: AbortSignal; gone: Abort
 /** Serves one sandbox over `link` until that closes; then every connection made for it ends too. */
 export function serveInternet(link: Duplex, way: Way = {}): void {
   const full = { lookup: lookupAll, connect: plainConnect, connectMs: CONNECT_MS, ...way };
-  // Lookups and connections under way or open. A lookup cannot be stopped, so it counts until it has answered,
-  // also when its stream is gone; else streams opened and closed at once would pile them up.
+  // Lookups and connections under way or open. A lookup cannot be stopped, so it counts until it has answered or
+  // the time to connect is over, also when its stream is gone; else streams opened and closed at once would pile
+  // them up.
   let open = 0;
   const session = http2.performServerHandshake(link, {
     maxSessionMemory: 32,

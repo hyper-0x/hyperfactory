@@ -1,5 +1,6 @@
 // The terminal window for a tool's own sign-in on Linux, with stand-ins for the terminals. They run anywhere.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -52,14 +53,27 @@ test('opened is a terminal that runs the script, however late, whether it stays 
   }
 });
 
-test('a terminal that fails, early or late, or never runs the script gives way to the next', async (t) => {
-  for (const [then, within] of [['exit 1'], ['/bin/sleep 3; exit 1'], ['exit 0', 8000], ['exec /bin/sleep 30', 8000]] as const) {
+test('a terminal that fails, early or late, gives way to the next', async (t) => {
+  for (const then of ['exit 1', '/bin/sleep 3; exit 1']) {
     const d = desktop(t, { WAYLAND_DISPLAY: 'wayland-0' });
     d.terminal('xdg-terminal-exec', then);
     d.terminal('konsole');
-    await d.open(within);
+    await d.open();
     assert.equal(d.asked(), 'xdg-terminal-exec /bin/sh\nkonsole -e\n', then);
   }
+});
+
+test('all terminals together have one limit: then the command, and none signs in afterwards', async (t) => {
+  const d = desktop(t);
+  d.terminal('xdg-terminal-exec', 'exec /bin/sleep 30');
+  d.terminal('konsole');
+  const before = performance.now();
+  await assert.rejects(() => d.open(6000), NoTerminal);
+  assert.ok(performance.now() - before < 8500, 'one limit, not one for each');
+  assert.doesNotMatch(d.asked(), /konsole/);
+  // As a terminal would that hands the script to a server of its own and gets to it late.
+  execFileSync('/bin/sh', [join(d.places.dataDir, 'sign-in/claude.sh')], { stdio: 'ignore' });
+  assert.equal(d.said(), '');
 });
 
 test('no terminal, or no desktop: the command to run is given', async (t) => {

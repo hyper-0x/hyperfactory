@@ -37,21 +37,20 @@ export class NoTerminal extends Error {}
 const TERMINALS: [program: string, before: string[]][] = [['xdg-terminal-exec', []], ['x-terminal-emulator', ['-e']], ['gnome-terminal', ['--']], ['konsole', ['-e']]];
 /** What a terminal window needs to know of the desktop. No key is among them. */
 export const DESKTOP = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE', 'XDG_DATA_DIRS', 'XDG_CONFIG_DIRS'];
-/** How long a terminal has to run the script. One that has not by then is taken not to show it. */
-const STARTS_WITHIN_MS = 15_000;
+/** How long all terminals together have to run the script: less than the app waits for an answer (15 s). */
+const STARTS_WITHIN_MS = 12_000;
 
 /**
  * Whether the terminal runs our script, which says so by making the file `started`: some terminals return at
  * once and run it later, others stay while it runs. One that ends with an error has not. Started on its own:
  * it may stay open as long as the person likes, also after this service ends.
  */
-async function opens(command: string[], cwd: string, env: Record<string, string>, started: string, within: number): Promise<boolean> {
-  rmSync(started, { force: true });
+async function opens(command: string[], cwd: string, env: Record<string, string>, started: string, end: number): Promise<boolean> {
   const child = spawn(command[0]!, command.slice(1), { cwd, env, detached: true, stdio: 'ignore' });
   let failed = false;
   child.once('error', () => (failed = true)).once('exit', (code) => (failed ||= code !== 0));
   child.unref();
-  for (const end = performance.now() + within; performance.now() < end; await sleep(50)) {
+  for (; performance.now() < end; await sleep(50)) {
     if (existsSync(started)) return true;
     if (failed) return false;
   }
@@ -66,15 +65,21 @@ async function opens(command: string[], cwd: string, env: Record<string, string>
 /** Opens it in a terminal window of the Linux desktop. We see nothing of what happens there. */
 export async function signInOnLinux(tool: ToolAdapter, path: string, places: Places, within = STARTS_WITHIN_MS): Promise<void> {
   const started = join(places.dataDir, 'sign-in', `${tool.id}.started`);
-  const file = script(tool, path, places, `${tool.id}.sh`, { before: `: > ${quote(started)}\n`, after: `printf '\\nPress Enter to close this window.\\n'\nread -r _ || :\n` });
+  // Only the first to run the script goes on: it makes the mark, and fails where there is one.
+  const file = script(tool, path, places, `${tool.id}.sh`, { before: `set -C\ntrue 2> /dev/null > ${quote(started)} || exit 0\nset +C\n`, after: `printf '\\nPress Enter to close this window.\\n'\nread -r _ || :\n` });
   const env = toolEnv(places);
   for (const name of DESKTOP) if (process.env[name] !== undefined) env[name] = process.env[name]!;
+  rmSync(started, { force: true });
   if (env.DISPLAY || env.WAYLAND_DISPLAY) {
+    const end = performance.now() + within;
     for (const [name, before] of TERMINALS) {
       const terminal = findProgram(name, places);
-      if (terminal && (await opens([terminal, ...before, '/bin/sh', file], places.home, env, started, within))) return;
+      if (performance.now() >= end) break;
+      if (terminal && (await opens([terminal, ...before, '/bin/sh', file], places.home, env, started, end))) return;
     }
   }
+  // A terminal that comes late must not sign in after all.
+  writeFileSync(started, '');
   const own = [path, ...(tool.signInArgs ?? [])].map((word) => (/^[A-Za-z0-9_./-]+$/.test(word) ? word : quote(word))).join(' ');
   throw new NoTerminal(`No terminal window could be opened. Run this yourself in a terminal: ${own}`);
 }
