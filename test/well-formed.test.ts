@@ -6,7 +6,7 @@ import type { TestContext } from 'node:test';
 import test from 'node:test';
 import { number } from '../src/connections/tools/adapter.ts';
 import type { Worker } from '../src/contract.ts';
-import { parseConfig } from '../src/core/guards.ts';
+import { cut, parseConfig } from '../src/core/guards.ts';
 import { createPaperclip } from '../src/paperclip/paperclip.ts';
 import { createServer } from '../src/server/server.ts';
 import { makeFactory, noConnections } from './factory.ts';
@@ -102,11 +102,25 @@ test('a number of tokens the app cannot read is not sent', async (t) => {
   assert.equal(number(Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
 });
 
-test('limits of a setup that the app cannot read are refused in words', (t) => {
-  const config = makeFactory(t).config;
-  for (const key of ['maxAttempts', 'maxActiveRuns']) {
-    const refused = parseConfig({ ...config, [key]: 5_000_000_000 });
-    assert.equal(!refused.ok && refused.error, `${key} must be an integer from 1 to 20`);
-    assert.ok(parseConfig({ ...config, [key]: 20 }).ok);
-  }
+test('a saved setup with limits over 20 starts, counts as 20 and keeps the rest', (t) => {
+  const config = { ...makeFactory(t).config, maxAttempts: 50, maxActiveRuns: 5_000_000_000, protectedPaths: ['docs'] };
+  const before = JSON.stringify(config);
+  const read = parseConfig(config);
+  assert.deepEqual(read.ok && read.config, { ...config, maxAttempts: 20, maxActiveRuns: 20 });
+  assert.equal(JSON.stringify(config), before);
+});
+
+test('a long failure is cut once, and says how much is gone', async (t) => {
+  const long = 'x'.repeat(9000);
+  const f = makeFactory(t, { worker: pinned({
+    build: async () => { throw new Error(long); },
+    review: async () => ({ exitCode: 1, output: '' }),
+  }) });
+  const run = await f.go();
+  const [, kept, gone] = /^([\s\S]*) \[cut: (\d+) more characters\]$/.exec(run.reason!)!;
+  const event = f.store.events(run.id).map((e) => e.event).findLast((e) => e.type === 'failed')!;
+  assert.equal(event.reason, run.reason);
+  assert.equal(kept!.length + Number(gone), long.length);
+  assert.ok(run.reason!.length <= 8000);
+  assert.equal(cut(run.reason!, 8000), run.reason);
 });
