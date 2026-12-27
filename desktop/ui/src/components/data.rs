@@ -1,20 +1,22 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, AppContext as _, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
+    Window, div, prelude::FluentBuilder as _,
 };
 use gpui_base::{h_flex, v_flex};
 
+use super::layout::Hint;
 use crate::{Icon, IconName, Spinner, theme, tokens, tokens::Type as _, visible, visible_line};
 
-/// A short label in a pill.
+/// A fact about something, read only: a tool, a branch, a number of checks.
 #[derive(IntoElement)]
-pub struct Badge {
+pub struct Chip {
     text: SharedString,
 }
 
-impl Badge {
+impl Chip {
     pub fn new(text: impl Into<SharedString>) -> Self {
         Self {
             text: visible(&text.into()),
@@ -22,17 +24,17 @@ impl Badge {
     }
 }
 
-impl RenderOnce for Badge {
+impl RenderOnce for Chip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = theme::colors(cx);
         div()
-            .flex_none()
+            .max_w_full()
             .px(tokens::space::S)
             .py(tokens::space::XXS)
             .rounded(tokens::radius::S)
-            .border_1()
-            .border_color(c.border)
             .bg(c.raised)
+            .text_color(c.muted)
+            .mono()
             .caption()
             .child(self.text)
     }
@@ -49,14 +51,27 @@ pub enum Status {
     Cancelled,
 }
 
-/// An icon in the state's colour with the state's word: never colour alone.
+/// A state's colour, and its icon; work under way has a spinner for one.
+pub(crate) fn state_look(status: Status, c: &theme::Colors) -> (Hsla, Option<IconName>) {
+    match status {
+        Status::Working => (c.working, None),
+        Status::NeedsPerson => (c.blocked, Some(IconName::Alert)),
+        Status::WaitingApproval => (c.waiting, Some(IconName::Clock)),
+        Status::Done => (c.done, Some(IconName::Approve)),
+        Status::Idle => (c.idle, Some(IconName::Clock)),
+        Status::Cancelled => (c.idle, Some(IconName::Cancelled)),
+    }
+}
+
+/// An icon with the state's word, in the state's colour: never colour alone.
+/// Waiting for approval, and only that, is a filled pill.
 #[derive(IntoElement)]
-pub struct StatusBadge {
+pub struct StatePill {
     status: Status,
     word: SharedString,
 }
 
-impl StatusBadge {
+impl StatePill {
     pub fn new(status: Status, word: impl Into<SharedString>) -> Self {
         Self {
             status,
@@ -65,42 +80,43 @@ impl StatusBadge {
     }
 }
 
-impl RenderOnce for StatusBadge {
+impl RenderOnce for StatePill {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = theme::colors(cx);
-        let (color, icon) = match self.status {
-            Status::Working => (c.working, None),
-            Status::NeedsPerson => (c.blocked, Some(IconName::Alert)),
-            Status::WaitingApproval => (c.waiting, Some(IconName::Approve)),
-            Status::Done => (c.done, Some(IconName::Check)),
-            Status::Idle => (c.idle, Some(IconName::Clock)),
-            Status::Cancelled => (c.idle, Some(IconName::Cancelled)),
-        };
+        let (color, icon) = state_look(self.status, &c);
+        let filled = self.status == Status::WaitingApproval;
+        let ink = if filled { c.waiting_foreground } else { color };
         h_flex()
             .flex_none()
             .gap(tokens::space::XS)
-            .px(tokens::space::S)
-            .py(tokens::space::XXS)
-            .rounded(tokens::radius::L)
-            .border_1()
-            .border_color(color)
+            .h(tokens::row::LINE)
+            .when(filled, |pill| {
+                pill.px(tokens::space::S)
+                    .rounded_full()
+                    .bg(color)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+            })
+            .text_color(ink)
             .small()
             .child(match icon {
-                Some(icon) => Icon::new(icon).color(color).into_any_element(),
-                None => Spinner::new().color(color).into_any_element(),
+                Some(icon) => Icon::new(icon).small().color(ink).into_any_element(),
+                None => Spinner::new().color(ink).into_any_element(),
             })
             .child(self.word)
     }
 }
 
-/// A bordered block with an optional heading.
+/// A block on a panel: a heading line with what it is about, and its content.
 #[derive(IntoElement, Default)]
-pub struct Card {
+pub struct Block {
     title: Option<SharedString>,
+    info: Option<SharedString>,
+    end: Option<AnyElement>,
+    flush: bool,
     children: Vec<AnyElement>,
 }
 
-impl Card {
+impl Block {
     pub fn new() -> Self {
         Self::default()
     }
@@ -109,30 +125,81 @@ impl Card {
         self.title = Some(title.into());
         self
     }
+
+    /// Counts and names beside the title, in fixed-width type.
+    pub fn info(mut self, info: impl Into<SharedString>) -> Self {
+        self.info = Some(visible(&info.into()));
+        self
+    }
+
+    /// At the far end of the heading: a state, a figure, a button.
+    pub fn end(mut self, end: impl IntoElement) -> Self {
+        self.end = Some(end.into_any_element());
+        self
+    }
+
+    /// The content reaches the block's edges, as code does.
+    pub fn flush(mut self) -> Self {
+        self.flush = true;
+        self
+    }
 }
 
-impl ParentElement for Card {
+impl ParentElement for Block {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.children.extend(elements);
     }
 }
 
-impl RenderOnce for Card {
+impl RenderOnce for Block {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = theme::colors(cx);
+        let headed = self.title.is_some() || self.info.is_some() || self.end.is_some();
+        let empty = self.children.is_empty();
         v_flex()
             .flex_none()
             .w_full()
-            .gap(tokens::space::M)
-            .p(tokens::space::L)
             .rounded(tokens::radius::L)
             .border_1()
             .border_color(c.border)
             .bg(c.surface)
-            .when_some(self.title, |this, title| {
-                this.child(div().heading().child(title))
+            .when(headed, |block| {
+                block.child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(tokens::space::S)
+                        .min_h(tokens::row::HEAD)
+                        .px(tokens::space::L)
+                        .py(tokens::space::XS)
+                        .children(self.title.map(|title| {
+                            div()
+                                .body()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(title)
+                        }))
+                        .children(self.info.map(|info| {
+                            div()
+                                .min_w_0()
+                                .mono()
+                                .caption()
+                                .text_color(c.dim)
+                                .child(info)
+                        }))
+                        .children(self.end.map(|end| div().ml_auto().child(end))),
+                )
             })
-            .children(self.children)
+            .when(!empty, |block| {
+                block.child(
+                    v_flex()
+                        .w_full()
+                        .when(!self.flush, |body| {
+                            body.gap(tokens::space::M)
+                                .p(tokens::space::L)
+                                .when(headed, |body| body.pt(tokens::space::XXS))
+                        })
+                        .children(self.children),
+                )
+            })
     }
 }
 
@@ -145,9 +212,23 @@ pub struct ListRow {
     id: ElementId,
     title: SharedString,
     note: Option<SharedString>,
+    under: Option<AnyElement>,
     end: Option<AnyElement>,
+    said: Option<SharedString>,
+    min_height: Option<Pixels>,
     selected: bool,
     on_click: Option<Press>,
+}
+
+impl RunRow {
+    fn row_said(&self) -> ListRow {
+        let mut row = ListRow::new(self.row.id.clone(), "");
+        row.title = self.row.title.clone();
+        row.said = Some(self.said());
+        row.selected = self.row.selected;
+        row.on_click = self.row.on_click.clone();
+        row
+    }
 }
 
 impl ListRow {
@@ -156,7 +237,10 @@ impl ListRow {
             id: id.into(),
             title: visible_line(&title.into()),
             note: None,
+            under: None,
             end: None,
+            said: None,
+            min_height: None,
             selected: false,
             on_click: None,
         }
@@ -186,47 +270,314 @@ impl ListRow {
 impl RenderOnce for ListRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = theme::colors(cx);
-        let name = self.title.clone();
+        let name = self.said.unwrap_or_else(|| self.title.clone());
+        let group: SharedString = format!("row-{}", self.id).into();
+        let edge = if self.selected {
+            c.accent
+        } else {
+            gpui::transparent_black()
+        };
         gpui_base::Button::new(self.id)
             .selected(self.selected)
             .accessibility_label(name)
             .when_some(self.on_click, |b, handler| {
                 b.on_click(move |_, window, cx| handler(window, cx))
             })
+            .group(group.clone())
             .flex()
             .flex_none()
             .w_full()
-            .justify_between()
-            .gap(tokens::space::M)
-            .px(tokens::space::M)
-            .py(tokens::space::S)
-            .rounded(tokens::radius::M)
+            // The ring, a gap, and then the row with its own edge.
+            .p(tokens::ring::GAP)
+            .rounded(tokens::radius::L)
             .border_2()
             .border_color(gpui::transparent_black())
             .cursor_pointer()
-            .hover(|s| s.bg(c.hover))
-            .when(self.selected, |b| b.bg(c.selected))
             .focus_visible(|s| s.border_color(c.ring))
             .child(
-                v_flex()
+                h_flex()
+                    .id("face")
                     .flex_1()
                     .min_w_0()
-                    .items_start()
-                    .gap(tokens::space::XXS)
-                    .line_height(gpui::relative(1.4))
-                    .child(div().w_full().truncate().body().child(self.title))
-                    .when_some(self.note, |this, note| {
-                        this.child(
-                            div()
-                                .w_full()
-                                .truncate()
-                                .small()
-                                .text_color(c.muted)
-                                .child(note),
-                        )
+                    .justify_between()
+                    .gap(tokens::space::M)
+                    .px(tokens::space::M)
+                    .py(tokens::space::S)
+                    .when_some(self.min_height, |row, height| row.min_h(height))
+                    .rounded(tokens::radius::M)
+                    .border_1()
+                    .border_color(edge)
+                    .when(self.selected, |row| row.bg(c.selected))
+                    .when(!self.selected, |row| {
+                        row.group_hover(group.clone(), |s| s.bg(c.hover))
+                    })
+                    .group_active(group, |s| s.bg(c.selected))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_start()
+                            .gap(tokens::space::XXS)
+                            .line_height(gpui::relative(1.4))
+                            .child(div().w_full().truncate().body().child(self.title))
+                            .when_some(self.note, |this, note| {
+                                this.child(
+                                    div()
+                                        .w_full()
+                                        .truncate()
+                                        .small()
+                                        .text_color(c.muted)
+                                        .child(note),
+                                )
+                            })
+                            .children(self.under),
+                    )
+                    .children(self.end),
+            )
+    }
+}
+
+/// A run in the list at the left: its title, where it stands and when.
+#[derive(IntoElement)]
+pub struct RunRow {
+    row: ListRow,
+    status: Status,
+    word: SharedString,
+    time: SharedString,
+}
+
+impl RunRow {
+    pub fn new(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        status: Status,
+        word: impl Into<SharedString>,
+        time: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            row: ListRow::new(id, title),
+            status,
+            word: word.into(),
+            time: time.into(),
+        }
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.row = self.row.selected(selected);
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.row = self.row.on_click(handler);
+        self
+    }
+
+    /// What a screen reader hears: all that is on the row.
+    fn said(&self) -> SharedString {
+        format!("{}, {}, {}", self.row.title, self.word, self.time).into()
+    }
+}
+
+impl RenderOnce for RunRow {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = theme::colors(cx);
+        let mut row = self.row_said();
+        row.min_height = Some(tokens::row::RUN);
+        row.under = Some(
+            h_flex()
+                .w_full()
+                .justify_between()
+                .gap(tokens::space::S)
+                .child(StatePill::new(self.status, self.word))
+                .child(
+                    div()
+                        .flex_none()
+                        .mono()
+                        .caption()
+                        .text_color(c.dim)
+                        .child(self.time),
+                )
+                .into_any_element(),
+        );
+        row
+    }
+}
+
+/// The caption over a group of rows, with how many it holds.
+#[derive(IntoElement)]
+pub struct GroupHeading {
+    text: SharedString,
+}
+
+impl GroupHeading {
+    pub fn new(name: impl Into<SharedString>, count: usize) -> Self {
+        Self {
+            text: format!("{} {count}", name.into()).into(),
+        }
+    }
+}
+
+impl RenderOnce for GroupHeading {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .id(self.text.clone())
+            .role(Role::Heading)
+            .aria_label(self.text.clone())
+            .flex_none()
+            .px(tokens::space::M)
+            .pt(tokens::space::M)
+            .pb(tokens::space::XS)
+            .mono()
+            .caption()
+            .text_color(theme::colors(cx).dim)
+            .child(self.text)
+    }
+}
+
+/// One event: its time, and what happened, on a line that joins the events.
+#[derive(IntoElement)]
+pub struct TimelineLine {
+    time: SharedString,
+    text: SharedString,
+    first: bool,
+    last: bool,
+}
+
+impl TimelineLine {
+    pub fn new(time: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
+        Self {
+            time: visible_line(&time.into()),
+            text: visible(&text.into()),
+            first: false,
+            last: false,
+        }
+    }
+
+    /// No line reaches it from above.
+    pub fn first(mut self, first: bool) -> Self {
+        self.first = first;
+        self
+    }
+
+    /// No line leaves it below.
+    pub fn last(mut self, last: bool) -> Self {
+        self.last = last;
+        self
+    }
+}
+
+impl RenderOnce for TimelineLine {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = theme::colors(cx);
+        let joint = |drawn: bool| div().w_px().when(drawn, |line| line.bg(c.border));
+        div()
+            .flex()
+            .flex_none()
+            .w_full()
+            .min_h(tokens::row::LINE)
+            .gap(tokens::space::S)
+            .line_height(tokens::row::LINE)
+            .child(
+                div()
+                    .flex_none()
+                    .w(tokens::layout::TIME)
+                    .mono()
+                    .caption()
+                    .text_color(c.dim)
+                    .child(self.time),
+            )
+            .child(
+                v_flex()
+                    .flex_none()
+                    .items_center()
+                    .w(tokens::mark::DOT)
+                    .child(joint(!self.first).h((tokens::row::LINE - tokens::mark::DOT) / 2.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(tokens::mark::DOT)
+                            .rounded(tokens::mark::DOT_RADIUS)
+                            .bg(c.input),
+                    )
+                    .child(joint(!self.last).flex_1()),
+            )
+            .child(div().flex_1().min_w_0().body().child(self.text))
+    }
+}
+
+/// The stages of a run as small marks, always beside the state's word. Each
+/// says its stage and how it stands, on hover and to a screen reader.
+#[derive(IntoElement)]
+pub struct StageTrack {
+    id: ElementId,
+    stages: Vec<(Status, SharedString)>,
+}
+
+impl StageTrack {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            stages: Vec::new(),
+        }
+    }
+
+    pub fn stage(
+        mut self,
+        name: impl Into<SharedString>,
+        status: Status,
+        word: impl Into<SharedString>,
+    ) -> Self {
+        let said = format!("{}: {}", name.into(), word.into());
+        self.stages.push((status, visible_line(&said)));
+        self
+    }
+}
+
+impl RenderOnce for StageTrack {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = theme::colors(cx);
+        let all: Vec<&str> = self.stages.iter().map(|(_, said)| said.as_ref()).collect();
+        let all: SharedString = all.join(", ").into();
+        h_flex()
+            .id(self.id)
+            .role(Role::Group)
+            .aria_label(all)
+            .flex_none()
+            .gap(tokens::space::XS)
+            .children(
+                self.stages
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (status, said))| {
+                        let (color, _) = state_look(status, &c);
+                        let hint = said.clone();
+                        let mark = div()
+                            .id(i)
+                            .role(Role::Image)
+                            .aria_label(said)
+                            .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(tokens::mark::SIZE)
+                            .rounded(tokens::mark::RADIUS)
+                            .border_1()
+                            .border_color(color);
+                        // The shapes differ too: filled, a dot, a thick edge, empty.
+                        match status {
+                            Status::Done | Status::WaitingApproval => mark.bg(color),
+                            Status::Working => mark.child(
+                                div()
+                                    .size(tokens::mark::DOT)
+                                    .rounded(tokens::mark::DOT_RADIUS)
+                                    .bg(color),
+                            ),
+                            Status::NeedsPerson => mark.border_2(),
+                            Status::Idle | Status::Cancelled => mark.border_color(c.input),
+                        }
                     }),
             )
-            .children(self.end)
     }
 }
 
@@ -296,7 +647,7 @@ impl RenderOnce for RightToLeftTag {
 
 #[cfg(test)]
 mod tests {
-    use super::{KeyValue, ListRow};
+    use super::{KeyValue, ListRow, RunRow, Status, TimelineLine};
 
     /// A title or a description can come from another program.
     #[test]
@@ -305,5 +656,9 @@ mod tests {
         assert_eq!(row.title.as_ref(), "a\\u{202E}b\\u{000A}c");
         let value = KeyValue::new("Request", "a\u{202E}b\nc");
         assert_eq!(value.value.as_ref(), "a\\u{202E}b\nc");
+        let run = RunRow::new("r", "a\u{202E}b", Status::Working, "Building", "21:40");
+        assert_eq!(run.said().as_ref(), "a\\u{202E}b, Building, 21:40");
+        let event = TimelineLine::new("21:40", "a\u{202E}b");
+        assert_eq!(event.text.as_ref(), "a\\u{202E}b");
     }
 }

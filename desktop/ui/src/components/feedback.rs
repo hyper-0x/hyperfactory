@@ -2,15 +2,16 @@ use std::rc::Rc;
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement, RenderOnce, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, Transformation, Window, div, percentage,
-    prelude::FluentBuilder as _, px, svg,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement, RenderOnce, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Transformation, Window,
+    div, percentage, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_base::{
     DialogBackdrop, DialogPopup, DialogTitle, Scrollbar, ScrollbarMode, h_flex, v_flex,
 };
 
-use crate::{Button, Icon, IconName, theme, tokens, tokens::Type as _};
+use super::data::state_look;
+use crate::{Button, Icon, IconName, Status, theme, tokens, tokens::Type as _};
 
 /// The key context that makes Escape close a dialog.
 pub(crate) const DIALOG: &str = "FactoryDialog";
@@ -139,6 +140,202 @@ impl RenderOnce for ErrorNote {
     }
 }
 
+/// The keys that scroll a box from anything focused inside it. A field or a
+/// list in there takes them first.
+fn scroll_keys(box_: ScrollHandle) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
+    move |event, window, _| {
+        let page = box_.bounds().size.height;
+        let by = match event.keystroke.key.as_str() {
+            "up" => -tokens::space::XXL,
+            "down" => tokens::space::XXL,
+            "pageup" => -page,
+            "pagedown" => page,
+            "home" => -box_.max_offset().y,
+            "end" => box_.max_offset().y,
+            _ => return,
+        };
+        let mut offset = box_.offset();
+        offset.y = (offset.y - by).min(px(0.)).max(-box_.max_offset().y);
+        box_.set_offset(offset);
+        window.refresh();
+    }
+}
+
+/// Up to this many letters of good news, the buttons may stand beside it.
+const BESIDE: usize = 120;
+
+/// The one place a run stops for a person: the question, the exact commit and
+/// every fact there is to know before deciding. It draws all of them, each in
+/// words with an icon, and shortens none. Where they do not fit, the facts and
+/// the buttons scroll as one, the buttons after the last fact, so that whoever
+/// goes to them passes every fact.
+///
+/// Put it straight into the panel's column, so that it can give way.
+#[derive(IntoElement)]
+pub struct DecisionBar {
+    question: SharedString,
+    commit: Option<SharedString>,
+    /// Without a status a fact is a hint: to be known, but nothing failed.
+    facts: Vec<(Option<Status>, SharedString)>,
+    actions: Vec<AnyElement>,
+}
+
+impl DecisionBar {
+    pub fn new(question: impl Into<SharedString>) -> Self {
+        Self {
+            question: crate::visible(&question.into()),
+            commit: None,
+            facts: Vec::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    pub fn commit(mut self, commit: impl Into<SharedString>) -> Self {
+        self.commit = Some(crate::visible_line(&commit.into()));
+        self
+    }
+
+    /// What was found: `status` gives the icon and colour, `text` has to say
+    /// it in words.
+    pub fn fact(mut self, status: Status, text: impl Into<SharedString>) -> Self {
+        self.facts
+            .push((Some(status), crate::visible(&text.into())));
+        self
+    }
+
+    /// Something to know before deciding that is no failure: a warning in the
+    /// text's own colour.
+    pub fn hint(mut self, text: impl Into<SharedString>) -> Self {
+        self.facts.push((None, crate::visible(&text.into())));
+        self
+    }
+
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// Whether the buttons may stand beside the facts: only where all is well
+    /// and short, so that nothing is left to be passed on the way to them.
+    fn beside(&self) -> bool {
+        self.facts.iter().all(|(s, _)| *s == Some(Status::Done))
+            && self.facts.iter().map(|(_, t)| t.len()).sum::<usize>() <= BESIDE
+    }
+}
+
+impl RenderOnce for DecisionBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = theme::colors(cx);
+        let scroll = window
+            .use_keyed_state("decision-scroll-at", cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let beside = self.beside();
+        let facts = self
+            .facts
+            .into_iter()
+            .enumerate()
+            .map(|(i, (status, text))| {
+                let (color, icon) = match status {
+                    Some(status) => state_look(status, &c),
+                    None => (c.foreground, Some(IconName::Alert)),
+                };
+                div()
+                    .id(i)
+                    .role(Role::ListItem)
+                    .aria_label(text.clone())
+                    .debug_selector(move || format!("decision-fact-{i}"))
+                    .flex()
+                    .flex_none()
+                    .items_start()
+                    .max_w_full()
+                    .gap(tokens::space::XS)
+                    .text_color(color)
+                    .child(match icon {
+                        Some(icon) => Icon::new(icon).small().color(color).into_any_element(),
+                        None => Spinner::new().color(color).into_any_element(),
+                    })
+                    .child(div().min_w_0().child(text))
+            });
+        let facts = div()
+            .flex()
+            .flex_wrap()
+            .min_w_0()
+            .gap_x(tokens::space::L)
+            .gap_y(tokens::space::XS)
+            .small()
+            .children(facts);
+        let actions = h_flex()
+            .flex_none()
+            .justify_end()
+            .gap(tokens::space::S)
+            .children(self.actions);
+        let content = div()
+            .id("decision-scroll")
+            .debug_selector(|| "decision-scroll".into())
+            .flex()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            // Room for the focus ring, and beside it for the scrollbar.
+            .p(tokens::space::XS)
+            .pr(tokens::space::M)
+            .gap(tokens::space::M);
+        let content = if beside {
+            // Buttons that would squeeze the facts go under them.
+            content
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .child(facts.flex_grow(1.).flex_basis(tokens::layout::HEADER_TITLE))
+                .child(actions.ml_auto())
+        } else {
+            content.flex_col().child(facts.flex_none()).child(actions)
+        };
+        v_flex()
+            .id("decision")
+            .role(Role::Group)
+            .aria_label(self.question.clone())
+            .debug_selector(|| "decision".into())
+            .on_key_down(scroll_keys(scroll.clone()))
+            .w_full()
+            // Good news alone is as tall as it is.
+            .when(!beside, |bar| bar.min_h(tokens::layout::BAR_MIN))
+            .max_h(window.viewport_size().height * tokens::layout::BAR_SHARE)
+            .gap(tokens::space::XXS)
+            .py(tokens::space::S)
+            .px(tokens::space::M)
+            .rounded(tokens::radius::L)
+            .border_1()
+            .border_color(c.waiting)
+            .bg(c.raised)
+            .child(
+                div()
+                    .flex_none()
+                    .px(tokens::space::XS)
+                    .body()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.question),
+            )
+            .children(self.commit.map(|commit| {
+                div()
+                    .flex_none()
+                    .px(tokens::space::XS)
+                    .mono()
+                    .small()
+                    .text_color(c.muted)
+                    .child(commit)
+            }))
+            .child(
+                v_flex()
+                    .relative()
+                    .min_h_0()
+                    .child(content)
+                    .child(Scrollbar::vertical(&scroll).mode(ScrollbarMode::Always)),
+            )
+    }
+}
+
 type Close = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A box over a dimmed window. Escape, the close button and a click outside
@@ -236,23 +433,7 @@ impl RenderOnce for Dialog {
                         .id(self.id)
                         .key_context(DIALOG)
                         .track_focus(&inner)
-                        // A field or a list in the box takes these keys first.
-                        .on_key_down(move |event, window, _| {
-                            let page = keys.bounds().size.height;
-                            let by = match event.keystroke.key.as_str() {
-                                "up" => -tokens::space::XXL,
-                                "down" => tokens::space::XXL,
-                                "pageup" => -page,
-                                "pagedown" => page,
-                                "home" => -keys.max_offset().y,
-                                "end" => keys.max_offset().y,
-                                _ => return,
-                            };
-                            let mut offset = keys.offset();
-                            offset.y = (offset.y - by).min(px(0.)).max(-keys.max_offset().y);
-                            keys.set_offset(offset);
-                            window.refresh();
-                        })
+                        .on_key_down(scroll_keys(keys))
                         .occlude()
                         .w(tokens::layout::DIALOG)
                         .gap(tokens::space::L)

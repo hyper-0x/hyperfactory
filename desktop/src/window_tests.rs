@@ -2,16 +2,21 @@
 
 use factory_client::{Options, PaperclipStatus, RunDetail, State};
 use factory_ui::{
-    Button, CodeBlock, Dialog, ScrollArea, TextArea, TextareaState, tokens, v_flex, window_root,
+    Button, CodeBlock, DecisionBar, Dialog, Panel, ScrollArea, Shell, StatePill, Status, Tabs,
+    TextArea, TextareaState, tokens,
+    tokens::layout::{Place, width_of},
+    v_flex, window_root,
 };
 use gpui::{
-    AnyView, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, size,
+    AnyView, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
+    KeyUpEvent, Keystroke, ParentElement as _, Pixels, Render, ScrollDelta, ScrollWheelEvent,
+    Styled as _, TestAppContext, VisualTestContext, Window, div, point, size,
 };
 use serde_json::json;
 
 use crate::{
     app::{App, Ask, Screen},
+    model,
     open::Form,
     projects::refusal,
 };
@@ -111,6 +116,251 @@ fn approving_shows_what_must_be_known_without_scrolling(cx: &mut TestAppContext)
     for line in ["approve-unseen", "approve-cut", "approve-packages"] {
         assert!(inside(cx, line, "dialog-body"), "{line} is not in view");
     }
+}
+
+/// The frame with a decision bar that has every warning at once, at its
+/// longest.
+struct Gate;
+
+/// How many facts the gate has.
+const GATE_FACTS: [&str; 5] = [
+    "decision-fact-0",
+    "decision-fact-1",
+    "decision-fact-2",
+    "decision-fact-3",
+    "decision-fact-4",
+];
+
+impl Render for Gate {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let cut = model::left_out(
+            "+a\n[diff cut: too long]",
+            Some(&format!("factory/{}", "very-long-name-".repeat(8))),
+        )
+        .unwrap();
+        let packages = format!(
+            "This change edits {0}, {0} and 2 more package lists. The checks ran with the \
+             packages that are installed now, not with changed ones.",
+            "packages/storefro\u{2026}checkout-widgets/package-lock.json"
+        );
+        let bar = [
+            "1 of 12 checks failed: integration tests of the checkout".to_owned(),
+            "Review found 2 problems that have to be looked at".to_owned(),
+            cut,
+            "You have not scrolled to the end of the change.".to_owned(),
+            packages,
+        ]
+        .into_iter()
+        .enumerate()
+        .fold(
+            DecisionBar::new("Approve exactly this commit?").commit("7c1e4a90".repeat(8)),
+            |bar, (i, fact)| match i {
+                0..3 => bar.fact(Status::NeedsPerson, fact),
+                _ => bar.hint(fact),
+            },
+        )
+        .action(Button::new("reject", "Reject"))
+        .action(approve());
+        frame(bar)
+    }
+}
+
+/// The approve button, findable in the picture.
+fn approve() -> impl IntoElement {
+    div()
+        .debug_selector(|| "approve".into())
+        .child(Button::new("approve", "Approve"))
+}
+
+/// A run panel as the run screen makes it: a head, what there is to read, and
+/// the bar.
+fn frame(bar: DecisionBar) -> Shell {
+    let tabs = Tabs::new(
+        "views",
+        ["Overview", "Checks", "Review", "Changes", "Events"],
+        0,
+        |_, _, _| {},
+    )
+    .counts([None, Some(3), Some(1), Some(3), Some(5)])
+    .end(div().debug_selector(|| "run-id".into()).child("run 0f3c9a"));
+    let head = v_flex()
+        .flex_none()
+        .p(tokens::space::M)
+        .gap(tokens::space::M)
+        .child(
+            div()
+                .debug_selector(|| "state".into())
+                .child(StatePill::new(
+                    Status::WaitingApproval,
+                    "Waiting for approval",
+                )),
+        )
+        .child(tabs);
+    Shell::new().place(Place::Runs, div()).place(
+        Place::Run,
+        Panel::new()
+            .child(head)
+            .child(div().flex_1().min_h_0())
+            .child(v_flex().min_h_0().p(tokens::space::M).child(bar)),
+    )
+}
+
+/// Facts far longer than any the app writes.
+struct Endless;
+
+impl Render for Endless {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let long = |i: usize| format!("fact {i}: {}", "much to read ".repeat(154));
+        frame(
+            DecisionBar::new("Approve exactly this commit?")
+                .commit("7c1e4a90".repeat(5))
+                .fact(Status::NeedsPerson, long(0))
+                .fact(Status::Done, long(1))
+                .hint(long(2))
+                .action(approve()),
+        )
+    }
+}
+
+#[gpui::test]
+fn no_fact_is_clipped_and_approve_comes_after_the_last(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx, |_, _| Endless);
+    settle(cx);
+    // The id gives way in this window; the state does not.
+    let bar = cx.debug_bounds("decision").expect("the bar");
+    assert!(bar.bottom() <= tokens::layout::MIN_HEIGHT, "{bar:?}");
+    assert!(cx.debug_bounds("state").expect("the state").bottom() <= bar.top());
+    let mut seen = [[false; 2]; 3];
+    let mut offered = false;
+    for _ in 0..200 {
+        let view = cx.debug_bounds("decision-scroll").expect("the scroll box");
+        assert!(view.size.height > tokens::space::XXL * 2., "{view:?}");
+        let within = |y| y >= view.top() && y <= view.bottom();
+        for (i, fact) in GATE_FACTS.iter().take(3).enumerate() {
+            let at = cx.debug_bounds(fact).expect(fact);
+            assert!(
+                at.left() >= view.left() && at.right() <= view.right(),
+                "{at:?}"
+            );
+            seen[i][0] |= within(at.top());
+            seen[i][1] |= within(at.bottom());
+        }
+        let button = cx.debug_bounds("approve").expect("the button");
+        if button.top() < view.bottom() && button.bottom() > view.top() {
+            assert!(seen[2][1], "Approve is on screen before the last fact was");
+            offered = true;
+        }
+        cx.simulate_event(ScrollWheelEvent {
+            position: view.center(),
+            delta: ScrollDelta::Pixels(point(Pixels::ZERO, -tokens::space::XXL)),
+            ..Default::default()
+        });
+        settle(cx);
+    }
+    assert_eq!(seen, [[true; 2]; 3], "a fact cannot be reached");
+    assert!(offered, "Approve cannot be reached");
+}
+
+#[gpui::test]
+fn a_narrow_window_leaves_out_the_run_id_before_anything_else(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx, |_, _| Gate);
+    settle(cx);
+    let tabs_bottom = cx.debug_bounds("decision").expect("the bar").top();
+    let state = cx.debug_bounds("state").expect("the state");
+    let id = cx.debug_bounds("run-id").expect("the id");
+    assert!(state.bottom() < tabs_bottom);
+    // Wrapped under the tabs, where the row does not draw.
+    assert!(
+        id.top() >= state.bottom() + tokens::space::M + tokens::row::TAB,
+        "{id:?}"
+    );
+    cx.simulate_resize(size(
+        tokens::layout::WINDOW_WIDTH,
+        tokens::layout::WINDOW_HEIGHT,
+    ));
+    settle(cx);
+    let state = cx.debug_bounds("state").expect("the state");
+    let id = cx.debug_bounds("run-id").expect("the id");
+    assert!(
+        id.top() < state.bottom() + tokens::space::M + tokens::row::TAB,
+        "{id:?}"
+    );
+}
+
+#[gpui::test]
+fn the_decision_bar_shows_every_fact_in_the_smallest_window(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx, |_, _| Gate);
+    settle(cx);
+    let list = cx.debug_bounds("shell-Runs").expect("the list");
+    let run = cx.debug_bounds("shell-Run").expect("the run");
+    assert_eq!(
+        Some(list.size.width),
+        width_of(Place::Runs, tokens::layout::MIN_WIDTH)
+    );
+    assert!(list.right() < run.left() && run.right() <= tokens::layout::MIN_WIDTH);
+    let bar = cx.debug_bounds("decision").expect("the bar");
+    assert!(
+        bar.left() >= run.left()
+            && bar.right() <= run.right()
+            && bar.top() >= run.top()
+            && bar.bottom() <= run.bottom(),
+        "{bar:?} is not within {run:?}"
+    );
+    let mut below = bar.top();
+    for fact in GATE_FACTS {
+        let at = cx.debug_bounds(fact).expect(fact);
+        assert!(
+            at.left() >= bar.left() && at.right() <= bar.right() && at.bottom() <= bar.bottom(),
+            "{fact}: {at:?} is not within {bar:?}"
+        );
+        // None is drawn over another.
+        assert!(at.top() >= below || at.left() > bar.left(), "{fact}");
+        assert!(at.size.height > tokens::space::S, "{fact} has no height");
+        below = at.top();
+    }
+    // The long warning about the cut wraps onto more lines than the short one
+    // under it: it is not cut to one.
+    let height = |cx: &mut VisualTestContext, fact| cx.debug_bounds(fact).expect(fact).size.height;
+    assert!(height(cx, GATE_FACTS[2]) > height(cx, GATE_FACTS[3]));
+}
+
+struct Views(usize);
+
+impl Render for Views {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let me = cx.entity();
+        Tabs::new("views", ["Overview", "Checks"], self.0, move |i, _, cx| {
+            me.update(cx, |views, cx| {
+                views.0 = i;
+                cx.notify();
+            })
+        })
+    }
+}
+
+/// Presses and releases a key: a focused control acts on the release.
+fn stroke(cx: &mut VisualTestContext, key: &str) {
+    let keystroke = Keystroke::parse(key).expect("a key");
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke });
+}
+
+#[gpui::test]
+fn a_tab_is_reached_and_chosen_from_the_keyboard(cx: &mut TestAppContext) {
+    let (views, cx) = open(cx, |_, _| Views(0));
+    settle(cx);
+    cx.simulate_keystrokes("tab tab");
+    stroke(cx, "enter");
+    settle(cx);
+    assert_eq!(views.read_with(cx, |views, _| views.0), 1);
+    cx.simulate_keystrokes("shift-tab");
+    stroke(cx, "space");
+    settle(cx);
+    assert_eq!(views.read_with(cx, |views, _| views.0), 0);
 }
 
 /// A page with a button and a text box far down, and a long diff after them.

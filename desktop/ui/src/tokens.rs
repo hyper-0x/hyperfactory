@@ -66,6 +66,14 @@ pub mod layout {
     /// What a dialog and its margin take besides its body.
     pub const DIALOG_FRAME: Pixels = px(200.);
 
+    /// The time beside an event.
+    pub const TIME: Pixels = px(64.);
+
+    /// The least a decision bar with something to warn of gets, and the most of
+    /// the window's height any gets: what it cannot show in that it scrolls.
+    pub const BAR_MIN: Pixels = px(128.);
+    pub const BAR_SHARE: f32 = 0.7;
+
     /// Around the panels and between them.
     pub const GAP: Pixels = px(10.);
 
@@ -115,6 +123,23 @@ pub mod layout {
             _ => None,
         })
     }
+}
+
+/// The focus ring of a row or a tab: its width is GPUI's `border_2`.
+pub mod ring {
+    use gpui::{Pixels, px};
+    /// Between the ring and what it rings.
+    pub const GAP: Pixels = px(1.);
+    pub const WIDTH: Pixels = px(2.);
+}
+
+/// The small squares that stand for stages and events.
+pub mod mark {
+    use gpui::{Pixels, px};
+    pub const SIZE: Pixels = px(12.);
+    pub const RADIUS: Pixels = px(4.);
+    pub const DOT: Pixels = px(6.);
+    pub const DOT_RADIUS: Pixels = px(2.);
 }
 
 pub mod icon {

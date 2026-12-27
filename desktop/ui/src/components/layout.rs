@@ -1,17 +1,17 @@
 use gpui::{
-    AnyElement, App, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement,
-    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
-    prelude::FluentBuilder as _, svg,
+    AnyElement, App, Context, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    Render, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
+    Window, div, prelude::FluentBuilder as _, svg,
 };
 use gpui_base::{Scrollbar, h_flex, v_flex};
 
-use crate::{IconName, brand, theme, tokens, tokens::Type as _};
+use crate::{IconName, brand, theme, tokens, tokens::Type as _, tokens::layout::Place};
 
 #[derive(IntoElement)]
 pub struct Icon {
     name: IconName,
     color: Option<Hsla>,
-    large: bool,
+    size: gpui::Pixels,
 }
 
 impl Icon {
@@ -19,7 +19,7 @@ impl Icon {
         Self {
             name,
             color: None,
-            large: false,
+            size: tokens::icon::M,
         }
     }
 
@@ -28,8 +28,13 @@ impl Icon {
         self
     }
 
+    pub fn small(mut self) -> Self {
+        self.size = tokens::icon::S;
+        self
+    }
+
     pub fn large(mut self) -> Self {
-        self.large = true;
+        self.size = tokens::icon::L;
         self
     }
 }
@@ -39,12 +44,110 @@ impl RenderOnce for Icon {
         svg()
             .path(self.name.path())
             .flex_none()
-            .size(if self.large {
-                tokens::icon::L
-            } else {
-                tokens::icon::M
-            })
+            .size(self.size)
             .text_color(self.color.unwrap_or(theme::colors(cx).foreground))
+    }
+}
+
+/// The window's frame: the panels `layout::SHELL` names, in its order and at
+/// its widths. A panel that is not given takes no room.
+#[derive(IntoElement, Default)]
+pub struct Shell {
+    panels: Vec<(Place, AnyElement)>,
+}
+
+impl Shell {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn place(mut self, place: Place, panel: impl IntoElement) -> Self {
+        self.panels.push((place, panel.into_any_element()));
+        self
+    }
+}
+
+impl RenderOnce for Shell {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = theme::colors(cx);
+        let width = window.viewport_size().width;
+        let columns = tokens::layout::SHELL.iter().filter_map(|&(place, _)| {
+            let at = self.panels.iter().position(|(p, _)| *p == place)?;
+            let panel = self.panels.remove(at).1;
+            let column = div()
+                .debug_selector(move || format!("shell-{place:?}"))
+                .flex()
+                .flex_col()
+                .h_full()
+                .min_h_0()
+                .child(panel);
+            Some(match tokens::layout::width_of(place, width) {
+                Some(width) => column.flex_none().w(width),
+                None => column.flex_1().min_w_0(),
+            })
+        });
+        div()
+            .flex()
+            .size_full()
+            .p(tokens::layout::GAP)
+            .gap(tokens::layout::GAP)
+            .bg(c.chrome)
+            .text_color(c.foreground)
+            .children(columns.collect::<Vec<_>>())
+    }
+}
+
+/// A rounded sheet on the frame. Its children are stacked and bring their own
+/// padding.
+#[derive(IntoElement, Default)]
+pub struct Panel {
+    children: Vec<AnyElement>,
+}
+
+impl Panel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl ParentElement for Panel {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Panel {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = theme::colors(cx);
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .rounded(tokens::radius::XL)
+            .border_1()
+            .border_color(c.border)
+            .bg(c.canvas)
+            .children(self.children)
+    }
+}
+
+/// What the pointer resting on a mark says.
+pub(crate) struct Hint(pub SharedString);
+
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = theme::colors(cx);
+        div()
+            .px(tokens::space::S)
+            .py(tokens::space::XS)
+            .rounded(tokens::radius::S)
+            .border_1()
+            .border_color(c.border)
+            .bg(c.popover)
+            .text_color(c.foreground)
+            .font_family(tokens::FONT_UI)
+            .caption()
+            .child(self.0.clone())
     }
 }
 

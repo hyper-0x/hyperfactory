@@ -22,7 +22,7 @@ Name ("Hyperfactory"), short name, bundle id, logo and icon file, default theme 
 - Editor (version 2): list of tokens with colour fields and a live preview, contrast warning below 4.5:1 for text on its background, then Save, Duplicate, Import, Export, Reset, Delete (own themes only).
 
 ## Tokens
-- **Colour:** the theme's names. Our two themes are Forge Night and Forge Day; `waiting` and `waiting_foreground` are optional keys that follow a file's `accent` and `accent_foreground`. Run states map in one place: working = `working`, needs a person = `blocked`, waiting for approval = `waiting`, published = `done`, queued or cancelled = `idle`. State is never shown by colour alone: always an icon or word too. Cancelled has its own icon.
+- **Colour:** the theme's names. Our two themes are Forge Night and Forge Day; `waiting` and `waiting_foreground` are optional keys that follow a file's `accent` and `accent_foreground`. Any other key a file leaves out follows our current default theme of its appearance, so such a file changes when our default does. Run states map in one place: working = `working`, needs a person = `blocked`, waiting for approval = `waiting`, published = `done`, queued or cancelled = `idle`. State is never shown by colour alone: always an icon or word too. Cancelled has its own icon.
 - **Space:** 2, 4, 8, 12, 16, 24, 32. **Radius:** 6 (chips), 8 (buttons, fields, tabs, run rows), 12 (blocks, decision bar), 16 (panels, dialogs); full only for the state pill. **Row height:** 22, 32 (tab), 36 (block heading), 58 (run). **Control height:** 24, 28, 36.
 - **Text:** 11 caption, 12 small, 13 body, 15 heading, 20 title; one interface font, one fixed-width font.
 - **Motion:** 120 ms, off when the system asks for reduced motion.
@@ -32,6 +32,8 @@ Name ("Hyperfactory"), short name, bundle id, logo and icon file, default theme 
 Version 1 builds only those the first window needs; the rest come with the screen that needs them.
 
 Button (primary, plain, quiet, danger; sizes; busy, disabled), IconButton, Input, TextArea, Checkbox, Switch, Select, Tabs, Badge, StatusBadge, Card, ListRow, Dialog, Toast, Tooltip, EmptyState, ErrorNote, Spinner, CodeBlock, DiffView, Sidebar, PageHeader, KeyValue, ScrollArea. Built on `gpui-base`, which gives behaviour, focus and keyboard use; ours give the look. Every control has a visible focus ring, works from the keyboard. A page or dialog scrolls to what Tab goes to; Tab leaves a text area. Where a page's actions would squeeze its title, they go under it. Give an accessible name wherever `gpui-base` offers one; whether screen readers see it is not yet tested.
+
+**New look:** Shell, Panel, Block (was Card), RunRow, StatePill (was StatusBadge), Chip (was Badge), StageTrack, DecisionBar, GroupHeading, TimelineLine, Tabs with counts. They take plain data. The decision bar draws every fact it is given and shortens none. What failed (a check, the review, a cut change) is in `blocked`, a hint (not scrolled to the end, packages not tried) in `foreground`, both with an icon; gold is for waiting alone. Where the facts do not fit, they and the buttons scroll as one, the buttons after the last fact; the buttons stand beside the facts only where all of them are short good news. In a narrow window the run id at the end of the tabs is the first thing left out, never the state. The gallery's pages "Run parts", "Run blocks" and "Frame" show them; `--narrow` is the smallest window and `--facts` every warning at once.
 
 ## First window
 Sidebar (brand, Runs, Connections, Settings) and content.

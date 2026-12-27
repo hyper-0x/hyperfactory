@@ -1,8 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, ElementId, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
+    Window, div, prelude::FluentBuilder as _,
 };
 use gpui_base::{
     InputBase, SwitchThumb, SwitchTrack, h_flex,
@@ -192,6 +193,8 @@ impl RenderOnce for Switch {
 pub struct Tabs {
     id: ElementId,
     labels: Vec<SharedString>,
+    counts: Vec<Option<usize>>,
+    end: Option<AnyElement>,
     selected: usize,
     on_select: Select,
 }
@@ -206,59 +209,111 @@ impl Tabs {
         Self {
             id: id.into(),
             labels: labels.into_iter().map(Into::into).collect(),
+            counts: Vec::new(),
+            end: None,
             selected,
             on_select: Rc::new(on_select),
         }
+    }
+
+    /// At the right of the tabs: an id. Where the row has no room for it, it
+    /// is the first thing left out.
+    pub fn end(mut self, end: impl IntoElement) -> Self {
+        self.end = Some(end.into_any_element());
+        self
+    }
+
+    /// How many things each view holds, in the order of the labels.
+    pub fn counts(mut self, counts: impl IntoIterator<Item = Option<usize>>) -> Self {
+        self.counts = counts.into_iter().collect();
+        self
     }
 }
 
 impl RenderOnce for Tabs {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = theme::colors(cx);
-        let (selected, on_select) = (self.selected, self.on_select);
-        gpui_base::Tabs::new(self.id)
+        let (selected, on_select, counts) = (self.selected, self.on_select, self.counts);
+        let of = self.labels.len();
+        let end = self.end;
+        // The ring and its gap round a tab.
+        let height = tokens::row::TAB + (tokens::ring::GAP + tokens::ring::WIDTH) * 2.;
+        let tabs = gpui_base::Tabs::new(self.id)
             .flex()
             .flex_none()
-            .w_full()
-            .gap(tokens::space::XS)
-            .border_b_1()
-            .border_color(c.border)
+            .gap(tokens::space::XXS)
             .children(self.labels.into_iter().enumerate().map(move |(i, label)| {
                 let on_select = on_select.clone();
                 let current = i == selected;
+                let count = counts.get(i).copied().flatten();
+                let said = match count {
+                    Some(count) => format!("{label}, {count}").into(),
+                    None => label.clone(),
+                };
+                let group: SharedString = format!("tab-{i}").into();
+                // A box round the chosen tab and heavier words, not only a colour.
+                let edge = if current {
+                    c.accent
+                } else {
+                    gpui::transparent_black()
+                };
                 gpui_base::Tab::new(i)
                     .selected(current)
+                    .accessibility_label(said)
+                    .set_position(i + 1, of)
+                    // The kit's tab takes no focus of its own.
+                    .tab_index(0)
                     .on_click(move |_, window, cx| on_select(i, window, cx))
+                    .group(group.clone())
                     .flex()
-                    .items_center()
-                    .px(tokens::space::M)
-                    .h(tokens::control::L)
+                    .p(tokens::ring::GAP)
+                    .rounded(tokens::radius::L)
                     .border_2()
                     .border_color(gpui::transparent_black())
-                    .rounded_t(tokens::radius::M)
-                    .body()
                     .cursor_pointer()
-                    .text_color(if current { c.foreground } else { c.muted })
-                    .hover(|s| s.bg(c.hover))
                     .focus_visible(|s| s.border_color(c.ring))
                     .child(
-                        v_flex()
-                            .h_full()
-                            .justify_between()
-                            .child(div())
-                            .child(
-                                div()
-                                    .when(current, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
-                                    .child(label),
-                            )
-                            // The selected tab has a bar under it, not only a colour.
-                            .child(
-                                div()
-                                    .h(tokens::space::XXS)
-                                    .w_full()
-                                    .when(current, |d| d.bg(c.accent)),
+                        h_flex()
+                            .id("face")
+                            .gap(tokens::space::S)
+                            .h(tokens::row::TAB)
+                            .px(tokens::space::M)
+                            .rounded(tokens::radius::M)
+                            .border_1()
+                            .border_color(edge)
+                            .body()
+                            .text_color(if current { c.foreground } else { c.muted })
+                            .when(current, |tab| {
+                                tab.bg(c.selected).font_weight(gpui::FontWeight::SEMIBOLD)
+                            })
+                            .when(!current, |tab| {
+                                tab.group_hover(group.clone(), |s| s.bg(c.hover))
+                            })
+                            .group_active(group, |s| s.bg(c.selected))
+                            .child(label)
+                            .children(
+                                count.map(|count| div().mono().caption().child(count.to_string())),
                             ),
                     )
+            }));
+        // What does not fit beside the tabs wraps under them, out of sight.
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .w_full()
+            .h(height)
+            .overflow_hidden()
+            .child(tabs)
+            .children(end.map(|end| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(height)
+                    .ml_auto()
+                    .pl(tokens::space::M)
+                    .child(end)
             }))
     }
 }
