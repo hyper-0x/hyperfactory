@@ -44,6 +44,57 @@ async function agentIsNotRun(t: TestContext, says: RegExp): Promise<void> {
   assert.equal(existsSync(ran), false, 'the tool was not run');
 }
 
+// A real name server that reads nothing, so the system's own lookup hangs in Node's threads as it would in the service.
+// In a process of its own, which is killed: it could not end while those lookups hang.
+async function hungLookups(t: TestContext): Promise<void> {
+  const dir = tempDir(t);
+  const source = (name: string) => JSON.stringify(join(import.meta.dirname, '../src', name));
+  put(dir, {
+    'resolv.conf': 'nameserver 127.0.0.2\noptions timeout:30 attempts:5\n',
+    'nsswitch.conf': 'hosts: files dns\n',
+    'repo/node_modules/pack/file': 'packed',
+    'copy/x': '',
+    'service.ts': `
+      import { lookup } from 'node:dns/promises';
+      import { readFileSync } from 'node:fs';
+      import { stat } from 'node:fs/promises';
+      import http2 from 'node:http2';
+      import { duplexPair } from 'node:stream';
+      import { MAX_CONNECTIONS, serveInternet } from ${source('engine/internet.ts')};
+      import { copyCheckFolders } from ${source('engine/prepare.ts')};
+      const [near, far] = duplexPair();
+      serveInternet(near);
+      const client = http2.connect('http://sandbox', { createConnection: () => far });
+      let answered = 0;
+      for (let i = 0; i < MAX_CONNECTIONS; i++) client.request({ ':method': 'CONNECT', ':authority': 'n' + i + '.example.com:443' }, { endStream: false }).on('response', () => answered++).on('error', () => {});
+      const soon = (work) => Promise.race([work.then(() => true), new Promise((done) => setTimeout(done, 3000, false))]);
+      await soon(new Promise(() => {}));
+      const began = Date.now();
+      await copyCheckFolders(${JSON.stringify(join(dir, 'repo'))}, ['node_modules'], ${JSON.stringify(join(dir, 'copy'))}, AbortSignal.timeout(60000), [${JSON.stringify(join(dir, 'repo'))}]);
+      const said = { copied: readFileSync(${JSON.stringify(join(dir, 'copy/node_modules/pack/file'))}, 'utf8'), took: Date.now() - began, files: await soon(stat('/')), names: await soon(lookup('localhost')), answered };
+      console.log(JSON.stringify(said));
+      process.kill(process.pid, 'SIGKILL');
+    `,
+  });
+  const server = spawn('sudo', ['/usr/bin/python3', '-c', "import socket,sys; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(('127.0.0.2', 53)); print('up', flush=True); sys.stdin.read()"], { stdio: ['pipe', 'pipe', 'inherit'] });
+  cleanup(t, async () => { server.stdin.end(); await once(server, 'close'); });
+  await once(server.stdout, 'data');
+  for (const name of ['resolv.conf', 'nsswitch.conf']) {
+    root(`mount --bind "$1" /etc/${name}`, join(dir, name));
+    cleanup(t, () => { root(`umount /etc/${name}`); });
+  }
+  const service = spawn(node, [join(dir, 'service.ts')], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  service.stdout.on('data', (d) => { out += d; });
+  await once(service, 'close');
+  const said = JSON.parse(out) as { copied: string; took: number; files: boolean; names: boolean; answered: number };
+  t.diagnostic(out.trim());
+  assert.deepEqual([said.copied, said.files, said.answered], ['packed', true, 0]);
+  assert.ok(said.took < 20_000, `${said.took} ms`);
+  // The control: the lookups do hang, and hold what Node gives to lookups: another one has to wait.
+  assert.equal(said.names, false);
+}
+
 test('every reason not to start, and the way out of each', { skip: (!linux || !process.env['FACTORY_TEST_THROWAWAY']) && 'only on a throwaway computer' }, async (t) => {
   const commands = (text: string) => [...text.matchAll(/"(sudo [^"]+)"/g)].map((m) => m[1]!);
   const follow = (text: string) => { for (const command of commands(text)) execFileSync('/bin/sh', ['-c', command.replace('apt install', 'apt-get install -y')], { stdio: ['ignore', 'ignore', 'inherit'] }); };
@@ -70,6 +121,7 @@ test('every reason not to start, and the way out of each', { skip: (!linux || !p
     follow(refusal!);
     assert.equal(await start(t), null, 'the commands it gives are enough');
   });
+  await t.test('lookups that never answer do not stop a check folder from being prepared', hungLookups);
   await t.test('the Windows Subsystem for Linux', async (t) => {
     const file = '/proc/sys/kernel/osrelease';
     const fake = join(tempDir(t), 'osrelease');
