@@ -59,6 +59,8 @@ export interface ToolAdapter {
   providers: ProviderId[];
   /** `bin`: where the program lands below the install folder. Null: we do not install it. */
   install: { package: string; version: string; bin: string } | null;
+  /** Its own sign-in is used only with a version that this takes; `install` has one. */
+  tested?(version: string | null): boolean;
   /** Null: it has no sign-in of its own here, only API keys. */
   signInArgs: string[] | null;
   /** Null: there is no sign-in to ask about. */

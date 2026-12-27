@@ -50,7 +50,9 @@ async function pretend(t: TestContext, expiresIn: number, config = '') {
   });
   // Whatever is not pointed at the pretend server goes to a port that refuses.
   const env = { PATH: process.env.PATH!, HOME: home, CODEX_HOME: join(home, '.codex'), CODEX_REFRESH_TOKEN_URL_OVERRIDE: `${address}/oauth/token`, HTTPS_PROXY: 'http://127.0.0.1:9', HTTP_PROXY: 'http://127.0.0.1:9', NO_PROXY: '127.0.0.1,localhost' };
-  const options = { program, version: execFileSync(program, ['--version'], { env, encoding: 'utf8' }).trim().split('\n')[0]!, env, home, cwd: join(home, 'cwd'), billing: 'plan' as const };
+  // What the adapter takes: the form of its `--version` is part of what is tried here.
+  assert.ok(codex.tested!(execFileSync(program, ['--version'], { env, encoding: 'utf8' }).trim().split('\n')[0]!));
+  const options = { program, env, home, cwd: join(home, 'cwd'), billing: 'plan' as const };
   const renew = (changes: Partial<Renewal> = {}) => renewCodex({ ...options, signal: AbortSignal.timeout(90_000), ...changes });
   const saved = () => JSON.parse(readFileSync(file, 'utf8')).tokens.refresh_token as string;
   return { state, address, home, env, options, renew, saved };

@@ -88,6 +88,40 @@ describe('finding tools', () => {
   });
 });
 
+describe('codex with its own sign-in, in a version we have not tried', () => {
+  test('said under Connections with the button to install ours, which then does the sign-in; a key uses theirs', async (t) => {
+    const w = workshop(t, { keychain: true });
+    w.behave({ codexVersion: '0.180.0' });
+    await w.choose('codex');
+    const before = await status(w, 'codex');
+    assert.equal(before.path, join(w.bin, 'codex'));
+    assert.equal(before.install!.offered, true);
+    assert.match(before.detail!, /Hyperfactory uses Codex 0\.179\.0 for your sign-in\. Install it here; your own Codex stays as it is\./);
+    assert.match(JSON.stringify(await w.build()), /Install it on the Connections screen/);
+
+    const ours = join(w.dataDir, 'tools/codex/node_modules/.bin/codex');
+    put(w.side, { 'npm.json': JSON.stringify({ bins: ['node_modules/.bin/codex'], program: '#!/bin/sh\necho codex-cli 0.179.0\n' }), 'npm.go': '' });
+    const done = new Promise<void>((resolve) => { const off = w.connections.subscribe(() => { off(); resolve(); }); });
+    await w.connections.install('codex');
+    await done;
+    const after = await status(w, 'codex');
+    assert.deepEqual([after.path, after.version, after.install!.offered, after.install!.error], [ours, 'codex-cli 0.179.0', false, null]);
+    assert.doesNotMatch(after.detail!, /Install it here/);
+    await assert.rejects(w.connections.install('codex'), { status: 409 });
+
+    await w.connections.saveKey('openai', 'sk-FAKE-0123456789');
+    await w.withKey('codex', 'openai');
+    assert.equal((await w.build()).use!.version, 'codex-cli 0.180.0');
+  });
+
+  test('their own tested version: nothing to install', async (t) => {
+    const w = workshop(t);
+    const codex = await status(w, 'codex');
+    assert.equal(codex.install!.offered, false);
+    await assert.rejects(w.connections.install('codex'), { status: 409 });
+  });
+});
+
 describe('installing', () => {
   const calls = (w: Shop) => w.log('npm.log').split('\n').filter(Boolean).map((line) => JSON.parse(line) as { argv: string[]; env: string[] });
   const tell = (w: Shop, value: object) => put(w.side, { 'npm.json': JSON.stringify({ bins: [], ...value }) });

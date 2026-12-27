@@ -103,7 +103,7 @@ impl App {
         }
 
         let mut actions = h_flex().flex_wrap().gap(tokens::space::S);
-        if let Some(install) = tool.install.as_ref().filter(|_| tool.path.is_none()) {
+        if let Some(install) = tool.install.as_ref().filter(|install| install.offered) {
             if install.running {
                 card = card.child(
                     h_flex()

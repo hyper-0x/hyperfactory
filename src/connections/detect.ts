@@ -44,11 +44,16 @@ export function findProgram(name: string, places: Places): string | null {
   return folders.map((folder) => join(folder, name)).find(executable) ?? null;
 }
 
-export function findTool(tool: ToolAdapter, places: Places): string | null {
+/**
+ * The user's own program, or our installed copy when there is none. With `ownSignIn`, for a tool that is used with
+ * its sign-in only in tested versions, our copy comes first.
+ */
+export function findTool(tool: ToolAdapter, places: Places, ownSignIn = false): string | null {
   const found = findProgram(tool.program, places);
-  if (found || !tool.install) return found;
-  const own = join(installFolder(places, tool), tool.install.bin);
-  return executable(own) ? own : null;
+  if (!tool.install) return found;
+  const ours = join(installFolder(places, tool), tool.install.bin);
+  if (!executable(ours)) return found;
+  return ownSignIn && tool.tested ? ours : (found ?? ours);
 }
 
 /** The environment a tool is started with, before the adapter adds its own. It never holds a provider key. */

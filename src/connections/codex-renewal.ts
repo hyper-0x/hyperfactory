@@ -8,19 +8,22 @@
  * never cut while it may be renewing, one runs at a time, and it is not started when it could not save.
  */
 import { spawn } from 'node:child_process';
-import { accessSync, constants, lstatSync, mkdirSync, realpathSync, statfsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { accessSync, constants, lstatSync, mkdirSync, realpathSync, statfsSync, statSync } from 'node:fs';
+import { dirname, join, parse } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Billing } from '../contract.ts';
 
 /** The versions this was tried with (test/codex-real.test.ts): another may start or send something new. */
 export const TESTED = ['0.179.0'];
+export const testedVersion = (version: string | null) => TESTED.some((tested) => version === `codex-cli ${tested}`);
 
 // After this, codex's input is closed: it finishes what it is doing and ends. Its own limit for a renewal is 45 s.
 const WITHIN_MS = 120_000;
 // And this much later it is killed, the very last step: a renewal cut off may lose the sign-in.
 const GRACE_MS = 60_000;
+// Longer than a codex that this service started can hold the lock.
+const WAIT_MS = 240_000;
 const ROOM = 10_000_000;
 
 const FLOCK = '/usr/bin/flock';
@@ -45,11 +48,11 @@ const SWITCHES = [
 
 const MISSING = 'Codex has no sign-in file (auth.json), which the sandbox needs: it may keep its sign-in in the system keyring. Set cli_auth_credentials_store = "file" in its config.toml and sign in again under Connections.';
 const NOT_PLAIN = 'The sign-in file of Codex (auth.json) does not lead to a plain file of yours, so Codex was not run.';
-const CANNOT_SAVE = 'Codex could not save a new sign-in, so it was not started and nothing was sent. Its auth.json must be a file with one name that you can write, in a folder you can write, on a disk with free space.';
+const CANNOT_SAVE = 'Codex could not save a new sign-in, so it was not started and nothing was sent. Its auth.json must be a file with one name that you can write, in a folder you can write, on a disk with free space, and its lock files auth.lock and auth.json.lock, where they are there, must be yours and writable (one left by "sudo codex" is not).';
 const STOPPED = 'Codex did not finish renewing its sign-in and was stopped, so it was not run. Check the connection and try again; if Codex then asks you to sign in, sign in again under Connections.';
 const NO_FLOCK = `Codex's sign-in is renewed with the program ${FLOCK} (util-linux), which could not be started, so Codex was not run.`;
 const API_KEY = 'Codex is signed in with an API key of its own, which is not used on Linux. Save that key in Hyperfactory under Connections and choose API key.';
-const UNTESTED = (version: string | null) => `Codex's own sign-in is used on Linux only with Codex ${TESTED.join(' or ')}, and this is ${version ?? 'a version that could not be read'}. Install that version, or save an API key in Hyperfactory under Connections and choose API key.`;
+const STUCK = (lock: string) => `Codex was not run: another codex that renews its sign-in has not ended for 4 minutes and holds ${lock}. End that "codex app-server" process, or restart the computer, then try again.`;
 
 /** Why codex must not be started to renew, or null. Only looks at the file, never into it. */
 function unfit(codexHome: string, room: number): string | null {
@@ -69,6 +72,13 @@ function unfit(codexHome: string, room: number): string | null {
     for (const folder of [dirname(file), codexHome]) accessSync(folder, constants.W_OK | constants.X_OK);
     const disk = statfsSync(dirname(file));
     if (disk.bavail * disk.bsize < room) return CANNOT_SAVE;
+    // Codex opens its two locks only after the token is spent.
+    for (const lock of [join(codexHome, 'auth.lock'), join(dirname(file), `${parse(file).name}.json.lock`)]) {
+      if (!lstatSync(lock, { throwIfNoEntry: false })) continue;
+      const target = statSync(lock);
+      if (!target.isFile() || target.uid !== process.getuid!()) return CANNOT_SAVE;
+      accessSync(lock, constants.W_OK);
+    }
   } catch {
     return CANNOT_SAVE;
   }
@@ -128,9 +138,8 @@ function ask(lock: string, { program, env, cwd, within = WITHIN_MS, grace = GRAC
 }
 
 export interface Renewal {
-  /** The user's codex, as found, and what its `--version` said. */
+  /** The codex to run, of a tested version. */
   program: string;
-  version: string | null;
   /** What it is started with: the short environment of a tool, with the user's CODEX_HOME. */
   env: Record<string, string>;
   home: string;
@@ -141,6 +150,8 @@ export interface Renewal {
   signal: AbortSignal;
   within?: number;
   grace?: number;
+  /** How long to wait for another's renewal. */
+  wait?: number;
   /** Bytes that must be free where the sign-in is. */
   room?: number;
 }
@@ -150,22 +161,24 @@ export interface Renewal {
  * say that the sign-in is good: codex does not tell, so the stage does.
  */
 export async function renewCodex(renewal: Renewal): Promise<string | null> {
-  const { version, env, home, billing, signal, room = ROOM } = renewal;
+  const { env, home, billing, signal, room = ROOM, wait = WAIT_MS } = renewal;
   if (billing === 'key') return API_KEY;
-  if (!TESTED.some((tested) => version === `codex-cli ${tested}`)) return UNTESTED(version);
   const codexHome = env.CODEX_HOME || join(home, '.codex');
   const folder = join(home, '.cache/hyperfactory');
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   // One at a time for all services of this user (there is one for each project).
+  const lock = join(folder, 'codex-renewal.lock');
+  const since = performance.now();
   for (;;) {
     signal.throwIfAborted();
     const why = unfit(codexHome, room);
     if (why) return why;
-    const how = await ask(join(folder, 'codex-renewal.lock'), renewal);
+    const how = await ask(lock, renewal);
     if (how === 'stopped') return STOPPED;
     if (how === 'no-flock') return NO_FLOCK;
     // The stage is shown the file: it has to be there still.
     if (how === 'ended') return unfit(codexHome, 0);
+    if (performance.now() - since >= wait) return STUCK(lock);
     await sleep(200);
   }
 }

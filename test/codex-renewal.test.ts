@@ -19,7 +19,7 @@ function shop(t: TestContext, behaviour: Behaviour = {}) {
   put(w.home, { [signInFile]: 'SIGN-IN' });
   w.behave(behaviour);
   const options = {
-    program: join(w.bin, 'codex'), version: 'codex-cli 0.179.0', env: { PATH: '/usr/bin:/bin', HOME: w.home }, home: w.home, cwd: w.work, billing: 'plan' as const,
+    program: join(w.bin, 'codex'), env: { PATH: '/usr/bin:/bin', HOME: w.home }, home: w.home, cwd: w.work, billing: 'plan' as const,
   };
   const renew = (changes: Partial<Renewal> = {}) => renewCodex({ ...options, signal: AbortSignal.timeout(60_000), ...changes });
   const started = (): any[] => (existsSync(join(w.bin, 'app.log')) ? readFileSync(join(w.bin, 'app.log'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
@@ -54,12 +54,11 @@ describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, ()
     assert.equal(await w.renew(), null);
   });
 
-  test('a codex that could not save a new sign-in is not started, nor for a key or an untried version', async (t) => {
+  test('a codex that could not save a new sign-in is not started, nor for a key', async (t) => {
     const w = shop(t);
     const folder = join(w.home, '.codex');
     const file = join(w.home, signInFile);
     assert.match((await w.renew({ billing: 'key' }))!, /API key of its own.*Save that key in Hyperfactory under Connections and choose API key/);
-    for (const version of ['codex-cli 0.180.0', 'codex-cli 0.179.0-alpha', null]) assert.match((await w.renew({ version }))!, /only with Codex 0\.179\.0.*API key/);
     assert.match((await w.renew({ room: Number.MAX_SAFE_INTEGER }))!, /could not save .*nothing was sent/);
     linkSync(file, join(w.home, 'second-name'));
     assert.match((await w.renew())!, /could not save/);
@@ -69,6 +68,23 @@ describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, ()
       assert.match((await w.renew())!, /could not save/, path);
       chmodSync(path, back);
     }
+    // Codex opens these only after the token is spent: one left by "sudo codex" would lose the sign-in.
+    for (const lock of ['auth.lock', 'auth.json.lock'].map((name) => join(folder, name))) {
+      put(folder, { [lock.slice(folder.length + 1)]: '' });
+      chmodSync(lock, 0o400);
+      assert.match((await w.renew())!, /could not save .*lock files/, lock);
+      rmSync(lock);
+      mkdirSync(lock);
+      assert.match((await w.renew())!, /could not save/, lock);
+      rmSync(lock, { recursive: true });
+      symlinkSync('/etc/hosts', lock);
+      assert.match((await w.renew())!, /could not save/, lock);
+      rmSync(lock);
+    }
+    assert.deepEqual(w.started(), []);
+    put(folder, { 'auth.lock': '', 'auth.json.lock': '' });
+    assert.equal(await w.renew(), null);
+    rmSync(join(w.bin, 'app.log'));
     rmSync(file);
     assert.match((await w.renew())!, /no sign-in file .*keyring.*cli_auth_credentials_store = "file"/);
     mkdirSync(file);
@@ -81,12 +97,16 @@ describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, ()
 
   test('where auth.json is a link, the file it leads to and its folder are what count', async (t) => {
     const w = shop(t);
-    put(w.home, { 'kept/real.json': 'SIGN-IN' });
+    put(w.home, { 'kept/real.json': 'SIGN-IN', 'kept/real.json.lock': '' });
     rmSync(join(w.home, signInFile));
     symlinkSync(join(w.home, 'kept/real.json'), join(w.home, signInFile));
     chmodSync(join(w.home, 'kept'), 0o500);
     assert.match((await w.renew())!, /could not save/);
     chmodSync(join(w.home, 'kept'), 0o700);
+    // The second lock is beside the file, under the name codex gives it.
+    chmodSync(join(w.home, 'kept/real.json.lock'), 0o400);
+    assert.match((await w.renew())!, /could not save/);
+    chmodSync(join(w.home, 'kept/real.json.lock'), 0o600);
     const before = statSync(join(w.home, 'kept/real.json')).ino;
     assert.equal(await w.renew(), null);
     assert.notEqual(statSync(join(w.home, 'kept/real.json')).ino, before);
@@ -129,6 +149,8 @@ describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, ()
     assert.equal(w.order().length, 6, 'not started while another holds the lock');
     cancel.abort();
     await cancelled;
+    // And it is not waited for without end.
+    assert.match((await w.renew({ wait: 500 }))!, /has not ended for 4 minutes and holds .*codex-renewal\.lock.*app-server/);
     await release();
     assert.equal(await waiting, null);
   });

@@ -98,9 +98,13 @@ export function connectedWorker(deps: {
 
     const cannot = tool.wrap && LINUX ? linuxCannot() : null;
     if (cannot) throw new Error(`The sandbox for ${tool.name} cannot work here, so ${tool.name} was not run: ${cannot}`);
-    const path = findTool(tool, places);
+    const path = findTool(tool, places, provider === null);
     if (!path) return stop(`${tool.name} was not found. Install it, or choose another tool, on the Connections screen.`);
     use.version = await version(tool, path, places, signal);
+
+    if (provider === null && tool.tested && !tool.tested(use.version)) {
+      return stop(`Hyperfactory uses ${tool.name} ${tool.install!.version} for your sign-in. Install it on the Connections screen; your own ${tool.name} stays as it is.`);
+    }
 
     let key: string | null = null;
     if (provider !== null) {
@@ -127,7 +131,7 @@ export function connectedWorker(deps: {
       // A link to a folder on the way would be closed inside the sandbox.
       const program = tool.wrap ? realpathSync.native(path) : path;
       if (key === null && tool.renew) {
-        const why = await tool.renew({ program: path, version: use.version, env: toolEnv(places), home: places.home, cwd: temporary, billing: use.billing, signal });
+        const why = await tool.renew({ program: path, env: toolEnv(places), home: places.home, cwd: temporary, billing: use.billing, signal });
         if (why) return stop(why);
         signal.throwIfAborted();
       }

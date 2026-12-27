@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { dirname, join, parse } from 'node:path';
 import { proxyEnv } from '../../engine/relay.ts';
 import { MARKER } from '../../engine/sweep.ts';
-import { renewCodex } from '../codex-renewal.ts';
+import { renewCodex, testedVersion } from '../codex-renewal.ts';
 import { jsonLines, number, object, string } from './adapter.ts';
 import type { ToolAdapter } from './adapter.ts';
 
@@ -27,6 +27,7 @@ export const codex: ToolAdapter = {
   program: 'codex',
   providers: ['openai'],
   install: { package: '@openai/codex', version: '0.179.0', bin: 'node_modules/.bin/codex' },
+  tested: testedVersion,
   signInArgs: ['login'],
   status: {
     args: ['login', 'status'],

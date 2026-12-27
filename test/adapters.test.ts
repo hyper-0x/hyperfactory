@@ -22,7 +22,11 @@ describe('which selections are valid', () => {
     opencode: { own: false, key: ['anthropic', 'openai', 'openrouter'], needsModel: true }, pi: { own: false, key: ['anthropic', 'openai', 'openrouter'], needsModel: true },
   };
   const valid = (value: unknown) => typeof parseSelection(value) !== 'string';
-  test('every tool with every sign-in, provider and model', () => {
+  test('codex: its own sign-in is used with the tried version only', () => {
+  assert.deepEqual(['codex-cli 0.179.0', 'codex-cli 0.180.0', 'codex-cli 0.179.0-alpha', null].map((version) => codex.tested!(version)), [true, false, false, false]);
+});
+
+test('every tool with every sign-in, provider and model', () => {
     for (const tool of ['demo', 'claude', 'codex', 'opencode', 'pi']) for (const auth of ['none', 'own', 'key']) for (const provider of [null, 'anthropic', 'openai', 'openrouter']) for (const model of [null, 'a/b']) {
       const row = table[tool];
       if (!row && model !== null) continue; // the spec does not say what a model for the demo means

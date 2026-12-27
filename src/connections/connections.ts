@@ -106,16 +106,25 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
     }
   }
 
+  /** Whether there is something for us to install: no program, or none that its own sign-in is used with. */
+  async function wanting(tool: ToolAdapter, path: string | null, found: string | null): Promise<boolean> {
+    if (!path) return true;
+    return tool.tested ? !tool.tested(found ?? (await version(tool, path, places))) : false;
+  }
+
   async function status(tool: ToolAdapter): Promise<ToolStatus> {
     if (refusal) {
       return { id: tool.id, name: tool.name, path: null, version: null, signIn: 'unsupported', billing: 'unknown', detail: refusal, install: null, providers: [] };
     }
-    const path = findTool(tool, places);
+    // What is shown is what its own sign-in uses.
+    const path = findTool(tool, places, true);
     const state = installs.get(tool.id);
     const [found, sign] = path
       ? await Promise.all([version(tool, path, places), signInStatus(tool, path, places)])
       : [null, { signIn: tool.status ? 'unknown' : 'not-needed', billing: 'unknown' } satisfies Sign];
     const missing = tool.install ? 'Not installed.' : `Not installed. Get ${tool.name} from its maker.`;
+    const offered = Boolean(tool.install) && (await wanting(tool, path, found));
+    const other = path && offered ? `Hyperfactory uses ${tool.name} ${tool.install!.version} for your sign-in. Install it here; your own ${tool.name} stays as it is.` : null;
     return {
       id: tool.id,
       name: tool.name,
@@ -123,12 +132,13 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
       version: found,
       signIn: sign.signIn,
       billing: sign.billing,
-      detail: [path ? null : missing, sign.reason, sign.signIn === 'out' ? tool.signedOutHint : null, tool.note].filter(Boolean).join(' ') || null,
+      detail: [path ? null : missing, other, sign.reason, sign.signIn === 'out' ? tool.signedOutHint : null, tool.note].filter(Boolean).join(' ') || null,
       install: tool.install
         ? {
             package: tool.install.package,
             version: tool.install.version,
             folder: installFolder(places, tool),
+            offered,
             running: state?.running ?? false,
             error: state?.error ?? null,
           }
@@ -178,9 +188,11 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
       const tool = adapter(id);
       supported();
       if (!tool.install) throw new ConnectionsError(400, `${tool.name} is not installed by us`);
-      // No await before the flag is set, so two requests cannot both start.
       if (installs.get(tool.id)?.running) throw new ConnectionsError(409, 'already being installed');
-      if (findTool(tool, places)) throw new ConnectionsError(409, 'already installed');
+      const path = findTool(tool, places, true);
+      if (path && !(await wanting(tool, path, null))) throw new ConnectionsError(409, 'already installed');
+      // Again, as the version was asked in between.
+      if (installs.get(tool.id)?.running) throw new ConnectionsError(409, 'already being installed');
       const npm = programs.npm ?? findProgram('npm', places);
       if (!npm) throw new ConnectionsError(409, 'npm was not found');
       installs.set(tool.id, { running: true, error: null });
@@ -194,7 +206,7 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
       const tool = adapter(id);
       supported();
       if (!tool.signInArgs) throw new ConnectionsError(400, `${tool.name} has no sign-in of its own here`);
-      const path = findTool(tool, places);
+      const path = findTool(tool, places, true);
       if (!path) throw new ConnectionsError(409, `${tool.name} was not found`);
       if (!linux) await openSignIn(tool, path, programs.open ?? '/usr/bin/open', places);
       else {
