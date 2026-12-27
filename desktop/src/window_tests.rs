@@ -1,6 +1,6 @@
 //! The window at its smallest, drawn without a screen.
 
-use factory_client::{Options, RunDetail, State};
+use factory_client::{Options, PaperclipStatus, RunDetail, State};
 use factory_ui::{
     Button, CodeBlock, Dialog, ScrollArea, TextArea, TextareaState, tokens, v_flex, window_root,
 };
@@ -225,4 +225,38 @@ fn a_refused_save_scrolls_to_its_note(cx: &mut TestAppContext) {
         inside(cx, "refused-check", "scroll-area"),
         "the note is not in view"
     );
+}
+
+/// Paperclip as the service says it while it is not installed.
+fn paperclip(running: bool, error: Option<&str>) -> Result<PaperclipStatus, String> {
+    Ok(serde_json::from_value(json!({
+        "state": "missing", "url": null, "version": null, "detail": null,
+        "install": { "version": "1", "folder": "/f", "megabytes": 1,
+                     "running": running, "error": error },
+    }))
+    .unwrap())
+}
+
+#[gpui::test]
+fn what_changes_about_paperclip_is_followed(cx: &mut TestAppContext) {
+    let (app, cx) = open(cx, app);
+    app.update_in(cx, |app, window, cx| {
+        app.paperclip_is(paperclip(false, None));
+        app.ask(Ask::InstallPaperclip, window, cx);
+        app.paperclip_is(paperclip(false, None));
+        assert!(app.ask.is_some(), "nothing changed");
+        app.paperclip_is(paperclip(true, None));
+        assert!(app.ask.is_none(), "the question is out of date");
+
+        app.cancelling = true;
+        app.paperclip_is(paperclip(true, None));
+        assert!(app.cancelling, "npm is still ending");
+        app.paperclip_is(paperclip(false, None));
+        assert!(!app.cancelling);
+
+        app.paperclip_is(paperclip(true, None));
+        assert!(!app.reveal_refusal.get());
+        app.paperclip_is(paperclip(false, Some("Too little free disk space.")));
+        assert!(app.reveal_refusal.get(), "the failure is not scrolled to");
+    });
 }

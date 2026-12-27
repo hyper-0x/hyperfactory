@@ -6,8 +6,8 @@ use factory_ui::{
     TextInput, brand, h_flex, theme, tokens, tokens::Type as _, v_flex,
 };
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _, canvas, div,
-    prelude::FluentBuilder as _,
+    AnyElement, Context, Div, IntoElement, ParentElement as _, SharedString, Styled as _, canvas,
+    div, prelude::FluentBuilder as _,
 };
 
 use super::{failed, loading, on, page};
@@ -211,23 +211,7 @@ impl App {
             ));
         // Why what was asked for here was not done.
         if let Some(why) = &self.paperclip_refused {
-            let reveal = self.reveal_refusal.clone();
-            let shown = canvas(
-                move |bounds, window, _| {
-                    if reveal.take() {
-                        window.request_autoscroll(bounds);
-                    }
-                },
-                |_, _, _, _| {},
-            );
-            card = card.child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .w_full()
-                    .child(ErrorNote::new(why.clone()))
-                    .child(shown.absolute().inset_0()),
-            );
+            card = card.child(self.revealed(why));
         }
         let status = match &self.paperclip {
             None => {
@@ -248,10 +232,12 @@ impl App {
         if let Some(version) = &status.version {
             card = card.child(KeyValue::new("Version", version.clone()));
         }
-        if status.state == PaperclipState::Failed
-            && let Some(detail) = &status.detail
-        {
-            card = card.child(ErrorNote::new(detail.clone()));
+        if let Some(detail) = &status.detail {
+            card = if status.state == PaperclipState::Failed {
+                card.child(ErrorNote::new(detail.clone()))
+            } else {
+                card.child(KeyValue::new("Note", detail.clone()))
+            };
         }
         let switches = model::paperclip_switches(status.state);
         let removable = model::paperclip_removable(status);
@@ -320,7 +306,9 @@ impl App {
                 .into_any_element();
         }
         let (mut card, label) = match &install.error {
-            Some(error) => (card.child(ErrorNote::new(error.clone())), "Install again…"),
+            // A refusal just now is said instead: often in the same words.
+            Some(_) if self.paperclip_refused.is_some() => (card, "Install again…"),
+            Some(error) => (card.child(self.revealed(error)), "Install again…"),
             None => {
                 let (badge, word) = model::paperclip_word(PaperclipState::Missing);
                 (
@@ -340,6 +328,25 @@ impl App {
             ),
         );
         card.into_any_element()
+    }
+
+    /// An error note that is scrolled to when `reveal_refusal` is set.
+    fn revealed(&self, why: &str) -> Div {
+        let reveal = self.reveal_refusal.clone();
+        let shown = canvas(
+            move |bounds, window, _| {
+                if reveal.take() {
+                    window.request_autoscroll(bounds);
+                }
+            },
+            |_, _, _, _| {},
+        );
+        div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .child(ErrorNote::new(why.to_owned()))
+            .child(shown.absolute().inset_0())
     }
 
     fn key_card(&self, all: &Connections, cx: &mut Context<Self>) -> AnyElement {
