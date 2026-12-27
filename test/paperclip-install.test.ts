@@ -145,7 +145,7 @@ describe('installing Paperclip', { concurrency: 4 }, () => {
     assert.equal(readlinkSync(link), 'libz.1.2.so');
     assert.equal(readFileSync(link, 'utf8'), 'library');
     // Nothing of npm's own is kept, and nothing is left beside it.
-    assert.deepEqual(m.inTools(), ['paperclip']);
+    await eventually('only the program is left', WAIT, () => m.inTools().join() === 'paperclip');
     assert.deepEqual(readdirSync(m.folder).sort(), ['node_modules', 'package-lock.json', 'package.json']);
     assert.ok(m.changes() >= 2);
     assert.equal((await m.app('/api/paperclip/install')).status, 409);
@@ -296,7 +296,7 @@ describe('installing Paperclip', { concurrency: 4 }, () => {
     assert.match((await m.app('/api/paperclip/install')).json.error!, /Free now: 4\.0 GB\. The removed Paperclip is still being deleted: try again in a minute\.$/);
     room = 100e9;
     assert.equal((await m.install()).state, 'off');
-    assert.equal(m.inTools().length, 2); // the new one, and the old one still going
+    await eventually('the new one and the old one, still going', WAIT, () => m.inTools().length === 2);
     release();
     await eventually('the old one is gone', WAIT, () => m.inTools().join() === 'paperclip');
   });
@@ -307,7 +307,7 @@ describe('installing Paperclip', { concurrency: 4 }, () => {
     assert.equal((await m.app('/api/paperclip/remove')).status, 200);
     assert.equal(m.inTools().length, 1);
     await m.install();
-    assert.deepEqual(m.inTools(), ['paperclip']);
+    await eventually('only the program is left', WAIT, () => m.inTools().join() === 'paperclip');
   });
 
   test('two services, one folder: leftovers of a running install stay, and both installs succeed', async (t) => {

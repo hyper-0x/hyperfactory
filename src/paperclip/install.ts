@@ -74,6 +74,7 @@ export function createInstaller(options: InstallerOptions) {
     const timeout = AbortSignal.timeout(limit);
     const signal = AbortSignal.any([current.abort.signal, timeout]);
     let temporary: string | undefined;
+    let placed = false;
     try {
       temporary = await mkdtemp(join(tools, TEMPORARY));
       // Only `app` is kept. npm's downloads and home are beside it, and go.
@@ -110,6 +111,7 @@ export function createInstaller(options: InstallerOptions) {
         const answer = await check;
         if (!signal.aborted && answer.exitCode === 0 && answer.stdout.trim() === version) {
           await putInPlace(app, folder, () => existsSync(program), signal);
+          placed = true;
           return null;
         }
         log = answer.log;
@@ -122,8 +124,11 @@ export function createInstaller(options: InstallerOptions) {
       if (current.abort.signal.aborted) return null;
       return failure instanceof Error ? failure.message : String(failure);
     } finally {
-      // A big folder takes a while; if the service stops first, the next install removes it.
-      if (temporary) await rm(temporary, { recursive: true, force: true }).catch(() => {});
+      // npm's downloads take a while to delete; if the service stops first, the next install finishes it.
+      if (temporary) {
+        const swept = rm(temporary, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+        if (!placed) await swept; // after a success nothing waits for it
+      }
     }
   }
 
