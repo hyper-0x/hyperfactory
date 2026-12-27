@@ -52,3 +52,9 @@ The packaged app must bring its own Node: an app started from Finder has a short
 
 ## Web windows (version 2)
 Paperclip and Huly each open in their own window, run by a helper program with `wry` (architecture entry 20). It may only go to the address it was started for; other sites open in the system browser, except sign-in addresses listed in the config. Each has its own storage folder inside the app's data.
+
+## Before the new look
+Measured on 28 December 2026 at 3e3dad1, to compare against when the new look is done (step L8). Mac with an Apple chip, release build with `--features shots`, the window hidden (`FACTORY_DRIVE`), the service started by the app with no tool chosen and no runs, an empty home and app-data folder.
+- **Launch to first window drawn:** 0.79 s the first time after the build, 0.12 s after that (median of six, 0.10 to 0.14). Timed from starting the program to the first script step, which runs after the window's first draw.
+- **CPU over 60 idle seconds:** app 0.00 s, service 0.00 s (`ps`, 0.01 s resolution).
+- **Open:** a visible window also has a display link and the system's compositing, which a hidden one does not. Its idle CPU is not measured.
