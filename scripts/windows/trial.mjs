@@ -4,6 +4,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { join, resolve } from 'node:path';
 
 if (!process.env.GITHUB_ACTIONS) throw new Error('GitHub only');
@@ -133,13 +134,16 @@ mkdir -p /srv/t && cp '${toLinux(actsFile)}' /srv/t/
 `, { system: control });
 check(prepared.code === 0, `the ordinary system is ready ${prepared.code === 0 ? '' : prepared.out}`);
 const windows = createServer((socket) => socket.end()).listen(4555, '0.0.0.0');
+// On this throwaway machine only, so that the control can reach it.
+powershell('New-NetFirewallRule -DisplayName hf-trial -Direction Inbound -Protocol TCP -LocalPort 4555 -Action Allow | Out-Null');
+const addresses = Object.values(networkInterfaces()).flat().filter((a) => a.family === 'IPv4' && !a.internal).map((a) => a.address).join(',');
 // Our system cannot see Windows' disks: the file goes in through a pipe.
 must(WSL, ['-d', 'hyperfactory', '-u', 'root', '--cd', '/', '--exec', 'mkdir', '-p', '/srv/t/work']);
 must(WSL, ['-d', 'hyperfactory', '-u', 'root', '--cd', '/', '--exec', 'tee', '/srv/t/acts.mjs'], { input: readFileSync(actsFile, 'utf8') });
 inside('chown -R factory: /srv/t\n');
 const acts = async (system, user, mode, program) => {
   // Not spawnSync: the listener on Windows has to answer meanwhile.
-  const child = spawn(WSL, ['-d', system, '-u', user, '--cd', '/', '--exec', '/usr/local/bin/node', '/srv/t/acts.mjs', mode, program], { env });
+  const child = spawn(WSL, ['-d', system, '-u', user, '--cd', '/', '--exec', '/usr/local/bin/node', '/srv/t/acts.mjs', mode, program, addresses], { env });
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
   child.stderr.on('data', (d) => { out += d; });
@@ -151,7 +155,7 @@ const free = await acts(control, 'root', 'outside', '/mnt/c/Windows/System32/hos
 const kept = await acts('hyperfactory', 'factory', 'sandbox', '/opt/hyperfactory/windows-probe.exe');
 for (const act of Object.keys(kept)) {
   check(kept[act] === false, `${act}: refused in our sandbox`);
-  if (act === 'windowsByItsAddress') note(`control: Windows by the address of its side of the link ${free[act] ? 'reached' : 'not reached, so its refusal shows nothing'}`);
+  if (act === 'windowsByItsAddress') note(`control: Windows by its own addresses ${free[act] ? 'reached' : 'not reached, so its refusal shows nothing'}`);
   else check(free[act] === true, `${act}: the control, without the sandbox beside it, worked`);
 }
 windows.close();

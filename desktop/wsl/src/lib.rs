@@ -437,14 +437,14 @@ impl Places {
             "sending the project",
         )?;
         let file = fs::File::open(&bundle).map_err(|e| e.to_string())?;
-        let done = run(
-            &mut inside("factory", &["cp", "/dev/stdin", &packed]),
+        // dd reads what it is handed; the file is not opened again by name inside.
+        let into = format!("of={packed}");
+        does(
+            "factory",
+            &["dd", &into, "status=none"],
             Input::File(file),
-            LONG,
+            "sending the project",
         )?;
-        if !done.ok() {
-            return Err(format!("sending the project did not work: {}", done.said()));
-        }
         let _ = fs::remove_file(bundle);
         does(
             "factory",

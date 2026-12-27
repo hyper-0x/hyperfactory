@@ -9,7 +9,8 @@ import { connect, createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-const [mode, program, told] = process.argv.slice(2);
+// `told`: Windows' own addresses, or, in the run that acts, where our listeners are.
+const [mode, program, told = ''] = process.argv.slice(2);
 
 const reaches = (where) => new Promise((done) => {
   const socket = connect(where);
@@ -24,7 +25,7 @@ if (mode !== 'acts') {
   mkdirSync(work, { recursive: true });
   const home = join(homedir(), 'acts');
   mkdirSync(home, { recursive: true });
-  const places = { hidden: join(home, 's'), beside: join(work, 's'), port: 0 };
+  const places = { hidden: join(home, 's'), beside: join(work, 's'), port: 0, windows: told.split(',') };
   const servers = [];
   for (const path of [places.hidden, places.beside, 0]) {
     if (path) rmSync(path, { force: true });
@@ -55,6 +56,6 @@ if (mode !== 'acts') {
     ownPort: await reaches({ port: places.port, host: '127.0.0.1' }),
     internet: await reaches({ port: 443, host: '1.1.1.1' }),
     nameLookup: await new Promise((done) => lookup('example.com', (error) => done(!error))),
-    windowsByItsAddress: host ? await reaches({ port: 4555, host }) : false,
+    windowsByItsAddress: (await Promise.all([...new Set([host, ...places.windows])].filter(Boolean).map((address) => reaches({ port: 4555, host: address })))).includes(true),
   }));
 }
