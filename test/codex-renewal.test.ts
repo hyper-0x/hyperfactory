@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { describe, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { renewCodex, type Renewal } from '../src/connections/codex-renewal.ts';
-import { cleanup, eventually, linux, node, put, tempDir } from './helpers.ts';
+import { cleanup, eventually, linux, mac, node, put, tempDir } from './helpers.ts';
 import { workshop, type Behaviour } from './tools.ts';
 
 const signInFile = '.codex/auth.json';
@@ -35,7 +35,7 @@ const alive = (pid: number) => {
   }
 };
 
-describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, () => {
+describe('letting codex renew its sign-in', { skip: !linux && !mac && 'macOS and Linux only' }, () => {
   test('codex is asked, never told to renew, with nothing of its own to start', async (t) => {
     const w = shop(t);
     const before = w.inode();
@@ -134,7 +134,7 @@ describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, ()
     assert.deepEqual(w.order(), ['start', 'end', 'start', 'end', 'start', 'end'], 'never two at once');
 
     const lock = join(w.home, '.cache/hyperfactory/codex-renewal.lock');
-    const other = spawn('/usr/bin/flock', [lock, 'sh', '-c', 'echo held; exec sleep 60'], { detached: true, stdio: ['ignore', 'pipe', 'inherit'] });
+    const other = spawn(mac ? '/usr/bin/lockf' : '/usr/bin/flock', [...(mac ? ['-k'] : []), lock, 'sh', '-c', 'echo held; exec sleep 60'], { detached: true, stdio: ['ignore', 'pipe', 'inherit'] });
     const ended = once(other, 'exit');
     const release = async () => {
       try { process.kill(-other.pid!, 'SIGKILL'); } catch {}
@@ -175,7 +175,7 @@ describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, ()
   test('a process that codex starts and leaves does not keep the lock', async (t) => {
     const w = shop(t);
     const folder = tempDir(t);
-    put(folder, { codex: `#!/bin/sh\nsetsid sleep 60 >/dev/null 2>&1 </dev/null &\necho $! >> ${folder}/left\n# Time to leave the group, which is ended with it.\nsleep 0.5\n` });
+    put(folder, { codex: `#!/bin/sh\nperl -e 'use POSIX; POSIX::setsid(); exec "sleep", 60' >/dev/null 2>&1 </dev/null &\necho $! >> ${folder}/left\n# Time to leave the group, which is ended with it.\nsleep 0.5\n` });
     chmodSync(join(folder, 'codex'), 0o755);
     const left = () => readFileSync(join(folder, 'left'), 'utf8').split('\n').filter(Boolean).map(Number);
     cleanup(t, () => { for (const pid of left()) if (alive(pid)) process.kill(pid, 'SIGKILL'); });

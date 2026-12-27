@@ -193,9 +193,9 @@ export function workshop(t: TestContext, options: { tools?: string[]; keychain?:
   return {
     bin, home, dataDir, work, side, keychain, security, saved, connections, connect, behave, env, log, run, worker,
     choose: (tool: Selection['tool'], changes: Partial<Selection> = {}) => {
-      // Linux: codex with its own sign-in has to have the file, which is renewed before each stage.
+      // Codex with its own sign-in has to have the file, which is renewed before each stage.
       const signIn = join(process.env.CODEX_HOME || join(home, '.codex'), 'auth.json');
-      if (!mac && tool === 'codex' && (changes.auth ?? 'own') === 'own' && !existsSync(signIn)) put(home, { '.codex/auth.json': 'SIGN-IN' });
+      if (tool === 'codex' && (changes.auth ?? 'own') === 'own' && !existsSync(signIn)) put(home, { '.codex/auth.json': 'SIGN-IN' });
       return connections.select({ tool, auth: 'own', provider: null, model: null, ...changes });
     },
     withKey: (tool: Selection['tool'], provider: ProviderId, model: string | null = 'm') => connections.select({ tool, auth: 'key', provider, model }),

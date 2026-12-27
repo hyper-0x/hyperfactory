@@ -86,20 +86,6 @@ function quote(path: string): string {
   return `"${path.replace(/[\\"]/g, '\\$&')}"`;
 }
 
-// The builder of the profile for one file that its owner rewrites by renaming a temporary file over it.
-// Nothing but a plain file may be put there: a link would lead the owner's next write somewhere else.
-function replaceableFile(path: string): string[] {
-  const file = `(literal ${quote(path)})`;
-  // `.auth-*` directly beside it, not deeper. A quote would end the regex early.
-  const folder = dirname(path).replace(/[.^$*+?()[\]{}|\\]/g, '\\$&');
-  if (folder.includes('"')) throw new Error(`a sign-in folder cannot have a quote in its name: ${dirname(path)}`);
-  const temporary = `(regex #"^${folder}/\\.auth-[^/]*$")`;
-  return [
-    `(allow file-read* file-write* ${file} ${temporary})`,
-    `(deny file-write-create (require-all (require-not (vnode-type REGULAR-FILE)) (require-any ${file} ${temporary})))`,
-  ];
-}
-
 /** The folders above `path`: the way to it has to be looked up even where nothing else may be read. */
 function above(path: string): string[] {
   const parent = dirname(path);
@@ -109,16 +95,15 @@ function above(path: string): string[] {
 /**
  * The command to run instead of `command`. `writable` folders must exist; they can be read too, even
  * where reading is otherwise denied. Without `network` there is none. With it the command is an agent,
- * which reads nothing in the home folder or the `closed` folders but `writable`, `readable` and `replaceable` (a sign-in file
- * that is rewritten in place of itself).
+ * which reads nothing in the home folder or the `closed` folders but `writable`, `readable` and each `shown` file `from`.
  * Nothing in a `hidden` folder can be read or started but what `writable` and `readable` name. Each must be there.
  * An agent on Linux has its way out only when whoever runs the command serves it (`link: serveInternet`); there
- * `loopbackPort` needs no opening, and no `replaceable` file is possible; instead each `shown` file `from` is
- * read, and only read, at `at`, a file that is there in a writable folder.
+ * `loopbackPort` needs no opening, and a `shown` file is read, and only read, at `at`, a file that is there in a
+ * writable folder. On macOS `at` is the caller's link to it.
  */
 export function sandboxed(
   command: string[],
-  options: { writable: string[]; network?: 'internet'; loopbackPort?: number; readable?: string[]; replaceable?: string[]; shown?: { from: string; at: string }[]; closed?: string[]; hidden?: string[] },
+  options: { writable: string[]; network?: 'internet'; loopbackPort?: number; readable?: string[]; shown?: { from: string; at: string }[]; closed?: string[]; hidden?: string[] },
 ): string[] {
   const moved = movedSecrets();
   // Both spellings: a secret folder may itself be a link to somewhere else.
@@ -126,8 +111,6 @@ export function sandboxed(
   if (process.platform === 'linux') {
     const places = { paths: secrets, moved: moved.map(([base]) => base) };
     if (!options.network) return linuxSandbox(command, options, places);
-    // A file shown alone cannot be replaced by renaming another over it, and that is how it is renewed.
-    if (options.replaceable?.length) throw new Error('a sign-in file cannot be renewed inside the sandbox on Linux yet: use an API key');
     return linuxSandbox([process.execPath, RELAY, String(PROXY_PORT), ...command], {
       writable: options.writable,
       readable: [...(options.readable ?? []), RELAY],
@@ -140,13 +123,12 @@ export function sandboxed(
   // Seatbelt matches real paths (/tmp is /private/tmp).
   const roots = options.writable.map((path) => quote(realpathSync.native(path)));
   // Both spellings: what is named may be a link.
-  const readable = [...new Set((options.readable ?? []).flatMap((path) => [path, real(path)]))];
-  const replaceable = options.replaceable ?? [];
+  const readable = [...new Set([...(options.readable ?? []), ...(options.shown ?? []).map((one) => one.from)].flatMap((path) => [path, real(path)]))];
   const agent = options.network === 'internet';
   // No `real` here: a folder that cannot be named must not stay open.
   const hidden = (options.hidden ?? []).map((path) => quote(realpathSync.native(path)));
   const ways = agent || hidden.length
-    ? [...options.writable.map((path) => realpathSync.native(path)), ...readable, ...replaceable].flatMap(above)
+    ? [...options.writable.map((path) => realpathSync.native(path)), ...readable].flatMap(above)
     : [];
   const profile = [
     '(version 1)',
@@ -175,7 +157,6 @@ export function sandboxed(
     ...readable.map((path) => `(allow file-read* (subpath ${quote(path)}))`),
     // A copy of ours may be inside a hidden folder.
     ...(hidden.length ? roots.map((root) => `(allow process-exec* (subpath ${root}))`) : []),
-    ...replaceable.flatMap(replaceableFile),
     ...roots.map((root) => `(allow file-read* file-write* (subpath ${root}))`),
     // Later rules win: a root cannot be renamed, removed or replaced.
     ...roots.map((root) => `(deny file-write-unlink (literal ${root}))`),

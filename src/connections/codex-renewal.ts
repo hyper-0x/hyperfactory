@@ -1,8 +1,8 @@
 /**
- * Linux, codex with its own sign-in (SPEC.md, "Linux, what differs"). Codex renews by renaming a new auth.json
- * over the old one, which a file shown alone in the sandbox does not allow, and it drops the new token when saving
- * fails: the user would be signed out for good. So before each stage the user's own codex, outside, is given the
- * chance to renew; inside, the file is only read.
+ * Codex with its own sign-in (SPEC.md, "Codex's sign-in"). Codex renews by renaming a new auth.json over the old
+ * one, and it loses the new token when it cannot save it or is ended half way: the user is then signed out for
+ * good. So inside a stage the file is only read, and before each stage the user's own codex, outside, is given
+ * the chance to renew.
  *
  * A renewal token works once. So codex is not told to renew: it does so when it would at its own next start. It is
  * never cut while it may be renewing, one runs at a time, and it is not started when it could not save.
@@ -26,8 +26,11 @@ const GRACE_MS = 60_000;
 const WAIT_MS = 240_000;
 const ROOM = 10_000_000;
 
-const FLOCK = '/usr/bin/flock';
-// flock's own exit code when another holds the lock; codex has no such code.
+// The system's program that runs another under a lock, and gives 75 when another holds it. The lock is held by
+// this program, which waits for codex: nothing codex starts and leaves can hold on to it.
+const LOCK = process.platform === 'darwin'
+  ? ['/usr/bin/lockf', '-k', '-s', '-t', '0']
+  : ['/usr/bin/flock', '--close', '--nonblock', '--conflict-exit-code', '75'];
 const BUSY = 75;
 
 // app-server reads the user's settings. These keep it from starting or sending more than the renewal needs; what
@@ -50,8 +53,8 @@ const MISSING = 'Codex has no sign-in file (auth.json), which the sandbox needs:
 const NOT_PLAIN = 'The sign-in file of Codex (auth.json) does not lead to a plain file of yours, so Codex was not run.';
 const CANNOT_SAVE = 'Codex could not save a new sign-in, so it was not started and nothing was sent. Its auth.json must be a file with one name that you can write, in a folder you can write, on a disk with free space, and its lock files auth.lock and auth.json.lock, where they are there, must be yours and writable (one left by "sudo codex" is not).';
 const STOPPED = 'Codex did not finish renewing its sign-in and was stopped, so it was not run. Check the connection and try again; if Codex then asks you to sign in, sign in again under Connections.';
-const NO_FLOCK = `Codex's sign-in is renewed with the program ${FLOCK} (util-linux), which could not be started, so Codex was not run.`;
-const API_KEY = 'Codex is signed in with an API key of its own, which is not used on Linux. Save that key in Hyperfactory under Connections and choose API key.';
+const NO_LOCK = `Codex's sign-in is renewed with the program ${LOCK[0]}, which could not be started, so Codex was not run.`;
+const API_KEY = 'Codex is signed in with an API key of its own, which is not used. Save that key in Hyperfactory under Connections and choose API key.';
 const STUCK = (lock: string) => `Codex was not run: another codex that renews its sign-in has not ended for 4 minutes and holds ${lock}. End that "codex app-server" process, or restart the computer, then try again.`;
 
 /** Why codex must not be started to renew, or null. Only looks at the file, never into it. */
@@ -90,11 +93,10 @@ function unfit(codexHome: string, room: number): string | null {
  * also when this service is gone. Its answer may name the account, so nothing of it is kept. Not ended when the
  * stage is cancelled.
  */
-function ask(lock: string, { program, env, cwd, within = WITHIN_MS, grace = GRACE_MS }: Renewal): Promise<'ended' | 'busy' | 'stopped' | 'no-flock'> {
+function ask(lock: string, { program, env, cwd, within = WITHIN_MS, grace = GRACE_MS }: Renewal): Promise<'ended' | 'busy' | 'stopped' | 'no-lock'> {
   return new Promise((done) => {
-    // --close: the lock stays with flock, which waits for codex, so nothing codex starts can hold on to it.
     // A group of its own: a Ctrl-C meant for the service does not reach it half way.
-    const child = spawn(FLOCK, ['--close', '--nonblock', '--conflict-exit-code', String(BUSY), lock, program, 'app-server', ...SWITCHES.flatMap((setting) => ['-c', setting])], {
+    const child = spawn(LOCK[0]!, [...LOCK.slice(1), lock, program, 'app-server', ...SWITCHES.flatMap((setting) => ['-c', setting])], {
       cwd,
       env: { ...env, CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1' },
       detached: true,
@@ -115,13 +117,13 @@ function ask(lock: string, { program, env, cwd, within = WITHIN_MS, grace = GRAC
         kill();
       }, grace);
     }, within);
-    const end = (how: 'ended' | 'busy' | 'stopped' | 'no-flock') => {
+    const end = (how: 'ended' | 'busy' | 'stopped' | 'no-lock') => {
       clearTimeout(timer);
       kill();
       child.stdout.destroy();
       done(how);
     };
-    child.once('error', () => end('no-flock'));
+    child.once('error', () => end('no-lock'));
     child.once('exit', (code) => end(stopped ? 'stopped' : code === BUSY ? 'busy' : 'ended'));
     child.stdin.on('error', () => {});
     createInterface(child.stdout).on('line', (line) => {
@@ -175,7 +177,7 @@ export async function renewCodex(renewal: Renewal): Promise<string | null> {
     if (why) return why;
     const how = await ask(lock, renewal);
     if (how === 'stopped') return STOPPED;
-    if (how === 'no-flock') return NO_FLOCK;
+    if (how === 'no-lock') return NO_LOCK;
     // The stage is shown the file: it has to be there still.
     if (how === 'ended') return unfit(codexHome, 0);
     if (performance.now() - since >= wait) return STUCK(lock);

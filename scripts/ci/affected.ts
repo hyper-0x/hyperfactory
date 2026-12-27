@@ -18,7 +18,7 @@ export const SANDBOX = [
   'test/attacks-linux.test.ts',
   'test/claude-sign-in.test.ts',
   'test/claude-worker.test.ts',
-  'test/connections-linux.test.ts',
+  'test/codex-sign-in.test.ts',
   'test/connections-server.test.ts',
   'test/connections.test.ts',
   'test/desktop-linux.test.ts',

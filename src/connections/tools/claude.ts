@@ -93,7 +93,6 @@ export const claude: ToolAdapter = {
       ],
       env: {},
       files: {},
-      signInFiles: [],
     };
   },
 

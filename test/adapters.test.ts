@@ -67,9 +67,9 @@ describe('command lines', () => {
     const cases: [ToolAdapter, ProviderId][] = [[codex, 'openai'], ...[opencode, pi].flatMap((tool) => (['anthropic', 'openai', 'openrouter'] as const).map((p): [ToolAdapter, ProviderId] => [tool, p]))];
     for (const [tool, provider] of cases) for (const mode of ['build', 'review'] as const) {
       const call = tool.prepare(options({ mode, provider, key: 'KEYKEYKEY', model: 'm' }));
-      assert.ok(!JSON.stringify([call.command, call.files, call.signInFiles]).includes('KEYKEYKEY'), tool.id);
+      assert.ok(!JSON.stringify([call.command, call.files, call.shown ?? []]).includes('KEYKEYKEY'), tool.id);
       assert.equal(Object.values(call.env).filter((value) => value.includes('KEYKEYKEY')).length, 1, tool.id);
-      assert.deepEqual(call.signInFiles, [], `${tool.id}: no own sign-in beside a key`);
+      assert.deepEqual(call.shown ?? [], [], `${tool.id}: no own sign-in beside a key`);
       assert.ok(Object.values(call.env).some((value) => value.startsWith('/state/s1')), `${tool.id}: its own state folder`);
     }
   });
@@ -79,7 +79,7 @@ describe('command lines', () => {
       const call = tool.prepare(options());
       // Linux sends codex's renewing to an address that refuses; a variable with a key or a token there is none.
       assert.deepEqual(Object.keys(call.env).filter((name) => /KEY|TOKEN/.test(name) && !name.endsWith('_URL_OVERRIDE')), [], tool.id);
-      for (const { file } of [...call.signInFiles, ...(call.shown ?? [])]) assert.match(file, own[tool.id]);
+      for (const { file } of call.shown ?? []) assert.match(file, own[tool.id]);
     }
     assert.deepEqual(tools.map((tool) => tool.signInArgs), [['auth', 'login'], ['login'], null, null]);
   });
@@ -191,12 +191,4 @@ describe('reading what a tool printed', () => {
     assert.equal(codex.status!.read(null, '', '').signIn, 'unknown');
     for (const tool of [opencode, pi]) assert.ok(tool.note);
   });
-});
-
-test('codex: the second lock is beside the real sign-in file, under the name codex gives it', { skip: !mac && 'Linux renews outside the sandbox: inside there are no lock files to open' }, (t) => {
-  const home = realpathSync(tempDir(t));
-  put(home, { 'kept/codex-auth': '', '.codex/config.toml': '' });
-  symlinkSync(join(home, 'kept/codex-auth'), join(home, '.codex/auth.json'));
-  const { signInFiles } = codex.prepare({ mode: 'build', model: null, provider: null, key: null, stateDir: '/s', home, worktree: '/w', marker: 'm', program: 'codex', port: null });
-  assert.deepEqual(signInFiles.map(({ file }) => file.slice(home.length)), ['/kept/codex-auth', '/.codex/auth.lock', '/kept/codex-auth.json.lock']);
 });

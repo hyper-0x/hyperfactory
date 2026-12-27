@@ -102,6 +102,7 @@ export function connectedWorker(deps: {
     if (!path) return stop(`${tool.name} was not found. Install it, or choose another tool, on the Connections screen.`);
     use.version = await version(tool, path, places, signal);
 
+    if (provider === null && tool.tested && use.version === null) return stop(`${tool.name} did not say its version, so it was not run. Try again.`);
     if (provider === null && tool.tested && !tool.tested(use.version)) {
       return stop(`Hyperfactory uses ${tool.name} ${tool.install!.version} for your sign-in. Install it on the Connections screen; your own ${tool.name} stays as it is.`);
     }
@@ -150,15 +151,16 @@ export function connectedWorker(deps: {
         // The tool's home is new with every stage: nothing it writes there reaches the user or a later stage.
         env.HOME = join(stateDir, 'home');
         mkdirSync(env.HOME);
-        for (const { at, file } of call.signInFiles) symlinkSync(file, join(stateDir, at));
         const shown = (call.shown ?? []).map(({ at, file }) => ({ from: file, at: join(stateDir, at) }));
-        // The place a file is shown at has to be there.
-        for (const { at } of shown) writeFileSync(at, '', { flag: 'wx' });
+        // On Linux the file is shown at a place that has to be there; on macOS a link leads to it.
+        for (const { from, at } of shown) {
+          if (LINUX) writeFileSync(at, '', { flag: 'wx' });
+          else symlinkSync(from, at);
+        }
         command = sandboxed(command, {
           writable: [...(mode === 'build' ? [worktreePath] : []), stateDir],
           // The factory's repository, which the copy's git reads; the rest of the data folder stays closed.
           readable: [worktreePath, ...(gitDir ? [dirname(dirname(gitDir))] : []), ...programFolders([path, process.execPath], realpathSync.native(homedir()))],
-          replaceable: call.signInFiles.map((signIn) => signIn.file),
           shown,
           closed: [places.dataDir],
           network: 'internet',

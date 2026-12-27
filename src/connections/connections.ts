@@ -124,7 +124,7 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
       : [null, { signIn: tool.status ? 'unknown' : 'not-needed', billing: 'unknown' } satisfies Sign];
     const missing = tool.install ? 'Not installed.' : `Not installed. Get ${tool.name} from its maker.`;
     const offered = Boolean(tool.install) && (await wanting(tool, path, found));
-    const other = path && offered ? `Hyperfactory uses ${tool.name} ${tool.install!.version} for your sign-in. Install it here; your own ${tool.name} stays as it is.` : null;
+    const other = path && offered ? (found === null ? `${tool.name} did not say its version.` : `Hyperfactory uses ${tool.name} ${tool.install!.version} for your sign-in. Install it here; your own ${tool.name} stays as it is.`) : null;
     return {
       id: tool.id,
       name: tool.name,

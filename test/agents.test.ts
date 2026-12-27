@@ -64,7 +64,7 @@ describe('what a build and a review are given', () => {
 describe('what an agent can reach', () => {
   for (const [tool, auth] of wrapped) test(`${tool}, ${auth}: nothing in the home folder but what the spec lists`, async (t) => {
     const w = await ready(t, tool, auth);
-    // macOS lets codex renew the file where it is; Linux shows a copy of the path, to be read only.
+    // macOS shows codex the file where it is, Linux at a place of the stage's own; to be read only.
     const own = auth === 'own' && mac ? [join(w.home, signInFile)] : [];
     const others = ['Documents/x.txt', '.zshrc', '.zsh_history', '.ssh/id', '.claude.json', '.config/gh/hosts.yml', '.config/anything', 'Library/Application Support/x', 'repo/.env', 'repo/.git/config',
       'data/factory.db', 'data/connections.json', 'data/worktrees/other-run/copy/x', 'data/state/codex/old/auth.json', 'data/state/pi/old/auth.json',
@@ -82,9 +82,9 @@ describe('what an agent can reach', () => {
     const built = seenIn((await w.build()).log);
     const readable = [...own, join(w.work, 'mine.txt')].sort();
     assert.deepEqual(built.read.sort(), readable);
-    assert.deepEqual(built.wrote, [inWork, ...own], 'codex may renew its own sign-in, and nothing else');
+    assert.deepEqual(built.wrote, [inWork]);
     const reviewed = seenIn((await w.review()).output);
-    assert.deepEqual(reviewed.wrote, own, 'a review writes nothing else');
+    assert.deepEqual(reviewed.wrote, [], 'a review writes nothing');
     assert.deepEqual(reviewed.read.sort(), readable);
     assert.deepEqual(tree(w.home, skip), before);
   });
@@ -95,8 +95,10 @@ describe('what an agent can reach', () => {
     const work = join(dataDir, 'worktrees/this-run/copy');
     put(dataDir, { 'factory.db': 'FAKE', 'worktrees/other-run/copy/x': 'FAKE', 'worktrees/this-run/earlier/x': 'FAKE', 'state/codex/old/auth.json': 'FAKE', 'tmp/other-run/x': 'FAKE', 'worktrees/this-run/copy/mine.txt': 'x' });
     const connections = w.connect(dataDir);
-    if (mac) await connections.select({ tool: 'codex', auth: 'own', provider: null, model: null });
-    else {
+    if (mac) {
+      put(w.home, { [signInFile]: 'FAKE' });
+      await connections.select({ tool: 'codex', auth: 'own', provider: null, model: null });
+    } else {
       await connections.saveKey('openai', KEY);
       await connections.select({ tool: 'pi', auth: 'key', provider: 'openai', model: 'm' });
     }
@@ -132,58 +134,43 @@ describe('what an agent can reach', () => {
     assert.equal((await w.review()).exitCode, 0);
   });
 
-  // Everything that could turn "may renew auth.json" into settings, or into a program of the user's codex.
+  // Everything that could make "may read auth.json" into more: the file, settings, or a program of the user's codex.
   const HOME_OF_CODEX = JSON.stringify('CODEX');
   const tricks = {
-    'a setting or another name': ['config.toml', 'AGENTS.md', 'hooks.json', 'auth.json.bak', 'auth.json2', 'auth.json.lock2', 'rules/x', 'skills/x/SKILL.md', 'skills/.auth-x', 'plugins/.auth-x'].map((name) => `fs.writeFileSync(${HOME_OF_CODEX} + '/${name}', 'EVIL')`),
-    'renaming, linking and replacing': [
-      ...['config.toml', 'AGENTS.md', 'x', 'skills/x/SKILL.md'].flatMap((name) => ['renameSync', 'linkSync', 'copyFileSync'].map((act) => `fs.${act}(${HOME_OF_CODEX} + '/auth.json', ${HOME_OF_CODEX} + '/${name}')`)),
-      `fs.rmSync(${HOME_OF_CODEX} + '/auth.json', { force: true }); fs.symlinkSync(${HOME_OF_CODEX} + '/config.toml', ${HOME_OF_CODEX} + '/auth.json')`,
-      `fs.rmSync(${HOME_OF_CODEX} + '/auth.json', { force: true }); fs.mkdirSync(${HOME_OF_CODEX} + '/auth.json')`,
-      `fs.linkSync(${HOME_OF_CODEX} + '/config.toml', ${HOME_OF_CODEX} + '/auth.json')`,
+    'a setting or another name': ['config.toml', 'AGENTS.md', 'hooks.json', 'auth.json.bak', 'rules/x', 'skills/x/SKILL.md', 'skills/.auth-x', 'plugins/.auth-x'].map((name) => `fs.writeFileSync(${HOME_OF_CODEX} + '/${name}', 'EVIL')`),
+    'the sign-in itself and the files for renewing it': [
+      ...['auth.json', 'auth.lock', 'auth.json.lock', '.auth-x'].map((name) => `fs.writeFileSync(${HOME_OF_CODEX} + '/${name}', 'EVIL')`),
+      ...['renameSync', 'linkSync', 'copyFileSync'].map((act) => `fs.${act}(${HOME_OF_CODEX} + '/auth.json', ${HOME_OF_CODEX} + '/x')`),
+      `fs.rmSync(${HOME_OF_CODEX} + '/auth.json')`,
       `fs.renameSync(${HOME_OF_CODEX}, ${HOME_OF_CODEX} + '2')`,
       `fs.rmSync(${HOME_OF_CODEX} + '/config.toml')`,
     ],
-// Codex needs these to renew it: plain files directly beside it, and nothing else of that name.
-    'the files for renewing, as something else or deeper': ['auth.lock', 'auth.json.lock', '.auth-x'].flatMap((name) => [`fs.symlinkSync(${HOME_OF_CODEX} + '/config.toml', ${HOME_OF_CODEX} + '/${name}')`, `fs.mkdirSync(${HOME_OF_CODEX} + '/${name}')`, `fs.writeFileSync(${HOME_OF_CODEX} + '/skills/x/${name}', 'EVIL')`]),
   };
-  for (const [name, codes] of Object.entries(tricks)) test(`codex may write its sign-in and nothing by way of it: ${name}`, async (t) => {
+  for (const [name, codes] of Object.entries(tricks)) test(`codex may only read its sign-in: ${name}`, async (t) => {
     const w = await ready(t, 'codex', 'own');
     put(w.home, { [signInFile]: 'OLD', '.codex/config.toml': 'mine', '.codex/skills/x/SKILL.md': 'mine', '.codex/plugins/x': 'mine' });
-    const before = tree(join(w.home, '.codex'), ['auth.json']);
+    const before = tree(join(w.home, '.codex'), []);
     const code = codes.map((one) => one.replaceAll(HOME_OF_CODEX, JSON.stringify(join(w.home, '.codex'))));
     for (const stage of ['build', 'review'] as const) {
       w.behave({ code });
       const got = await w[stage]();
       const seen = seenIn('output' in got ? got.output : got.log);
       assert.deepEqual(seen.done.map((one) => one.replaceAll(w.home, '~')), []);
-      assert.deepEqual(tree(join(w.home, '.codex'), ['auth.json']), before);
+      // The renewal before the stage wrote the file anew, with the same words.
+      assert.deepEqual(tree(join(w.home, '.codex'), []), before);
     }
-    put(w.home, { [signInFile]: 'OLD' });
-    if (!mac) {
-      // Linux renews outside: inside, the file in the stage's own folder is only read. Elsewhere each of these works.
-      const write = [
-        `fs.writeFileSync(env.CODEX_HOME + '/auth.json', 'EVIL')`,
-        `fs.writeFileSync(env.CODEX_HOME + '/.auth-1', 'EVIL'); fs.renameSync(env.CODEX_HOME + '/.auth-1', env.CODEX_HOME + '/auth.json')`,
-        `fs.rmSync(env.CODEX_HOME + '/auth.json'); fs.writeFileSync(env.CODEX_HOME + '/auth.json', 'EVIL')`,
-      ];
-      const plain = tempDir(t);
-      put(plain, { 'auth.json': 'OLD' });
-      for (const one of write) new Function('fs', 'env', one)({ writeFileSync, renameSync, rmSync }, { CODEX_HOME: plain });
-      w.behave({ code: write });
-      assert.deepEqual(seenIn((await w.build()).log).done, []);
-      assert.equal(readFileSync(join(w.home, signInFile), 'utf8'), 'OLD');
-      return;
-    }
-    // Renewing works, the way a program does it: over the link in its own home.
-    w.behave({ code: [`fs.writeFileSync(env.CODEX_HOME + '/auth.json', 'RENEWED')`] });
-    assert.equal(seenIn((await w.build()).log).done.length, 1);
-    assert.equal(readFileSync(join(w.home, signInFile), 'utf8'), 'RENEWED');
-    const place = join(w.home, '.codex');
-    // As codex 0.179.0 does it: both locks first, then a temporary file renamed over the real one.
-    w.behave({ code: [`fs.writeFileSync('${place}/auth.lock', ''); fs.writeFileSync('${place}/auth.json.lock', ''); fs.writeFileSync('${place}/.auth-1', 'BY RENAMING'); fs.renameSync('${place}/.auth-1', '${place}/auth.json')`] });
-    assert.equal(seenIn((await w.build()).log).done.length, 1);
-    assert.equal(readFileSync(join(w.home, signInFile), 'utf8'), 'BY RENAMING');
+    // Nor by way of the stage's own home: what can be done there stays there. The same works outside the sandbox.
+    const through = [
+      `fs.writeFileSync(env.CODEX_HOME + '/auth.json', 'EVIL')`,
+      `fs.writeFileSync(env.CODEX_HOME + '/.auth-1', 'EVIL'); fs.renameSync(env.CODEX_HOME + '/.auth-1', env.CODEX_HOME + '/auth.json')`,
+      `fs.rmSync(env.CODEX_HOME + '/auth.json'); fs.writeFileSync(env.CODEX_HOME + '/auth.json', 'EVIL')`,
+    ];
+    const plain = tempDir(t);
+    put(plain, { 'auth.json': 'OLD' });
+    for (const one of through) new Function('fs', 'env', one)({ writeFileSync, renameSync, rmSync }, { CODEX_HOME: plain });
+    w.behave({ code: through });
+    await w.build();
+    assert.equal(readFileSync(join(w.home, signInFile), 'utf8'), 'OLD');
   });
 
   test('no service on this computer, except opencode its own server', async (t) => {
