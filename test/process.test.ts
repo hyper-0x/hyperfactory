@@ -162,3 +162,15 @@ describe('SIGKILL of the factory', () => {
     await killed(t, startFactory(t, { config: {}, claude }), word, 2);
   });
 });
+
+test('a process that got away with the sign\'s descriptor does not hold up the end', async (t) => {
+  const holder = `const c = require('node:child_process').spawn('sleep', ['60'], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ignore', 'ignore', 'ignore', 6] }); c.unref(); console.log(c.pid);`;
+  const before = performance.now();
+  const result = await run([process.execPath, '-e', holder], { cwd: tempDir(t), sign: true, keepStdout: true });
+  const took = performance.now() - before;
+  const pid = Number(result.stdout);
+  assert.ok(pid > 1, result.log);
+  cleanup(t, () => { try { process.kill(pid, 'SIGKILL'); } catch {} });
+  assert.doesNotThrow(() => process.kill(pid, 0), 'it still holds it');
+  assert.ok(took < 30_000, `${took} ms`);
+});

@@ -11,6 +11,8 @@ export const LOG_LIMIT = 8000;
 /** Far below what one string can hold, so that no output can end this process. */
 const STDOUT_LIMIT = 50_000_000;
 const KILL_AFTER_MS = 2000;
+/** The descriptor on which a Linux sandbox says that it is made and its command is about to start. */
+export const SIGN_FD = 6;
 
 export interface ProcessResult {
   /** null: it could not be started, or was killed. */
@@ -21,6 +23,8 @@ export interface ProcessResult {
   log: string;
   /** Stdout went over `maxStdout` and the group was killed. */
   overflow: boolean;
+  /** With `sign`: something was written to SIGN_FD. */
+  started?: boolean;
 }
 
 export interface ProcessOptions {
@@ -36,6 +40,8 @@ export interface ProcessOptions {
   maxStdout?: number;
   /** Gets a socket whose other end is the child's descriptor 5 (internet.ts, relay.ts). It is closed when the child ends. */
   link?: (socket: Duplex) => void;
+  /** Listens on SIGN_FD. */
+  sign?: boolean;
 }
 
 // Live process groups, mirrored to a helper that kills them if this process dies, even by SIGKILL.
@@ -90,8 +96,10 @@ export function run(command: string[], options: ProcessOptions): Promise<Process
     try {
       const [program = '', ...args] = command;
       // 'pipe' is a pair of stream sockets. 3 and 4 are the Linux sandbox's own.
-      const stdio = ['pipe', 'pipe', 'pipe', ...(options.link ? ['ignore' as const, 'ignore' as const, 'pipe' as const] : [])] as const;
-      child = spawn(program, args, { cwd, detached: true, env: options.replaceEnv ?? { ...env, ...options.env }, stdio: [...stdio] }) as ChildProcessWithoutNullStreams;
+      const stdio: ('pipe' | 'ignore')[] = ['pipe', 'pipe', 'pipe'];
+      if (options.link || options.sign) stdio.push('ignore', 'ignore', options.link ? 'pipe' : 'ignore');
+      if (options.sign) stdio.push('pipe');
+      child = spawn(program, args, { cwd, detached: true, env: options.replaceEnv ?? { ...env, ...options.env }, stdio }) as ChildProcessWithoutNullStreams;
     } catch (error) {
       return fail(error);
     }
@@ -99,6 +107,9 @@ export function run(command: string[], options: ProcessOptions): Promise<Process
     if (pid !== undefined) watch(pid);
     const link = options.link && ((child.stdio as unknown[])[5] as Duplex | undefined);
     if (link) options.link!(link);
+    let started = false;
+    const sign = options.sign ? ((child.stdio as unknown[])[SIGN_FD] as Duplex | undefined) : undefined;
+    sign?.on('data', () => (started = true)).on('error', () => {});
     // Linux: a sandbox is a group of its own. Looked up while the way to it, through its parent, is still there.
     const inside: Process[] = [];
     const kill = (name: NodeJS.Signals | 0): boolean => {
@@ -151,6 +162,7 @@ export function run(command: string[], options: ProcessOptions): Promise<Process
       drainTimer = setTimeout(() => {
         child.stdout.destroy();
         child.stderr.destroy();
+        sign?.destroy();
       }, KILL_AFTER_MS + 1000);
     });
     child.on('close', async (code) => {
@@ -163,7 +175,7 @@ export function run(command: string[], options: ProcessOptions): Promise<Process
       clearTimeout(killTimer);
       if (pid !== undefined) unwatch(pid);
       if (overflow) add(`\nstopped: more than ${maxStdout} characters of output`);
-      resolve({ exitCode: spawnFailed || killed || overflow ? null : code, stdout, log, overflow });
+      resolve({ exitCode: spawnFailed || killed || overflow ? null : code, stdout, log, overflow, ...(options.sign ? { started } : {}) });
     });
   });
 }

@@ -31,6 +31,7 @@ export const SANDBOX = [
   'test/internet-linux.test.ts',
   'test/key-rule.test.ts',
   'test/main.test.ts',
+  'test/mounts-linux.test.ts',
   'test/prepare.test.ts',
   'test/paperclip.test.ts',
   'test/process.test.ts',

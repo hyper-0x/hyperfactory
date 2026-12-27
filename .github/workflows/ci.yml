@@ -140,6 +140,11 @@ jobs:
         env:
           FACTORY_TEST_THROWAWAY: 1
         run: node --test --test-name-pattern='crontab|crash' test/attacks-linux.test.ts
+      # Alone too: it mounts and takes away a folder over and over.
+      - if: contains(needs.decide.outputs.sandbox_tests, 'mounts-linux')
+        env:
+          FACTORY_TEST_THROWAWAY: 1
+        run: node --test --test-name-pattern='comes and goes' test/mounts-linux.test.ts
 
   # Codex's sign-in on macOS: the lock, the sandbox, and what the real codex does.
   codex-mac:

@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { SIGN_FD } from './process.ts';
 
 export const BWRAP = '/usr/bin/bwrap';
 // The Linux package's own way to it: its AppArmor profile is attached to this path (scripts/package/apparmor).
@@ -144,6 +145,8 @@ export const mounted = (): Mount[] => readFileSync('/proc/self/mountinfo', 'utf8
   return { device, root, at, type: fields[fields.indexOf('-', 6) + 1] ?? '' };
 });
 
+export const isMounted = (path: string) => mounted().some((mount) => mount.at === path);
+
 /** Other places where the same folder, or a part of it, is mounted. */
 function elsewhere(home: string, mounts: Mount[]): string[] {
   const own = mounts.filter((mount) => within(home, mount.at)).sort((a, b) => a.at.length - b.at.length).at(-1);
@@ -239,7 +242,8 @@ const PRLIMIT = '/usr/bin/prlimit';
 const CRASHES = [PRLIMIT, '--core=1:1'];
 /** Then it cannot be made 1. No crash file is written; for crash programs see linuxCannot. */
 const crashesOff = () => /^Max core file size +\S+ +0 /m.test(readFileSync('/proc/self/limits', 'utf8'));
-const FIRST = `${NICE} -n 0 "$@"; exit $?`;
+// Before the command it says that the sandbox is made (sweep.ts), and the command does not get the way to say it.
+const FIRST = `{ printf . >&${SIGN_FD}; } 2>/dev/null; exec ${SIGN_FD}>&-; ${NICE} -n 0 "$@"; exit $?`;
 
 export function linuxSandbox(command: string[], places: Places, secrets: Secrets): string[] {
   version ??= bwrapVersion();
