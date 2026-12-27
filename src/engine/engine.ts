@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { parseReview } from '../core/guards.ts';
+import { cut, parseReview, REASON_LIMIT as KEPT_REASON } from '../core/guards.ts';
 import { transition } from '../core/machine.ts';
 import { ACTIVE_STATES, TERMINAL_STATES } from '../contract.ts';
 import type { Actor, CheckResult, Engine, FactoryConfig, HumanAction, PinnedWorker, Run, RunEvent, Store, TransitionResult, Worker } from '../contract.ts';
@@ -265,7 +265,7 @@ export function createEngine(options: {
     if (failure !== undefined || !event) {
       // git may have made the branch before it failed or was stopped.
       if (run.state === 'PUBLISHING' && (await lookUp(run.id).catch(() => undefined)) === 'published') return true;
-      event = { type: 'failed', actor: SYSTEM, attempt: run.attempt, reason: failure ?? 'stage gave no result' };
+      event = { type: 'failed', actor: SYSTEM, attempt: run.attempt, reason: cut(failure ?? 'stage gave no result', KEPT_REASON) };
     }
     try {
       return apply(run.id, event).ok;

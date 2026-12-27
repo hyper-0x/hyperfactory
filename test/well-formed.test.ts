@@ -4,6 +4,9 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import type { TestContext } from 'node:test';
 import test from 'node:test';
+import { number } from '../src/connections/tools/adapter.ts';
+import type { Worker } from '../src/contract.ts';
+import { parseConfig } from '../src/core/guards.ts';
 import { createPaperclip } from '../src/paperclip/paperclip.ts';
 import { createServer } from '../src/server/server.ts';
 import { makeFactory, noConnections } from './factory.ts';
@@ -58,4 +61,52 @@ test('a check log cut in the middle of a character is not sent so', async (t) =>
   const run = await f.go();
   assert.equal(run.state, 'AWAITING_APPROVAL');
   await sentWhole(t, f, run.id);
+});
+
+test('a huge review is cut where it is taken, still blocks, and the list stays small', async (t) => {
+  // Each character is two units, after one that is one: a cut by units would split one.
+  const long = `x${'\u{1F600}'.repeat(1500)}`;
+  const findings = [...Array(150).fill({ severity: 'advice', file: null, message: long }), { severity: 'blocking', file: long, message: long }];
+  const f = makeFactory(t, { config: { maxAttempts: 1 }, worker: makeWorker({ review: () => JSON.stringify({ summary: long, findings }) }) });
+  const run = await f.go();
+  assert.equal(run.state, 'NEEDS_ATTENTION');
+  const review = f.store.events(run.id).map((e) => e.event).find((e) => e.type === 'review_done')!.review!;
+  assert.equal(review.findings.length, 100);
+  assert.equal(review.findings[0]!.severity, 'blocking');
+  assert.match(review.summary, / \[cut: \d+ more characters\] \[cut: 51 more findings\]$/);
+  for (const text of [review.summary, review.findings[0]!.file!, review.findings[0]!.message]) {
+    assert.ok(text.isWellFormed() && text.length < 2100, `${text.length}`);
+  }
+  assert.match(review.findings[0]!.message, /\[cut: \d+ more characters\]$/);
+  const [state, detail] = await replies(t, f, run.id);
+  const listed = JSON.parse(state!).runs[0];
+  assert.ok(listed.feedback.length < 400 && listed.reason.length < 400);
+  assert.equal(JSON.parse(detail!).run.feedback, f.get(run.id).feedback);
+});
+
+test('a number of tokens the app cannot read is not sent', async (t) => {
+  for (const inputTokens of [1.5, -3, 1e300]) {
+    const inner = makeWorker();
+    const use = { tool: 'pi', version: null, billing: 'key', provider: null, model: null, usage: { inputTokens, outputTokens: 1, cachedInputTokens: 0, costUsd: null } };
+    const worker = { ...inner, pin: () => {
+      const p = inner.pin() as any;
+      return { ...p, build: async (...a: any[]) => ({ ...(await p.build(...a)), use }) };
+    } } as unknown as Worker;
+    const f = makeFactory(t, { worker });
+    const run = await f.go();
+    const [, detail] = await replies(t, f, run.id);
+    const sent = JSON.parse(detail!).events.find((e: any) => e.event.type === 'worker_exit').event.use;
+    assert.deepEqual(sent, { ...use, usage: null }, `${inputTokens}`);
+    assert.equal(number(inputTokens), 0);
+  }
+  assert.equal(number(Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
+});
+
+test('limits of a setup that the app cannot read are refused in words', (t) => {
+  const config = makeFactory(t).config;
+  for (const key of ['maxAttempts', 'maxActiveRuns']) {
+    const refused = parseConfig({ ...config, [key]: 5_000_000_000 });
+    assert.equal(!refused.ok && refused.error, `${key} must be an integer from 1 to 20`);
+    assert.ok(parseConfig({ ...config, [key]: 20 }).ok);
+  }
 });
