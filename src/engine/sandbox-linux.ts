@@ -5,7 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { SIGN_FD } from './process.ts';
 
 export const BWRAP = '/usr/bin/bwrap';
@@ -173,7 +173,8 @@ export interface Places { writable: string[]; readable?: string[]; shown?: { fro
 /** Where sign-ins are: `paths` in the home folder or moved, `moved` the folders outside it that hold them. */
 export interface Secrets { paths: string[]; moved: string[] }
 
-function view({ writable, readable = [], shown = [], hidden = [], agent = false }: Places, secrets: Secrets): string[] {
+/** What is covered, what is put back on top of that, and which covered places are mounted by being touched. */
+function layout({ readable = [], hidden = [], agent = false }: Omit<Places, 'writable' | 'shown'>, secrets: Secrets) {
   const own = homes();
   if (own.includes(sep)) throw new Error('the home folder of this user is /, which cannot be kept from checks');
   const mounts = mounted();
@@ -204,6 +205,18 @@ function view({ writable, readable = [], shown = [], hidden = [], agent = false 
   const extra = agent ? [] : programs.filter((folder) => covered(folder) && safe(folder) && safe(real(folder)) && isFolder(folder));
   // Our own node, for the self-test: it may come with the desktop app.
   const back = outermost([...extra, ...[process.execPath, ...readable].map(real).filter(covered)]);
+  return { places, covered, back, automatic };
+}
+
+/** Whether a check could start the program at `path`: it, and what it links to, is there for it. */
+export function linuxSees(path: string, hidden: string[], secrets: Secrets): boolean {
+  const { covered, back } = layout({ hidden }, secrets);
+  const seen = (it: string) => !covered(it) || back.some((folder) => within(it, folder));
+  return seen(join(real(dirname(path)), basename(path))) && seen(real(path));
+}
+
+function view({ writable, shown = [], ...rest }: Places, secrets: Secrets): string[] {
+  const { places, back, automatic } = layout(rest, secrets);
 
   const empty = (path: string) => automatic.includes(path) || isFolder(path);
   const bind = (how: string) => (path: string) => [how, path, path];

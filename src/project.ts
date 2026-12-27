@@ -9,7 +9,7 @@ import { text } from 'node:stream/consumers';
 import { executable } from './connections/detect.ts';
 import { parseConfig } from './core/guards.ts';
 import { checkProject, git } from './engine/git.ts';
-import { canStart, findCheckFolders } from './engine/prepare.ts';
+import { canStart, findCheckFolders, unseen } from './engine/prepare.ts';
 import { run } from './engine/process.ts';
 import type { FactoryConfig } from './contract.ts';
 
@@ -291,9 +291,9 @@ async function save(choice: Choice) {
   for (const [check, { command }] of checks.entries()) {
     const program = command[0]!;
     if (await canStart(folder, `refs/heads/${choice.baseBranch}`, program, checkFolders)) continue;
-    const why = program.includes('/') && !isAbsolute(program)
+    const why = unseen(folder, program) ?? (program.includes('/') && !isAbsolute(program)
       ? `"${program}" cannot be run by a check. It must be an executable file committed on the branch "${choice.baseBranch}": commit it there first. If it is an installed tool, add its folder under "Folders the checks need".`
-      : `There is no program "${program}" for this check. Check the spelling, or install it first.`;
+      : `There is no program "${program}" for this check. Check the spelling, or install it first.`);
     throw new No(why, { check });
   }
 

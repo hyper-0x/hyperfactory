@@ -4,7 +4,7 @@ import { basename, delimiter, dirname, isAbsolute, join, sep } from 'node:path';
 import { executable } from '../connections/detect.ts';
 import { git } from './git.ts';
 import { run } from './process.ts';
-import { sandboxed } from './sandbox.ts';
+import { sandboxed, checkSees } from './sandbox.ts';
 
 const withoutSlash = (path: string) => path.replace(/\/$/, '');
 
@@ -63,7 +63,7 @@ export async function canStart(
 ): Promise<boolean> {
   const at = objects === project ? [] : [`--git-dir=${objects}`];
   const ask = (...args: string[]) => git(objects, ...at, '--literal-pathspecs', ...args);
-  const outside = (path: string) => !inside(project, path) && executable(path);
+  const outside = (path: string) => !inside(project, path) && executable(path) && checkSees(path, [project]);
 
   /** A file of the commit, links followed, or of a check folder. */
   async function there(path: string): Promise<boolean> {
@@ -96,6 +96,13 @@ export async function canStart(
     if (isAbsolute(entry) ? outside(join(entry, program)) : await there(`${entry}/${program}`)) return true;
   }
   return false;
+}
+
+/** For a check's program that is here but that no check could start, the sentence that says so. */
+export function unseen(project: string, program: string, searched = process.env.PATH ?? ''): string | undefined {
+  const named = isAbsolute(program) ? [program] : program.includes('/') ? [] : searched.split(delimiter).filter(isAbsolute).map((entry) => join(entry, program));
+  const path = named.find((it) => !inside(project, it) && executable(it) && !checkSees(it, [project]));
+  return path && `Checks cannot see the program ${path}: on Linux, of your home folder a check sees only the folders in PATH. Install the program system-wide, or put its folder, and the one it links to, into PATH; then start Hyperfactory again.`;
 }
 
 /** Gives a check's copy its own copy of each check folder. Nothing runs in it yet. */

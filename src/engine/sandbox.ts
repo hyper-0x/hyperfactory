@@ -15,7 +15,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROXY_PORT } from './relay.ts';
-import { linuxSandbox } from './sandbox-linux.ts';
+import { linuxSandbox, linuxSees } from './sandbox-linux.ts';
 
 const RELAY = fileURLToPath(new URL('./relay.ts', import.meta.url));
 
@@ -141,6 +141,20 @@ function above(path: string): string[] {
   return parent === path ? [] : [parent, ...above(parent)];
 }
 
+/** Where sign-ins and keys are: the names of the list, and as Linux takes them. */
+function secretPlaces(): { all: [string, string][]; paths: string[]; moved: string[] } {
+  const moved = movedSecrets();
+  const all = [...SECRETS.map((name): [string, string] => [homedir(), name]), ...moved];
+  // Both spellings: a secret folder may itself be a link to somewhere else.
+  const spelled = (base: string, name: string) => [join(real(base), name), real(join(base, name))];
+  return { all, paths: all.flatMap(([base, name]) => spelled(base, name.replace(/\/$/, ''))), moved: moved.map(([base]) => base) };
+}
+
+/** Whether a check with these `hidden` folders could start the program at `path`. macOS reads all but what is named. */
+export function checkSees(path: string, hidden: string[]): boolean {
+  return process.platform !== 'linux' || linuxSees(path, hidden, secretPlaces());
+}
+
 /**
  * The command to run instead of `command`. `writable` folders must exist; they can be read too, even
  * where reading is otherwise denied. Without `network` there is none. With it the command is an agent,
@@ -154,13 +168,9 @@ export function sandboxed(
   command: string[],
   options: { writable: string[]; network?: 'internet'; loopbackPort?: number; readable?: string[]; shown?: { from: string; at: string }[]; closed?: string[]; hidden?: string[] },
 ): string[] {
-  const moved = movedSecrets();
-  const all = [...SECRETS.map((name): [string, string] => [homedir(), name]), ...moved];
-  // Both spellings: a secret folder may itself be a link to somewhere else.
-  const spelled = (base: string, name: string) => [join(real(base), name), real(join(base, name))];
-  const secrets = all.flatMap(([base, name]) => spelled(base, name.replace(/\/$/, '')));
+  const places = secretPlaces();
+  const secrets = places.paths;
   if (process.platform === 'linux') {
-    const places = { paths: secrets, moved: moved.map(([base]) => base) };
     if (!options.network) return linuxSandbox(command, options, places);
     return linuxSandbox([process.execPath, RELAY, String(PROXY_PORT), ...command], {
       writable: options.writable,
@@ -205,7 +215,7 @@ export function sandboxed(
     ...hidden.map((path) => `(deny file-read* process-exec* (subpath ${path}))`),
     // The way to what may be read has to be looked up.
     ...[...new Set(ways)].map((path) => `(allow file-read-metadata (literal ${quote(path)}))`),
-    ...all.flatMap((one) => closedByName(one, writable)),
+    ...places.all.flatMap((one) => closedByName(one, writable)),
     ...readable.map((path) => `(allow file-read* (subpath ${quote(path)}))`),
     // A copy of ours may be inside a hidden folder.
     ...(hidden.length ? roots.map((root) => `(allow process-exec* (subpath ${root}))`) : []),

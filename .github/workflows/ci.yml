@@ -151,6 +151,11 @@ jobs:
       - env:
           TESTS: ${{ needs.decide.outputs.sandbox_tests }}
         run: node --test $TESTS
+      # The Rust that the runner comes with, in its home folder, as a person has it.
+      - if: contains(needs.decide.outputs.sandbox_tests, 'rust-linux')
+        env:
+          FACTORY_RUST: 1
+        run: node --test --test-name-pattern='real cargo' test/rust-linux.test.ts
       # Alone, because they change the user's crontab and look at the crashes of the whole system.
       - if: contains(needs.decide.outputs.sandbox_tests, 'attacks-linux')
         env:
