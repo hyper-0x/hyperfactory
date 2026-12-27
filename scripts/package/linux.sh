@@ -77,10 +77,10 @@ echo "$COMMIT" > "$LIB/source-commit"
 # The 512 pixel picture inside the Mac icon file ("ic09", a PNG).
 "$NODE/bin/node" -e '
   const fs = require("node:fs"), [from, to] = process.argv.slice(1), icns = fs.readFileSync(from);
-  for (let at = 8; at < icns.length; at += icns.readUInt32BE(at + 4)) {
-    if (icns.toString("latin1", at, at + 4) === "ic09") return fs.writeFileSync(to, icns.subarray(at + 8, at + icns.readUInt32BE(at + 4)));
-  }
-  process.exit(1);
+  let at = 8;
+  while (at < icns.length && icns.toString("latin1", at, at + 4) !== "ic09") at += icns.readUInt32BE(at + 4);
+  if (at >= icns.length) throw new Error("no 512 pixel picture in the icon file");
+  fs.writeFileSync(to, icns.subarray(at + 8, at + icns.readUInt32BE(at + 4)));
 ' "$SRC/desktop/ui/assets/brand/icon.icns" "$ICONS/$ID.png"
 cat > "$PKG/usr/share/applications/$ID.desktop" <<DESKTOP
 [Desktop Entry]
