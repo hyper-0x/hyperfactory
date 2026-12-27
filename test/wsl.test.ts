@@ -1,9 +1,14 @@
 // On the Windows Subsystem for Linux (our own system there) AI tools stay refused: no key or sign-in is put there.
 import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { createConnections } from '../src/connections/connections.ts';
 import { writeSelection } from '../src/connections/selection.ts';
+import { createEngine } from '../src/engine/engine.ts';
 import { createPaperclip } from '../src/paperclip/paperclip.ts';
+import { createServer } from '../src/server/server.ts';
+import { openStore } from '../src/store/store.ts';
 import { tempDir } from './helpers.ts';
 
 const SENTENCE = 'AI tools do not work on Windows yet.';
@@ -34,4 +39,30 @@ test('on Windows no AI tool is chosen, given a key, installed, signed in or run'
 test('on Windows Paperclip is not turned on', (t) => {
   const paperclip = createPaperclip({ dataDir: tempDir(t), engine: { subscribe: () => () => {} } as never, store: {} as never, wsl: true });
   assert.throws(() => paperclip.on(), { status: 409, message: 'Paperclip does not work on Windows yet.' });
+});
+
+test('where runs are closed, the service itself makes, retries and starts none', async (t) => {
+  const dataDir = tempDir(t);
+  const closed = 'runs are not available on Windows yet';
+  const store = openStore(join(dataDir, 'factory.db'));
+  t.after(() => store.close());
+  // A run that was queued before, as in a data folder from a test build.
+  const queued = store.createRun({ title: 'a', description: 'b' }, new Date().toISOString());
+  const config = { repoPath: dataDir, baseBranch: 'main', checks: [], protectedPaths: [], maxAttempts: 1, maxActiveRuns: 1, stageTimeoutMs: 1000 };
+  const worker = { pin: () => assert.fail('a stage was started') };
+  const engine = createEngine({ store, config, worker, dataDir, closed });
+  const server = createServer({ engine, store, config, connections: {} as never, paperclip: {} as never, webDir: dataDir, token: 'x'.repeat(64) });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  t.after(() => server.close());
+  const post = async (path: string, body: object) => {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`;
+    const reply = await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${'x'.repeat(64)}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return [reply.status, ((await reply.json()) as { error?: string }).error];
+  };
+  assert.deepEqual(await post('/api/runs', { title: 'a', description: 'b' }), [409, closed]);
+  assert.deepEqual(await post(`/api/runs/${queued.id}/actions`, { type: 'retry' }), [409, closed]);
+  assert.throws(() => engine.createRun({ title: 'a', description: 'b' }), { message: closed });
+  assert.equal(store.listRuns().length, 1);
+  assert.equal(store.getRun(queued.id)!.state, 'QUEUED');
+  assert.equal((await post(`/api/runs/${queued.id}/actions`, { type: 'cancel' }))[0], 200);
 });

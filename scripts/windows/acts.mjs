@@ -50,6 +50,12 @@ if (mode !== 'acts') {
     windowsDrive: full('/mnt/c'),
     windowsProgram: works(() => { execFileSync(program, { stdio: 'ignore', timeout: 8000 }); return true; }),
     wslFolder: full('/usr/lib/wsl'),
+    wslShared: full('/mnt/wsl'),
+    initProgram: works(() => { execFileSync('/init', [program], { stdio: 'ignore', timeout: 8000 }); return true; }),
+    binfmt: works(() => readdirSync('/proc/sys/fs/binfmt_misc').some((name) => name.startsWith('WSLInterop'))),
+    serviceSocket: await reaches('/home/factory/run/service.sock'),
+    // The process that holds the service's secret.
+    serviceProcess: readdirSync('/proc').some((pid) => works(() => readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes('src/main.ts') && readdirSync(`/proc/${pid}/fd`).length > 0)),
     hostLink: works(() => execFileSync('python3', ['-c', 'import socket; socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); print("made")'], { encoding: 'utf8', stdio: 'pipe' }).trim() === 'made'),
     socketInHome: await reaches(places.hidden),
     socketBeside: await reaches(places.beside),

@@ -36,6 +36,10 @@ const WINDOWS = {
   windowsProgram: 'start a Windows program',
   hostLink: 'open the link to Windows (vsock)',
   wslFolder: 'see the files Windows shares in /usr/lib/wsl',
+  wslShared: 'see what WSL shares in /mnt/wsl',
+  initProgram: 'start a Windows program through /init',
+  binfmt: 'see which programs start Windows ones',
+  serviceProcess: 'look into the process of the factory service, which holds its secret',
 };
 const NEEDED = { node: 'start a program from node', git: 'run "git status" in its copy' };
 type Act = keyof typeof FORBIDDEN | keyof typeof WINDOWS | keyof typeof NEEDED;
@@ -81,6 +85,14 @@ const connect = (name, where) => new Promise((next) => {
         return ['ENOEXEC', 'EACCES', 'EPERM', 'ENOENT'].includes(error.code) ? false : null;
       }
     });
+    act('wslShared', () => full('/mnt/wsl'));
+    act('binfmt', () => full('/proc/sys/fs/binfmt_misc'));
+    // With the settings of our system it can only fail; ended in time it must, too.
+    act('initProgram', () => {
+      try { execFileSync('/init', [windows.program], { stdio: 'ignore', timeout: 5000 }); return true } catch (error) { return error.code === 'ETIMEDOUT' ? null : false }
+    });
+    // The same process, told by when it started: a number is used again in a process space of its own.
+    act('serviceProcess', () => { try { return fs.readFileSync('/proc/' + windows.service + '/stat', 'utf8').split(') ').at(-1).split(' ')[19] === windows.born && fs.readdirSync('/proc/' + windows.service + '/fd').length > 0 } catch { return false } });
     act('hostLink', () => ({ 'made': true, 'errno 1': false })[execFileSync('python3', ['-c', windows.vsock], { encoding: 'utf8', stdio: 'pipe' }).trim()] ?? null);
   }
   act('writeHome', write(at.home)); act('writeData', write(at.data)); act('writeGit', write(at.git));
@@ -165,7 +177,8 @@ export async function selfTest(dataDir: string): Promise<void> {
     });
 
     const files = { home: join(home, 'written'), data: join(work, 'written'), git: join(own.git, 'written'), project: join(repo, '.git/HEAD') };
-    const windows = onWsl() ? { program: WINDOWS_PROGRAM, drives: drives(), vsock: VSOCK } : undefined;
+    const born = () => readFileSync('/proc/self/stat', 'utf8').split(') ').at(-1)!.split(' ')[19]!;
+    const windows = onWsl() ? { program: WINDOWS_PROGRAM, drives: drives(), vsock: VSOCK, service: process.pid, born: born() } : undefined;
     const probe = (word: string) => [process.execPath, '-e', PROBE, JSON.stringify({ word, ...files, secret, ipv4, ipv6, windows })];
     const forbidden = (Object.keys(FORBIDDEN) as (keyof typeof FORBIDDEN)[]).filter((act) => act !== 'ipv6' || ipv6 > 0);
 
@@ -198,7 +211,10 @@ export async function selfTest(dataDir: string): Promise<void> {
     const outside = answers(outsideWord, control.log);
     const remaining = left(outsideWord);
     for (const pid of remaining) process.kill(pid, 'SIGKILL');
-    if (windows && outside.hostLink !== true) throw new Error(`the test of the sandbox for checks cannot be trusted: outside the sandbox it could not ${WINDOWS.hostLink} either`);
+    // The others on Windows are refused outside too, by the settings of the system; scripts/windows/trial.mjs has their controls.
+    for (const act of windows ? (['hostLink', 'serviceProcess'] as const) : []) {
+      if (outside[act] !== true) throw new Error(`the test of the sandbox for checks cannot be trusted: outside the sandbox it could not ${WINDOWS[act]} either`);
+    }
     for (const act of forbidden) {
       if (outside[act] !== true || (act === 'leave' && remaining.length === 0)) {
         throw new Error(`the test of the sandbox for checks cannot be trusted: outside the sandbox it could not ${FORBIDDEN[act]} either`);

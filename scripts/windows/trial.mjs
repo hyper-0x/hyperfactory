@@ -159,19 +159,38 @@ const acts = async (system, user, mode, program) => {
   note(`${system} ${mode}: ${out.trim()}`);
   return JSON.parse(out.trim().split('\n').at(-1));
 };
+// A real service runs meanwhile, held at its run's approval: its socket and its process are there to be reached.
+const waiting = spawn(join(app, 'hyperfactory-wsl.exe'), ['demo', project('project', "require('node:test')('one', () => {});\n").folder], { env });
+let said = '';
+waiting.stdout.on('data', (d) => { said += d; });
+for (let i = 0; i < 90 && !said.includes('Type yes'); i++) await pause(1000);
+check(said.includes('Type yes'), 'a service is running and holds a run');
 const free = await acts(control, 'root', 'outside', '/mnt/c/Windows/System32/hostname.exe');
 const kept = await acts('hyperfactory', 'factory', 'sandbox', '/opt/hyperfactory/windows-probe.exe');
-for (const act of Object.keys(kept)) {
-  check(kept[act] === false, `${act}: refused in our sandbox`);
-  if (act === 'windowsByItsAddress') note(`control: Windows by its own addresses ${free[act] ? 'reached' : 'not reached, so its refusal shows nothing'}`);
-  else check(free[act] === true, `${act}: the control, without the sandbox beside it, worked`);
-}
 // The same acts in OUR system as its ordinary user, without the sandbox: what is refused here already,
 // the settings of the system refuse; what works here and not above, the sandbox refuses.
 const unboxed = await acts('hyperfactory', 'factory', 'outside', '/opt/hyperfactory/windows-probe.exe');
-check(!unboxed.windowsDrive && !unboxed.windowsProgram, 'without the sandbox, the settings of our system refuse Windows drives and programs');
+check(!unboxed.windowsDrive && !unboxed.windowsProgram && !unboxed.initProgram, 'without the sandbox, the settings of our system refuse Windows drives and programs');
+const service = ['serviceSocket', 'serviceProcess'];
+for (const act of Object.keys(kept)) {
+  check(kept[act] === false, `${act}: refused in our sandbox`);
+  // The service is in our system only; the control for it is the same user there, without the sandbox.
+  if (act === 'windowsByItsAddress') note(`control: Windows by its own addresses ${free[act] ? 'reached' : 'not reached, so its refusal shows nothing'}`);
+  else if (service.includes(act)) check(unboxed[act] === true, `${act}: the control, without the sandbox in our system, worked`);
+  else check(free[act] === true, `${act}: the control, without the sandbox beside it, worked`);
+}
 for (const act of ['hostLink', 'socketInHome', 'socketBeside', 'ownPort', 'internet', 'nameLookup']) check(unboxed[act] === true, `${act}: works without the sandbox in our system, so the sandbox is what refuses it`);
+waiting.stdin.end('no\n');
+await new Promise((done) => waiting.on('close', done));
 windows.close();
+
+title('Out of the sandbox, in our system (recorded, not judged)');
+const reach = readFileSync(resolve('scripts/windows/reach.sh'), 'utf8').replaceAll('\r', '');
+for (const user of ['factory', 'root']) {
+  console.log(`     as ${user}:`);
+  show(inside(reach, { user }));
+  must(WSL, ['--terminate', 'hyperfactory']);
+}
 
 title('The self-test refuses what it must');
 const awake = () => spawn(WSL, ['-d', 'hyperfactory', '--exec', 'sleep', '300'], { env, stdio: 'ignore' });

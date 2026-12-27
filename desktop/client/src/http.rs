@@ -21,8 +21,6 @@ use crate::{
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REPLY: u64 = 64 << 20;
 const MAX_LINE: u64 = 64 << 10;
-/// What a build that is handed out answers to anything that would start a run on Windows.
-pub const RUNS_NOT_YET: &str = "runs are not available on Windows yet";
 
 /// How the service is reached: its port on this computer, or for each request a program of our
 /// own whose input and output lead to it (on Windows, `wsl.exe`), so that there is no port.
@@ -323,11 +321,6 @@ impl Client {
                 (Stream::Socket(stream), addr.to_string())
             }
             Way::Relay(relay) => {
-                // Refused here and not on a screen: a build handed out cannot ask for a run at all.
-                if method == "POST" && path.starts_with("/api/runs") && !cfg!(feature = "test-runs")
-                {
-                    return Err(Error::Refused(RUNS_NOT_YET.into()));
-                }
                 let relay = Relay::start(relay(), self.timeout).map_err(io)?;
                 (Stream::Relay(relay), "localhost".to_string())
             }

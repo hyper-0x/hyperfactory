@@ -11,6 +11,7 @@ import { parseConfig } from './core/guards.ts';
 import { createEngine } from './engine/engine.ts';
 import { git, revParse } from './engine/git.ts';
 import { closeInherited } from './engine/inherited.ts';
+import { onWsl } from './engine/sandbox-linux.ts';
 import { selfTest } from './engine/self-test.ts';
 import { createPaperclip } from './paperclip/paperclip.ts';
 import { createServer } from './server/server.ts';
@@ -108,7 +109,9 @@ try {
   const store = openStore(join(dataDir, 'factory.db'));
   if (process.platform === 'linux') await selfTest(dataDir);
   const connections = createConnections({ dataDir });
-  const engine = createEngine({ store, config, worker: connections.worker(), dataDir });
+  // Runs on Windows are not offered yet: only a build of the Windows program made for tests asks for them.
+  const closed = onWsl() && process.env.FACTORY_TEST_RUNS !== '1' ? 'runs are not available on Windows yet' : null;
+  const engine = createEngine({ store, config, worker: connections.worker(), dataDir, closed });
   const paperclip = createPaperclip({ dataDir, engine, store });
   const webDir = fileURLToPath(new URL('../web/dist', import.meta.url));
   // Kept in memory only: whoever started the service reads it from the line printed below.

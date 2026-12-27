@@ -37,6 +37,8 @@ jobs:
           ./scripts/windows/files.ps1 desktop/target/debug/hyperfactory-wsl.exe dist/release x64
           cargo build --locked --manifest-path desktop/Cargo.toml -p hyperfactory-wsl --features test-runs
           ./scripts/windows/files.ps1 desktop/target/debug/hyperfactory-wsl.exe dist/app x64
+      - name: What a bundle that unpacks to much costs
+        run: cargo test --locked --manifest-path desktop/Cargo.toml -p hyperfactory-wsl --test bomb -- --ignored --nocapture
       - run: node scripts/windows/trial.mjs dist/app dist/release
   arm:
     name: windows-11-arm

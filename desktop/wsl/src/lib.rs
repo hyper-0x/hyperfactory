@@ -699,6 +699,12 @@ impl Places {
                 "PATH=/usr/local/bin:/usr/bin:/bin",
                 "LANG=C.UTF-8",
                 "FACTORY_PARENT=1",
+                // The service refuses runs without it (SPEC.md, "Windows").
+                if cfg!(feature = "test-runs") {
+                    "FACTORY_TEST_RUNS=1"
+                } else {
+                    "FACTORY_TEST_RUNS=0"
+                },
                 &format!("FACTORY_SOCKET={SOCKET}"),
                 &format!("FACTORY_CONFIG={home}/config.json"),
                 &format!("FACTORY_DATA={home}/data"),

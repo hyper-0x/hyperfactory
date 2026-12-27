@@ -5,7 +5,7 @@ mod http;
 mod service;
 mod types;
 
-pub use http::{Change, Client, Events, RUNS_NOT_YET};
+pub use http::{Change, Client, Events};
 pub use service::{Options, Service, bundle_resources, project};
 pub use types::*;
 

@@ -7,7 +7,7 @@ publish.workspace = true
 
 [features]
 # For the tests on GitHub only: lets the program ask for runs, which are refused in anything handed out.
-test-runs = ["factory-client/test-runs"]
+test-runs = []
 
 [dependencies]
 factory-client = { path = "../client" }

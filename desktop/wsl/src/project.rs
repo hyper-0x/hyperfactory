@@ -131,9 +131,13 @@ pub fn take(
                 .into(),
         );
     }
-    let mut exists = git(project);
-    exists.args(["rev-parse", "--verify", "-q", &full]);
-    if run(&mut exists, Input::None, LIMIT)?.ok() {
+    // By name without regard to case: on Windows two such names are one file.
+    let branches = ask(
+        project,
+        &["for-each-ref", "--format=%(refname)", "refs/heads"],
+        "list the branches",
+    )?;
+    if branches.lines().any(|b| b.eq_ignore_ascii_case(&full)) {
         return Err(format!(
             "the project already has a branch {name}; nothing was changed"
         ));
@@ -287,6 +291,13 @@ mod tests {
         let why = take(&project, &file, "factory/abc", &base, &approved, &dir).unwrap_err();
         assert!(why.contains("already has a branch"), "{why}");
         assert_eq!(g(&project, &["rev-parse", "factory/abc"]), base);
+        // The same name in other letters, also when git keeps it packed, where it would not see the clash itself.
+        g(&project, &["update-ref", "-d", "refs/heads/factory/abc"]);
+        g(&project, &["update-ref", "refs/heads/Factory/ABC", &base]);
+        g(&project, &["pack-refs", "--all"]);
+        let why = take(&project, &file, "factory/abc", &base, &approved, &dir).unwrap_err();
+        assert!(why.contains("already has a branch"), "{why}");
+        assert_eq!(g(&project, &["rev-parse", "Factory/ABC"]), base);
         let _ = fs::remove_dir_all(dir);
     }
 
