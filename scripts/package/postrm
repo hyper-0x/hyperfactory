@@ -1,0 +1,10 @@
+#!/bin/sh
+# Takes back what postinst added: our own profile, nothing of anyone else's.
+set -e
+profile=/etc/apparmor.d/hyperfactory
+if { [ "$1" = remove ] || [ "$1" = purge ]; } && [ -e "$profile" ]; then
+  # Unload it from the running kernel.
+  apparmor_parser -R "$profile" || echo "hyperfactory: warning: AppArmor did not unload $profile" >&2
+  # And remove the file, with the compiled copy AppArmor keeps of it.
+  rm -f "$profile" /var/cache/apparmor/*/hyperfactory
+fi

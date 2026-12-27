@@ -1,0 +1,43 @@
+# Hyperfactory's sandbox, where the system keeps user namespaces from unprivileged programs (Ubuntu 23.10 and
+# later). The system's own bwrap stays as it was.
+abi <abi/4.0>,
+
+# The script the service starts. No capability and no user namespace here: a caller's environment reaches it.
+# Bubblewrap is started from it with that environment scrubbed (Px).
+profile hyperfactory-launch /usr/lib/hyperfactory/bwrap flags=(attach_disconnected,mediate_deleted) {
+  file rwlkm /{,**},
+  network,
+  unix,
+  signal,
+  /usr/bin/bwrap Px -> hyperfactory-bwrap,
+  ix /**,
+}
+
+# Bubblewrap itself. What it starts, whatever lies at that path, is stacked with the last profile, so it has no
+# capability and can make no user namespace.
+profile hyperfactory-bwrap flags=(attach_disconnected,mediate_deleted) {
+  capability,
+  userns,
+  mount,
+  umount,
+  pivot_root,
+  file rwlkm /{,**},
+  network,
+  unix,
+  signal,
+  ptrace,
+  mqueue,
+  io_uring,
+  pix /** -> &hyperfactory-sandboxed,
+}
+
+profile hyperfactory-sandboxed flags=(attach_disconnected,mediate_deleted) {
+  file rwlkm /{,**},
+  network,
+  unix,
+  signal,
+  ptrace,
+  mqueue,
+  io_uring,
+  ix /**,
+}

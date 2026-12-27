@@ -8,6 +8,9 @@ import { homedir, userInfo } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 
 export const BWRAP = '/usr/bin/bwrap';
+// The Linux package's own way to it: its AppArmor profile is attached to this path (scripts/package/apparmor).
+const PACKAGED = '/usr/lib/hyperfactory/bwrap';
+const PROFILE = '/usr/lib/hyperfactory/apparmor';
 
 // ---- The system-call filter: a small program for the kernel (classic BPF), eight bytes an instruction.
 
@@ -243,7 +246,7 @@ export function linuxSandbox(command: string[], places: Places, secrets: Secrets
   const octal = [...filter()].map((byte) => `\\${byte.toString(8).padStart(3, '0')}`).join('');
   return [
     ...DIES_TOO, ...(crashesOff() ? [] : CRASHES), '/bin/sh', '-c', START, octal,
-    BWRAP, '--unshare-all', '--unshare-user', ...(version >= 8 ? ['--disable-userns'] : []), '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--as-pid-1',
+    existsSync(PACKAGED) ? PACKAGED : BWRAP, '--unshare-all', '--unshare-user', ...(version >= 8 ? ['--disable-userns'] : []), '--cap-drop', 'ALL', '--new-session', '--die-with-parent', '--as-pid-1',
     '--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', '/dev/shm', '--remount-ro', '/dev', '--proc', '/proc',
     ...view(places, secrets),
     '--seccomp', '3', '--', ...DIES_TOO, '/bin/sh', '-c', FIRST, 'sh', ...command,
@@ -277,6 +280,10 @@ export function linuxCannot(): string | null {
 export function linuxFailure(log: string): string {
   const setting = '/proc/sys/kernel/apparmor_restrict_unprivileged_userns';
   if (existsSync(setting) && readFileSync(setting, 'utf8').trim() !== '0' && /permission denied|not permitted/i.test(log)) {
+    if (existsSync(PACKAGED)) {
+      const installed = '/etc/apparmor.d/hyperfactory';
+      return `Ubuntu does not let bubblewrap make a sandbox, and Hyperfactory's own AppArmor profile for it is not loaded; an administrator loads it with "sudo cp ${PROFILE} ${installed}" and "sudo apparmor_parser -r ${installed}"; then start again`;
+    }
     const profile = 'bwrap-userns-restrict';
     return `Ubuntu does not let bubblewrap make a sandbox yet; an administrator allows it, for bubblewrap only, with "sudo apt install apparmor-profiles", "sudo cp /usr/share/apparmor/extra-profiles/${profile} /etc/apparmor.d/" and "sudo apparmor_parser -r /etc/apparmor.d/${profile}"; then start again`;
   }
