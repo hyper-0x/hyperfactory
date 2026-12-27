@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import type { Connections, ProviderId, ToolId, ToolStatus, Worker } from '../contract.ts';
+import { onWsl } from '../engine/sandbox-linux.ts';
 import { findProgram, findTool, installFolder, signInStatus, version } from './detect.ts';
 import type { Places } from './detect.ts';
 import { install as runInstall } from './install.ts';
@@ -22,7 +23,7 @@ const PROVIDERS: { id: ProviderId; name: string }[] = [
   { id: 'openrouter', name: 'OpenRouter' },
 ];
 /** Agents need more than the Linux sandbox gives yet, and keys need the Keychain. */
-const refusal = process.platform === 'darwin' ? null : 'Works on macOS only for now.';
+const refusal = process.platform === 'darwin' ? null : onWsl() ? 'AI tools do not work on Windows yet.' : 'Works on macOS only for now.';
 const KEY = /^[\x21-\x7e]{8,512}$/;
 
 /** A refusal the server can answer with: its status and a message that is safe to show. */

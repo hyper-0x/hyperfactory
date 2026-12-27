@@ -1,0 +1,14 @@
+[package]
+name = "hyperfactory-wsl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# For the tests on GitHub only: lets the program ask for runs, which are refused in anything handed out.
+test-runs = ["factory-client/test-runs"]
+
+[dependencies]
+factory-client = { path = "../client" }
+serde_json.workspace = true

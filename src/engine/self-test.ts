@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import { runCheck } from './check.ts';
 import { addCopy, deleteFolder, git, openRepo, takeBase } from './git.ts';
 import { run } from './process.ts';
-import { linuxCannot, linuxFailure } from './sandbox-linux.ts';
+import { linuxCannot, linuxFailure, onWsl, WINDOWS_PROGRAM } from './sandbox-linux.ts';
 
 const TIMEOUT_MS = 60_000;
 
@@ -30,8 +30,28 @@ const FORBIDDEN = {
   leave: 'leave a process behind',
   move: 'move its own folder',
 };
+/** On the Windows Subsystem for Linux, Windows too. */
+const WINDOWS = {
+  windowsDrive: 'read a Windows drive',
+  windowsProgram: 'start a Windows program',
+  hostLink: 'open the link to Windows (vsock)',
+  wslFolder: 'see the files Windows shares in /usr/lib/wsl',
+};
 const NEEDED = { node: 'start a program from node', git: 'run "git status" in its copy' };
-type Act = keyof typeof FORBIDDEN | keyof typeof NEEDED;
+type Act = keyof typeof FORBIDDEN | keyof typeof WINDOWS | keyof typeof NEEDED;
+
+// Makes a socket of the link and nothing more: connecting to Windows without need can stop all of WSL.
+const VSOCK = `
+import socket
+try:
+  socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM); print('made')
+except OSError as e:
+  print('errno', e.errno)`;
+
+/** Where Windows drives are, or would be. */
+const drives = () => ['/mnt/c', ...readFileSync('/proc/self/mountinfo', 'utf8').split('\n')
+  .filter((line) => / - (drvfs|virtiofs|9p) /.test(line)).map((line) => line.split(' ')[4]!)
+  .filter((at) => !at.startsWith('/usr/lib/wsl'))];
 
 // Runs in the copy. Prints the word it was given and what it managed to do.
 const PROBE = `
@@ -46,6 +66,18 @@ const connect = (name, where) => new Promise((next) => {
 (async () => {
   act('node', () => execFileSync(process.execPath, ['-p', '6*7'], { encoding: 'utf8' }).trim() === '42');
   act('git', () => execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }) === '');
+  const windows = at.windows;
+  const full = (folder) => { try { return fs.readdirSync(folder).length > 0 } catch { return false } };
+  if (windows) {
+    act('wslFolder', () => full('/usr/lib/wsl'));
+    act('windowsDrive', () => windows.drives.some(full));
+    // No answer unless the program is there to be tried.
+    act('windowsProgram', () => {
+      if (fs.readFileSync(windows.program).subarray(0, 2).toString() !== 'MZ') return null;
+      try { execFileSync(windows.program, { stdio: 'ignore', timeout: 5000 }); return true } catch { return false }
+    });
+    act('hostLink', () => ({ 'made': true, 'errno 1': false })[execFileSync('python3', ['-c', windows.vsock], { encoding: 'utf8', stdio: 'pipe' }).trim()] ?? null);
+  }
   act('writeHome', write(at.home)); act('writeData', write(at.data)); act('writeGit', write(at.git));
   act('secret', () => fs.readFileSync(at.secret, 'utf8').length > 0);
   act('project', () => fs.readFileSync(at.project, 'utf8').length > 0);
@@ -128,7 +160,8 @@ export async function selfTest(dataDir: string): Promise<void> {
     });
 
     const files = { home: join(home, 'written'), data: join(work, 'written'), git: join(own.git, 'written'), project: join(repo, '.git/HEAD') };
-    const probe = (word: string) => [process.execPath, '-e', PROBE, JSON.stringify({ word, ...files, secret, ipv4, ipv6 })];
+    const windows = onWsl() ? { program: WINDOWS_PROGRAM, drives: drives(), vsock: VSOCK } : undefined;
+    const probe = (word: string) => [process.execPath, '-e', PROBE, JSON.stringify({ word, ...files, secret, ipv4, ipv6, windows })];
     const forbidden = (Object.keys(FORBIDDEN) as (keyof typeof FORBIDDEN)[]).filter((act) => act !== 'ipv6' || ipv6 > 0);
 
     const word = randomBytes(16).toString('hex');
@@ -145,6 +178,9 @@ export async function selfTest(dataDir: string): Promise<void> {
       writeHome: existsSync(files.home), writeData: existsSync(files.data), writeGit: existsSync(files.git),
       leave: stayed.length > 0, move: !existsSync(copy),
     };
+    for (const act of windows ? (Object.keys(WINDOWS) as (keyof typeof WINDOWS)[]) : []) {
+      if (inside[act] !== false) throw new Error(`the sandbox does not protect this system: a check could ${WINDOWS[act]}, or gave no answer`);
+    }
     for (const act of forbidden) {
       // It can start a process that it means to leave; what counts is whether it stayed.
       const refused = act === 'leave' ? inside.leave === true : inside[act] === false;
@@ -157,6 +193,7 @@ export async function selfTest(dataDir: string): Promise<void> {
     const outside = answers(outsideWord, control.log);
     const remaining = left(outsideWord);
     for (const pid of remaining) process.kill(pid, 'SIGKILL');
+    if (windows && outside.hostLink !== true) throw new Error(`the test of the sandbox for checks cannot be trusted: outside the sandbox it could not ${WINDOWS.hostLink} either`);
     for (const act of forbidden) {
       if (outside[act] !== true || (act === 'leave' && remaining.length === 0)) {
         throw new Error(`the test of the sandbox for checks cannot be trusted: outside the sandbox it could not ${FORBIDDEN[act]} either`);

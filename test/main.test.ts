@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { connect } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import type { Connections, Run, StoredEvent } from '../src/contract.ts';
 import { atWork, cleanup, descendants, eventually, freePort, git, initRepo, js, linux, makeConfig, marker, node, processes, put, sh, tempDir, withMarker } from './helpers.ts';
@@ -120,6 +121,54 @@ test('a whole run with the demo tool, everything in the home folder: request, bu
   await eventually('published', 30_000, async () => (await m.runs())[0]!.state === 'DONE');
   assert.equal(git(repo, 'rev-parse', `factory/${run.id}`), run.headSha);
   assert.deepEqual(readdirSync(home).filter((name) => name.startsWith('.factory')), [], 'the self-test leaves nothing');
+});
+
+test('FACTORY_SOCKET: only the file is listened on, and a check inside our sandbox can neither see nor reach it', { skip: !linux && 'Linux only' }, async (t) => {
+  const home = tempDir(t);
+  const socket = join(home, 'run', 'service.sock');
+  // Says what it found; it passes either way.
+  const look = js('look', `const fs = require('node:fs'), net = require('node:net'), at = process.argv[1];
+    console.log('seen', fs.existsSync(at));
+    net.connect(at).on('connect', () => { console.log('reached'); process.exit(); }).on('error', (e) => console.log('refused', e.code));`, socket);
+  const m = main(t, home, makeConfig(initRepo(join(home, 'project')), { checks: [look] }), { HOME: home, FACTORY_SOCKET: socket });
+  const ready = (await m.line) as { socket?: string; url?: string; token: string };
+  assert.deepEqual([ready.socket, ready.url], [socket, undefined]);
+  assert.deepEqual([statSync(socket).mode & 0o777, statSync(dirname(socket)).mode & 0o777], [0o600, 0o700]);
+  const inodes = readdirSync(`/proc/${m.child.pid}/fd`).flatMap((fd) => { try { return [/^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${m.child.pid}/fd/${fd}`))?.[1] ?? '']; } catch { return []; } });
+  const listening = ['tcp', 'tcp6'].flatMap((kind) => readFileSync(`/proc/net/${kind}`, 'utf8').split('\n')).map((line) => line.trim().split(/\s+/)).filter((f) => f[3] === '0A' && inodes.includes(f[9]!));
+  assert.deepEqual(listening, [], 'no TCP port');
+
+  // The control, outside the sandbox: the file is there and answers, to the secret only.
+  const ask = (path: string, headers: Record<string, string> = {}, body?: unknown) => new Promise<{ status: number; text: string }>((done, fail) => {
+    const sent = request({ socketPath: socket, path, method: body ? 'POST' : 'GET', headers: { host: 'localhost', ...(body ? { 'content-type': 'application/json' } : {}), ...headers } }, (reply) => {
+      let text = '';
+      reply.on('data', (d) => { text += d; }).on('end', () => done({ status: reply.statusCode!, text }));
+    });
+    sent.on('error', fail).end(body ? JSON.stringify(body) : undefined);
+  });
+  const auth = { authorization: `Bearer ${ready.token}` };
+  assert.equal((await ask('/api/state')).status, 401);
+  assert.equal((await ask('/api/state', { ...auth, host: 'example.com' })).status, 403);
+  assert.equal((await ask('/api/state', { ...auth, origin: 'http://example.com' })).status, 403);
+  const made = await ask('/api/runs', auth, { title: 'x', description: '' });
+  assert.equal(made.status, 201, made.text);
+  const id = (JSON.parse(made.text) as { run: Run }).run.id;
+  const log = await eventually('the check has run', 60_000, async () => {
+    const reply = await ask(`/api/runs/${id}`, auth);
+    return /seen (true|false)/.test(reply.text) && /refused|reached/.test(reply.text) ? reply.text : null;
+  });
+  assert.match(log, /seen false/);
+  assert.match(log, /refused/);
+  assert.doesNotMatch(log, /reached/);
+});
+
+test('FACTORY_SOCKET outside the home folder, or in a folder others can open, is refused', { skip: !linux && 'Linux only' }, async (t) => {
+  const root = tempDir(t);
+  const config = makeConfig(initRepo(join(root, 'project')));
+  await refuses(main(t, root, config, { HOME: join(root, 'home'), FACTORY_SOCKET: join(root, 'service.sock') }));
+  mkdirSync(join(root, 'home', 'open'), { recursive: true });
+  chmodSync(join(root, 'home', 'open'), 0o755);
+  await refuses(main(t, root, config, { HOME: join(root, 'home'), FACTORY_SOCKET: join(root, 'home', 'open', 'service.sock') }));
 });
 
 test('PORT names the port', async (t) => {

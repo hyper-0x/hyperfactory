@@ -3,7 +3,11 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::sync::Arc;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -17,38 +21,115 @@ use crate::{
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REPLY: u64 = 64 << 20;
 const MAX_LINE: u64 = 64 << 10;
+/// What a build that is handed out answers to anything that would start a run on Windows.
+pub const RUNS_NOT_YET: &str = "runs are not available on Windows yet";
+
+/// How the service is reached: its port on this computer, or for each request a program of our
+/// own whose input and output lead to it (on Windows, `wsl.exe`), so that there is no port.
+#[derive(Clone)]
+enum Way {
+    Port(SocketAddr),
+    Relay(Arc<dyn Fn() -> Command + Send + Sync>),
+}
 
 #[derive(Clone)]
 pub struct Client {
-    addr: SocketAddr,
+    way: Way,
     token: Arc<str>,
     timeout: Duration,
 }
 
 impl std::fmt::Debug for Client {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let addr = match &self.way {
+            Way::Port(addr) => Some(addr),
+            Way::Relay(_) => None,
+        };
         f.debug_struct("Client")
-            .field("addr", &self.addr)
+            .field("addr", &addr)
             .finish_non_exhaustive()
     }
 }
 
-/// A socket whose reads all have to finish before one deadline.
+/// A relay for one request. A pipe has no time limit of its own, so a thread ends the relay.
+struct Relay {
+    child: Arc<Mutex<Child>>,
+    /// Held open until the reply is read: its end closes the connection.
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    expired: Arc<AtomicBool>,
+    /// Dropped: there is no time limit any more.
+    timer: Option<Sender<()>>,
+}
+
+impl Relay {
+    fn start(mut command: Command, limit: Duration) -> std::io::Result<Relay> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let stdin = child.stdin.take().expect("stdin is piped");
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let child = Arc::new(Mutex::new(child));
+        let expired = Arc::new(AtomicBool::new(false));
+        let (timer, stopped) = channel::<()>();
+        let (watched, late) = (child.clone(), expired.clone());
+        thread::spawn(move || {
+            if stopped.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+                late.store(true, Ordering::SeqCst);
+                let _ = watched.lock().unwrap_or_else(|p| p.into_inner()).kill();
+            }
+        });
+        Ok(Relay {
+            child,
+            stdin,
+            stdout,
+            expired,
+            timer: Some(timer),
+        })
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.timer = None;
+        let mut child = self.child.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+enum Stream {
+    Socket(TcpStream),
+    Relay(Relay),
+}
+
+/// A stream whose reads all have to finish before one deadline.
 struct Timed {
-    stream: TcpStream,
+    stream: Stream,
     deadline: Option<Instant>,
 }
 
 impl Read for Timed {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if let Some(deadline) = self.deadline {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(std::io::ErrorKind::TimedOut.into());
+        let late = || std::io::ErrorKind::TimedOut.into();
+        match &mut self.stream {
+            Stream::Socket(stream) => {
+                if let Some(deadline) = self.deadline {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(late());
+                    }
+                    stream.set_read_timeout(Some(left))?;
+                }
+                stream.read(buf)
             }
-            self.stream.set_read_timeout(Some(left))?;
+            Stream::Relay(relay) => match relay.stdout.read(buf) {
+                _ if relay.expired.load(Ordering::SeqCst) => Err(late()),
+                read => read,
+            },
         }
-        self.stream.read(buf)
     }
 }
 
@@ -63,8 +144,20 @@ fn io(error: std::io::Error) -> Error {
 
 impl Client {
     pub(crate) fn new(addr: SocketAddr, token: String) -> Client {
+        Client::by(Way::Port(addr), token)
+    }
+
+    /// A client whose every request goes through a new `relay()`.
+    pub(crate) fn relayed(
+        relay: impl Fn() -> Command + Send + Sync + 'static,
+        token: String,
+    ) -> Client {
+        Client::by(Way::Relay(Arc::new(relay)), token)
+    }
+
+    fn by(way: Way, token: String) -> Client {
         Client {
-            addr,
+            way,
             token: token.into(),
             timeout: TIMEOUT,
         }
@@ -169,7 +262,10 @@ impl Client {
     pub fn events(&self) -> Result<Events, Error> {
         let mut reader = self.send("GET", "/api/events", None)?;
         reader.get_mut().deadline = None;
-        reader.get_ref().stream.set_read_timeout(None).map_err(io)?;
+        match &mut reader.get_mut().stream {
+            Stream::Socket(stream) => stream.set_read_timeout(None).map_err(io)?,
+            Stream::Relay(relay) => relay.timer = None,
+        }
         Ok(Events {
             reader: Some(reader),
         })
@@ -206,11 +302,25 @@ impl Client {
         body: Option<String>,
     ) -> Result<BufReader<Timed>, Error> {
         let deadline = Instant::now() + self.timeout;
-        let mut stream = TcpStream::connect_timeout(&self.addr, self.timeout).map_err(io)?;
-        stream.set_write_timeout(Some(self.timeout)).map_err(io)?;
+        let (mut stream, host) = match &self.way {
+            Way::Port(addr) => {
+                let stream = TcpStream::connect_timeout(addr, self.timeout).map_err(io)?;
+                stream.set_write_timeout(Some(self.timeout)).map_err(io)?;
+                (Stream::Socket(stream), addr.to_string())
+            }
+            Way::Relay(relay) => {
+                // Refused here and not on a screen: a build handed out cannot ask for a run at all.
+                if method == "POST" && path.starts_with("/api/runs") && !cfg!(feature = "test-runs")
+                {
+                    return Err(Error::Refused(RUNS_NOT_YET.into()));
+                }
+                let relay = Relay::start(relay(), self.timeout).map_err(io)?;
+                (Stream::Relay(relay), "localhost".to_string())
+            }
+        };
         let mut request = format!(
-            "{method} {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n",
-            self.addr, self.token
+            "{method} {path} HTTP/1.0\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n",
+            self.token
         );
         if let Some(body) = &body {
             request += &format!(
@@ -220,7 +330,11 @@ impl Client {
         }
         request += "\r\n";
         request += body.as_deref().unwrap_or("");
-        stream.write_all(request.as_bytes()).map_err(io)?;
+        match &mut stream {
+            Stream::Socket(stream) => stream.write_all(request.as_bytes()),
+            Stream::Relay(relay) => relay.stdin.write_all(request.as_bytes()),
+        }
+        .map_err(io)?;
 
         let mut reader = BufReader::new(Timed {
             stream,

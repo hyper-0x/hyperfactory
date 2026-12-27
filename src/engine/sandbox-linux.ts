@@ -186,7 +186,7 @@ function view({ writable, readable = [], hidden = [] }: Places, secrets: Secrets
   });
   // Touching such a folder makes the system mount something there, and that would arrive writable. So it is not touched here.
   const automatic = mounts.filter((mount) => mount.type === 'autofs' && !within(mount.at, '/proc')).map((mount) => mount.at);
-  const places = outermost([...['/run', '/tmp', '/var/tmp', '/media', '/mnt', ...secrets.moved].filter((path) => existsSync(path)).map(real), ...linked, ...kept, ...automatic, ...closed]);
+  const places = outermost([...['/run', '/tmp', '/var/tmp', '/media', '/mnt', '/usr/lib/wsl', ...secrets.moved].filter((path) => existsSync(path)).map(real), ...linked, ...kept, ...automatic, ...closed]);
   const covered = (path: string) => places.some((place) => within(path, place));
 
   // Programs from PATH that are hidden now, and a `lib` beside them; never what holds the home folder, sign-ins or a hidden folder, or lies in one.
@@ -249,9 +249,15 @@ export function linuxSandbox(command: string[], places: Places, secrets: Secrets
 
 // ---- Why it cannot work here, in one sentence with what to do.
 
+/** A Windows program that the set-up of our own system in WSL puts there, for the self-test to try. */
+export const WINDOWS_PROGRAM = '/opt/hyperfactory/windows-probe.exe';
+export const onWsl = (): boolean => process.platform === 'linux'
+  && (/microsoft/i.test(readFileSync('/proc/sys/kernel/osrelease', 'utf8')) || existsSync('/proc/sys/fs/binfmt_misc/WSLInterop'));
+
 export function linuxCannot(): string | null {
-  if (/microsoft/i.test(readFileSync('/proc/sys/kernel/osrelease', 'utf8')) || existsSync('/proc/sys/fs/binfmt_misc/WSLInterop')) {
-    return 'the Windows Subsystem for Linux is not supported yet, because checks could read your Windows drives and sign-ins there; use a computer or virtual machine that runs Linux itself';
+  // Whether checks are kept from Windows there, the self-test tries. It can only where there is a program to try.
+  if (onWsl() && !existsSync(WINDOWS_PROGRAM)) {
+    return 'the Windows Subsystem for Linux is supported only in the private system that Hyperfactory for Windows sets up itself, because checks could otherwise reach your Windows drives and programs';
   }
   const file = statSync(BWRAP, { throwIfNoEntry: false });
   if (!file) return `bubblewrap (${BWRAP}) is not installed, and checks never run without their sandbox; install it, on Debian and Ubuntu with "sudo apt install bubblewrap", and start again`;
