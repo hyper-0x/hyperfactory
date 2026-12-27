@@ -1,4 +1,5 @@
 // The folder installed programs go into. Several services may share it (FACTORY_TOOLS; SPEC.md, "Connections").
+import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { readdir, rename, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -60,22 +61,35 @@ export async function startWork(tools: string, name: string, signal?: AbortSigna
 }
 
 /**
- * Moves a finished install to its place in one step. When another service's is there already (`ready`),
- * that one stays and this one is left where it is.
+ * Moves a finished install to its place. When another service's is there already (`ready`), that one stays
+ * and this one is left where it is. What does not do is moved aside, not deleted where it stands: a service
+ * that dies part way leaves a whole install or none, never half of one. `steps`: for tests.
  */
-export async function putInPlace(from: string, folder: string, ready: () => boolean, signal?: AbortSignal): Promise<void> {
+export async function putInPlace(from: string, folder: string, ready: () => boolean, signal?: AbortSignal, steps = { rename, rm }): Promise<void> {
   if (ready()) return;
   const release = await lockSoon(`${folder}.lock`, 'alone', 10_000, signal);
   if (!release) {
     if (ready()) return;
     throw new Error(`${folder} is in use`);
   }
+  // A leftover by its name, so the next install deletes it if we do not get to it.
+  const aside = `${folder}.tmp-replaced-${randomBytes(4).toString('hex')}`;
+  let there = true;
   try {
     if (ready()) return;
-    // What is there does not work. Removes a link itself, not what it points to.
-    await rm(folder, { recursive: true, force: true });
-    await rename(from, folder);
+    await steps.rename(folder, aside).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      there = false;
+    });
+    try {
+      await steps.rename(from, folder);
+    } catch (error) {
+      if (there) await steps.rename(aside, folder);
+      throw error;
+    }
   } finally {
     release();
   }
+  // Removes a link itself, not what it points to. The new one is in place: a failure here is not the install's.
+  if (there) await steps.rm(aside, { recursive: true, force: true }).catch(() => {});
 }

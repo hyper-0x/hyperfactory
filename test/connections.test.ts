@@ -1,11 +1,13 @@
 // The Connections screen's side: finding, installing, signing in, keys. Stand-in tools only (tools.ts).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync, readFileSync, type PathLike } from 'node:fs';
+import { rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { createConnections } from '../src/connections/connections.ts';
-import { eventually, put, script, mac } from './helpers.ts';
+import { putInPlace, startWork } from '../src/connections/shared-tools.ts';
+import { eventually, put, script, mac, tempDir } from './helpers.ts';
 import { workshop } from './tools.ts';
 
 const KEY = 'sk-"q\\uo\'te$&-0123456789abcdef';
@@ -135,6 +137,31 @@ describe('codex with its own sign-in, in a version we have not tried', () => {
       const after = await status(w, 'codex', connections);
       assert.deepEqual([after.path, after.version, after.install!.offered, after.install!.error], [ours, 'codex-cli 0.179.0', false, null]);
     }
+  });
+
+  test('replacing stopped between its steps leaves a whole copy, the old one or the new', async (t) => {
+    const tools = tempDir(t);
+    const [folder, from] = [join(tools, 'codex'), join(tools, 'codex.tmp-new')];
+    const lay = () => { put(folder, { 'a/b': 'old' }); put(from, { 'a/b': 'new' }); };
+    const read = () => readFileSync(join(folder, 'a/b'), 'utf8');
+    const aside = () => readdirSync(tools).filter((name) => name.startsWith('codex.tmp-replaced-'));
+
+    lay();
+    const failing = async (source: PathLike, target: PathLike) => {
+      if (source === from) throw new Error('no room');
+      await rename(source, target);
+    };
+    await assert.rejects(putInPlace(from, folder, () => false, undefined, { rename: failing, rm }), /no room/);
+    assert.deepEqual([read(), aside()], ['old', []]);
+
+    // Killed before the old one is deleted: nothing after that step runs.
+    lay();
+    let reached = false;
+    void putInPlace(from, folder, () => false, undefined, { rename, rm: () => { reached = true; return new Promise<void>(() => {}); } });
+    await eventually('it gets to the deleting', 10_000, () => reached);
+    assert.deepEqual([read(), aside().length], ['new', 1]);
+    (await startWork(tools, 'codex'))();
+    assert.deepEqual([read(), aside()], ['new', []]);
   });
 
   test('their own tested version: nothing to install', async (t) => {
