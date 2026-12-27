@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::Duration;
 
-use crate::run::{Input, command, run};
+use crate::run::{Input, TOO_LONG, command, run};
 
 /// The oldest WSL we use: the only one tried. An older one is not updated by us.
 const MINIMUM: [u32; 3] = [3, 0, 5];
@@ -129,6 +129,18 @@ pub fn microsofts(path: &Path, sha256: &str) -> Result<Held, String> {
     })
 }
 
+/// What to say when the step run as administrator gave no exit code.
+fn elevation_failed(why: &str) -> String {
+    if why.contains(TOO_LONG) {
+        format!(
+            "It is not known whether the step run as administrator ran: after {} minutes Windows had given no answer, and it may still be waiting or working. Before you try again, look for Windows' question on the screen, for \"Windows Subsystem for Linux\" under Installed apps, and for \"Virtual Machine Platform\" under \"Turn Windows features on or off\".",
+            INSTALL.as_secs() / 60
+        )
+    } else {
+        format!("Windows asked for an administrator's permission, and the step did not run: {why}")
+    }
+}
+
 /// Runs a program as administrator: Windows asks the person first. Its exit code.
 pub fn elevated(program: &Path, arguments: &str) -> Result<i32, String> {
     let code = powershell(
@@ -136,9 +148,7 @@ pub fn elevated(program: &Path, arguments: &str) -> Result<i32, String> {
         &[("HF_PROGRAM", &program.to_string_lossy()), ("HF_ARGUMENTS", arguments)],
         INSTALL,
     )
-    .map_err(|why| {
-        format!("Windows asked for an administrator's permission, and the step did not run: {why}")
-    })?;
+    .map_err(|why| elevation_failed(&why))?;
     code.parse()
         .map_err(|_| format!("the step run as administrator gave no result: {code}"))
 }
@@ -257,9 +267,14 @@ pub fn platform() -> Result<Platform, String> {
 /// Whether the firmware has virtualization off. Only a clear answer counts: with a hypervisor running,
 /// Windows says nothing true about the firmware.
 pub fn virtualization_off() -> Result<bool, String> {
+    // On ARM computers the firmware's flag is not known to mean this; WSL's own answer decides there.
+    if cfg!(target_arch = "aarch64") {
+        return Ok(false);
+    }
     let off = powershell(
-        "if (-not (Get-CimInstance Win32_ComputerSystem).HypervisorPresent -and \
-         -not (@(Get-CimInstance Win32_Processor) | Where-Object VirtualizationFirmwareEnabled)) { 'off' }",
+        "$p = @(Get-CimInstance Win32_Processor); \
+         if ((Get-CimInstance Win32_ComputerSystem).HypervisorPresent -eq $false -and $p.Count -gt 0 -and \
+         -not ($p | Where-Object { $_.VirtualizationFirmwareEnabled -ne $false })) { 'off' }",
         &[],
         QUICK,
     )?;
@@ -314,6 +329,23 @@ pub fn free(path: &Path) -> Result<u64, String> {
     bytes
         .parse()
         .map_err(|_| format!("cannot read the free space of the disk: {bytes}"))
+}
+
+#[cfg(test)]
+mod said {
+    use super::*;
+
+    #[test]
+    fn a_step_that_gave_no_answer_in_time_is_not_said_to_have_not_run() {
+        let late = elevation_failed(&format!("powershell.exe {TOO_LONG}"));
+        assert!(
+            late.starts_with("It is not known") && !late.contains("did not run"),
+            "{late}"
+        );
+        assert!(
+            elevation_failed("The operation was canceled by the user.").contains("did not run")
+        );
+    }
 }
 
 #[cfg(all(test, windows))]

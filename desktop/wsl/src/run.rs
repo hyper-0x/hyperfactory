@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 /// How long after a program has ended its output is still read: what it wrote itself is there at once,
 /// and whatever still writes after that is another program.
 const AFTER: Duration = Duration::from_secs(3);
+/// How an error ends when a program took longer than its limit.
+pub const TOO_LONG: &str = "did not finish in time";
 /// What is kept of each of a program's two outputs.
 const KEPT: u64 = 4 << 20;
 
@@ -132,7 +134,7 @@ pub fn stream(
                     tree.end();
                     let _ = child.kill();
                     let _ = child.wait();
-                    code = Some(Err(format!("{name} did not finish in time")));
+                    code = Some(Err(format!("{name} {TOO_LONG}")));
                     ended = Instant::now();
                 }
             }

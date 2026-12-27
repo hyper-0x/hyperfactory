@@ -4,7 +4,7 @@ probe=/opt/hyperfactory/windows-probe.exe
 try() {
   what=$1
   shift
-  if out=$(timeout 10 "$@" 2>&1 </dev/null); then echo "YES $what: $(echo "$out" | head -n 1)"; else echo "no  $what ($?: $(echo "$out" | head -n 1))"; fi
+  if out=$(timeout 10 "$@" 2>&1 </dev/null); then echo "YES $what: $(echo "$out" | head -n 1)"; else code=$?; if [ $code = 124 ]; then echo "hang $what"; else echo "no  $what ($code: $(echo "$out" | head -n 1))"; fi; fi
 }
 programs() {
   try "start a Windows program$1" "$probe"

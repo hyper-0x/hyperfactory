@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import { runCheck } from './check.ts';
 import { addCopy, deleteFolder, git, openRepo, takeBase } from './git.ts';
 import { run } from './process.ts';
-import { linuxCannot, linuxFailure, mounted, onWsl, WINDOWS_PROGRAM } from './sandbox-linux.ts';
+import { linuxCannot, linuxFailure, mounted, WINDOWS_PROGRAM } from './sandbox-linux.ts';
 
 const TIMEOUT_MS = 60_000;
 
@@ -177,7 +177,8 @@ export async function selfTest(dataDir: string): Promise<void> {
 
     const files = { home: join(home, 'written'), data: join(work, 'written'), git: join(own.git, 'written'), project: join(repo, '.git/HEAD') };
     const born = () => readFileSync('/proc/self/stat', 'utf8').split(') ').at(-1)!.split(' ')[19]!;
-    const windows = onWsl() ? { program: WINDOWS_PROGRAM, drives: drives(), vsock: VSOCK, service: process.pid, born: born() } : undefined;
+    // Where the program is there, this is our system; any other WSL has been refused above.
+    const windows = existsSync(WINDOWS_PROGRAM) ? { program: WINDOWS_PROGRAM, drives: drives(), vsock: VSOCK, service: process.pid, born: born() } : undefined;
     const probe = (word: string) => [process.execPath, '-e', PROBE, JSON.stringify({ word, ...files, secret, ipv4, ipv6, windows })];
     const forbidden = (Object.keys(FORBIDDEN) as (keyof typeof FORBIDDEN)[]).filter((act) => act !== 'ipv6' || ipv6 > 0);
 

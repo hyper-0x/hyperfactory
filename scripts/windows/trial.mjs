@@ -175,7 +175,7 @@ const kept = await acts('hyperfactory', 'factory', 'sandbox', '/opt/hyperfactory
 // The same acts in OUR system as its ordinary user, without the sandbox: what is refused here already,
 // the settings of the system refuse; what works here and not above, the sandbox refuses.
 const unboxed = await acts('hyperfactory', 'factory', 'outside', '/opt/hyperfactory/windows-probe.exe');
-check(!unboxed.windowsDrive && !unboxed.windowsProgram && !unboxed.initProgram, 'without the sandbox, the settings of our system refuse Windows drives and programs');
+check(!unboxed.windowsDrive && unboxed.windowsProgram !== true && unboxed.initProgram !== true, `without the sandbox, the settings of our system keep Windows drives and programs away (programs: ${unboxed.windowsProgram}, through /init: ${unboxed.initProgram})`);
 const service = ['serviceSocket', 'serviceProcess'];
 for (const act of Object.keys(kept)) {
   check(kept[act] === false, `${act}: refused in our sandbox`);

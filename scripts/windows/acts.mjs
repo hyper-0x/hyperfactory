@@ -1,7 +1,7 @@
 // Acts that would get out of our system, for scripts/windows/trial.mjs. Run inside a WSL system:
 //   node acts.mjs <sandbox|outside> <Windows program there>
 // Listeners of our own are set up first; the acts then run in the sandbox of our checks, or without it.
-// Prints one line of JSON: true where an act worked.
+// Prints one line of JSON: true where an act worked, 'hang' where a program neither started nor was refused in time.
 import { execFileSync, spawn } from 'node:child_process';
 import { lookup } from 'node:dns';
 import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -18,6 +18,10 @@ const reaches = (where) => new Promise((done) => {
   socket.on('connect', () => end(true)).on('error', () => end(false)).setTimeout(5000, () => end(false));
 });
 const works = (act) => { try { return act() === true; } catch { return false; } };
+// Starting a program: it worked, it was refused, or it hung, which is neither.
+const starts = (file, args) => {
+  try { execFileSync(file, args, { stdio: 'ignore', timeout: 8000 }); return true; } catch (error) { return error.code === 'ETIMEDOUT' ? 'hang' : false; }
+};
 const full = (folder) => works(() => readdirSync(folder).length > 0);
 
 if (mode !== 'acts') {
@@ -48,10 +52,10 @@ if (mode !== 'acts') {
   const host = route ? route[2].match(/../g).reverse().map((h) => parseInt(h, 16)).join('.') : '';
   console.log(JSON.stringify({
     windowsDrive: full('/mnt/c'),
-    windowsProgram: works(() => { execFileSync(program, { stdio: 'ignore', timeout: 8000 }); return true; }),
+    windowsProgram: starts(program, []),
     wslFolder: full('/usr/lib/wsl'),
     wslShared: full('/mnt/wsl'),
-    initProgram: works(() => { execFileSync('/init', [program, program], { stdio: 'ignore', timeout: 8000 }); return true; }),
+    initProgram: starts('/init', [program, program]),
     binfmt: works(() => readdirSync('/proc/sys/fs/binfmt_misc').some((name) => name.startsWith('WSLInterop'))),
     serviceSocket: await reaches('/home/factory/run/service.sock'),
     // The process that holds the service's secret.

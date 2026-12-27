@@ -130,7 +130,7 @@ test('FACTORY_SOCKET: only the file is listened on, and a check inside our sandb
   const look = js('look', `const fs = require('node:fs'), net = require('node:net'), at = process.argv[1];
     console.log('seen', fs.existsSync(at));
     net.connect(at).on('connect', () => { console.log('reached'); process.exit(); }).on('error', (e) => console.log('refused', e.code));`, socket);
-  const m = main(t, home, makeConfig(initRepo(join(home, 'project')), { checks: [look] }), { HOME: home, FACTORY_SOCKET: socket });
+  const m = main(t, home, makeConfig(initRepo(join(home, 'project')), { checks: [look] }), { HOME: home, FACTORY_SOCKET: socket, FACTORY_TEST_RUNS: '1' });
   const ready = (await m.line) as { socket?: string; url?: string; token: string };
   assert.deepEqual([ready.socket, ready.url], [socket, undefined]);
   assert.deepEqual([statSync(socket).mode & 0o777, statSync(dirname(socket)).mode & 0o777], [0o600, 0o700]);

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { createConnections } from '../src/connections/connections.ts';
 import { writeSelection } from '../src/connections/selection.ts';
 import { createEngine } from '../src/engine/engine.ts';
+import { WINDOWS_PROGRAM, windowsSign, wslSystem } from '../src/engine/sandbox-linux.ts';
 import { createPaperclip } from '../src/paperclip/paperclip.ts';
 import { createServer } from '../src/server/server.ts';
 import { openStore } from '../src/store/store.ts';
@@ -65,4 +66,18 @@ test('where runs are closed, the service itself makes, retries and starts none',
   assert.equal(store.listRuns().length, 1);
   assert.equal(store.getRun(queued.id)!.state, 'QUEUED');
   assert.equal((await post(`/api/runs/${queued.id}/actions`, { type: 'cancel' }))[0], 200);
+});
+
+test('any one sign of WSL or of our Windows program counts, also with a kernel of another name', () => {
+  const kernel = '6.6.87-custom';
+  const none = () => false;
+  assert.equal(windowsSign(kernel, none, {}), false);
+  assert.equal(windowsSign('5.15.0-microsoft-standard-WSL2', none, {}), true);
+  for (const sign of ['/proc/sys/fs/binfmt_misc/WSLInterop', '/run/WSL', WINDOWS_PROGRAM]) {
+    assert.equal(windowsSign(kernel, (path) => path === sign, {}), true, sign);
+    assert.equal(wslSystem(kernel, (path) => path === sign), true, sign);
+  }
+  for (const env of [{ FACTORY_TEST_RUNS: '0' }, { FACTORY_TEST_RUNS: '' }, { FACTORY_SOCKET: '/home/factory/run/service.sock' }]) {
+    assert.equal(windowsSign(kernel, none, env), true, JSON.stringify(env));
+  }
 });

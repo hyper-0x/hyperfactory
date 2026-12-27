@@ -254,12 +254,19 @@ export function linuxSandbox(command: string[], places: Places, secrets: Secrets
 
 /** A Windows program that the set-up of our own system in WSL puts there, for the self-test to try. */
 export const WINDOWS_PROGRAM = '/opt/hyperfactory/windows-probe.exe';
-export const onWsl = (): boolean => process.platform === 'linux'
-  && (/microsoft/i.test(readFileSync('/proc/sys/kernel/osrelease', 'utf8')) || existsSync('/proc/sys/fs/binfmt_misc/WSLInterop'));
+/** What only WSL, or our system in it, has. A kernel of the person's own (`.wslconfig`) need not name Microsoft,
+ * and our settings switch WSLInterop off; WSL's `/run/WSL` is there all the same. */
+export const wslSystem = (kernel: string, exists: (path: string) => boolean): boolean => /microsoft/i.test(kernel)
+  || ['/proc/sys/fs/binfmt_misc/WSLInterop', '/run/WSL', WINDOWS_PROGRAM].some(exists);
+/** Any sign counts, also what only our Windows program sets, whatever its value. */
+export const windowsSign = (kernel: string, exists: (path: string) => boolean, env: NodeJS.ProcessEnv): boolean =>
+  wslSystem(kernel, exists) || env.FACTORY_TEST_RUNS !== undefined || env.FACTORY_SOCKET !== undefined;
+const kernel = () => readFileSync('/proc/sys/kernel/osrelease', 'utf8');
+export const onWsl = (): boolean => process.platform === 'linux' && windowsSign(kernel(), existsSync, process.env);
 
 export function linuxCannot(): string | null {
   // Whether checks are kept from Windows there, the self-test tries. It can only where there is a program to try.
-  if (onWsl() && !existsSync(WINDOWS_PROGRAM)) {
+  if (wslSystem(kernel(), existsSync) && !existsSync(WINDOWS_PROGRAM)) {
     return 'the Windows Subsystem for Linux is supported only in the private system that Hyperfactory for Windows sets up itself, because checks could otherwise reach your Windows drives and programs';
   }
   const file = statSync(BWRAP, { throwIfNoEntry: false });
