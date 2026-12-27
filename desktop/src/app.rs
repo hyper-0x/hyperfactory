@@ -15,7 +15,7 @@ use factory_client::{
     RunDetail, RunState, Selection, Service, State, ToolId, bundle_resources,
 };
 use factory_ui::{
-    InputEvent, InputState, TextareaState, brand,
+    InputEvent, InputState, Status, TextareaState, brand,
     theme::{self, Appearance, Choice, Library},
 };
 use futures::{StreamExt as _, channel::mpsc};
@@ -109,6 +109,16 @@ impl Ask {
     }
 }
 
+/// What the question before approving says of its commit, as it was when the
+/// question was opened.
+pub struct Asked {
+    attempt: u32,
+    pub branch: Option<String>,
+    pub unseen: bool,
+    pub against: Vec<(Option<Status>, String)>,
+    pub packages: Option<String>,
+}
+
 /// How a tool is to be used, before it is chosen.
 #[derive(Clone, Copy, Default)]
 pub struct Draft {
@@ -170,6 +180,7 @@ pub struct App {
     /// The choice the cards were last set to.
     shown_choice: Option<Selection>,
     pub ask: Option<Ask>,
+    pub(crate) asked_about: Option<Asked>,
     /// Grows whenever a question opens or closes, so a late answer finds the
     /// one it belongs to, or none.
     pub(crate) asked: u64,
@@ -369,6 +380,7 @@ impl App {
             cancelling: false,
             shown_choice: None,
             ask: None,
+            asked_about: None,
             asked: 0,
             busy: false,
             error: None,
@@ -832,6 +844,18 @@ impl App {
         if matches!(ask, Ask::Reject(_)) {
             self.comment.update(cx, |s, cx| s.set_value("", window, cx));
         }
+        self.asked_about = match (&ask, &self.detail) {
+            (Ask::Approve { run, sha }, Some(Ok((detail, diff)))) if detail.run.id == *run => {
+                Some(Asked {
+                    attempt: detail.run.attempt,
+                    branch: detail.run.branch.clone(),
+                    unseen: !diff.is_empty() && !self.end_seen(&detail.run, sha),
+                    against: model::against(detail, diff),
+                    packages: self.packages_untried(detail),
+                })
+            }
+            _ => None,
+        };
         self.ask = Some(ask);
         self.asked += 1;
         self.error = None;
@@ -1029,6 +1053,22 @@ impl App {
     /// The run on screen has arrived. The first time, it says which view opens:
     /// the change where it waits for approval. After that the person chooses.
     pub(crate) fn show_detail(&mut self, result: Result<(RunDetail, String), String>) {
+        if let Ok((detail, diff)) = &result {
+            // Another run's answer is no answer to this screen.
+            if matches!(&self.screen, Screen::Run(id) if *id != detail.run.id) {
+                return;
+            }
+            // A change that is not the one shown before has not been seen.
+            if let Some(Ok((old, shown))) = &self.detail
+                && old.run.id == detail.run.id
+                && shown != diff
+                && let Some(sha) = &detail.run.head_sha
+            {
+                self.seen_end
+                    .remove(&seen_key(&detail.run.id, detail.run.attempt, sha));
+            }
+            self.close_if_moved(&detail.run);
+        }
         if let Ok((detail, _)) = &result
             && self.tab.is_none()
         {
@@ -1039,6 +1079,29 @@ impl App {
             });
         }
         self.detail = Some(result);
+    }
+
+    /// A question about a commit the run has left is not to be answered. One
+    /// whose answer is on its way closes with the answer.
+    fn close_if_moved(&mut self, run: &Run) {
+        let Some(Ask::Approve { run: id, sha }) = &self.ask else {
+            return;
+        };
+        let moved = run.head_sha.as_ref() != Some(sha)
+            || run.state != RunState::AwaitingApproval
+            || self
+                .asked_about
+                .as_ref()
+                .is_some_and(|a| a.attempt != run.attempt);
+        if !self.busy && *id == run.id && moved {
+            self.close_question();
+            self.failures.put(
+                Screen::Run(run.id.clone()),
+                "The run moved on while you were asked, so the question is closed. Look again \
+                 before approving."
+                    .to_owned(),
+            );
+        }
     }
 
     /// The end of this run's change, of this attempt and commit, has been on

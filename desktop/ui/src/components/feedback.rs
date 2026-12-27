@@ -124,6 +124,7 @@ impl ErrorNote {
 impl RenderOnce for ErrorNote {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = theme::colors(cx);
+        let ground = theme::solid(c.surface);
         h_flex()
             .flex_none()
             .w_full()
@@ -132,9 +133,14 @@ impl RenderOnce for ErrorNote {
             .rounded(tokens::radius::L)
             .border_1()
             .border_color(c.blocked)
-            .bg(c.surface)
+            .bg(ground)
             .body()
-            .child(Icon::new(IconName::Alert).color(c.blocked))
+            .text_color(theme::readable(c.foreground, ground, c.foreground))
+            .child(Icon::new(IconName::Alert).color(theme::readable(
+                c.blocked,
+                ground,
+                c.foreground,
+            )))
             .child(div().flex_1().min_w_0().child(self.text))
             .children(self.action)
     }
@@ -260,6 +266,8 @@ impl RenderOnce for DecisionBar {
             .read(cx)
             .clone();
         let beside = self.beside();
+        let ground = theme::solid(c.raised);
+        let ink = move |color| theme::readable(color, ground, c.foreground);
         let facts = self
             .facts
             .into_iter()
@@ -269,6 +277,7 @@ impl RenderOnce for DecisionBar {
                     Some(status) => state_look(status, &c),
                     None => (c.foreground, Some(IconName::Alert)),
                 };
+                let color = ink(color);
                 div()
                     .id(i)
                     .role(Role::ListItem)
@@ -337,7 +346,8 @@ impl RenderOnce for DecisionBar {
             .rounded(tokens::radius::L)
             .border_1()
             .border_color(if self.stopped { c.blocked } else { c.waiting })
-            .bg(c.raised)
+            .bg(ground)
+            .text_color(ink(c.foreground))
             .child(
                 div()
                     .flex_none()
@@ -352,7 +362,7 @@ impl RenderOnce for DecisionBar {
                     .px(tokens::space::XS)
                     .mono()
                     .small()
-                    .text_color(c.muted)
+                    .text_color(ink(c.muted))
                     .child(commit)
             }))
             .child(
@@ -440,6 +450,7 @@ impl RenderOnce for Dialog {
             .clone();
         let keys = scroll.clone();
         let close = self.on_close.clone();
+        let ground = theme::solid(c.popover);
         gpui_base::Dialog::new(cx)
             .open(self.open)
             .focus_handle(focus)
@@ -470,8 +481,8 @@ impl RenderOnce for Dialog {
                         .rounded(tokens::radius::XL)
                         .border_1()
                         .border_color(c.border)
-                        .bg(c.popover)
-                        .text_color(c.foreground)
+                        .bg(ground)
+                        .text_color(theme::readable(c.foreground, ground, c.foreground))
                         .shadow_lg()
                         .child(
                             h_flex()

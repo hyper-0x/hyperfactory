@@ -1,5 +1,6 @@
 //! The questions asked before something is done.
 
+use factory_ui::theme;
 use factory_ui::{Button, ButtonKind, Dialog, ErrorNote, KeyValue, TextArea};
 use gpui::{
     AnyElement, Context, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -77,39 +78,34 @@ impl App {
             close.update(cx, |app, cx| app.dismiss(cx))
         });
         match ask {
-            Ask::Approve { run, sha } => {
-                let shown = match &self.detail {
-                    Some(Ok((detail, diff))) if detail.run.id == *run => Some((detail, diff)),
-                    _ => None,
-                };
-                let branch = shown.and_then(|(detail, _)| detail.run.branch.clone());
+            Ask::Approve { sha, .. } => {
                 // What must be known first, so that it is seen without
                 // scrolling: what failed before anything else. It is said here
                 // too because the keyboard reaches the bar's buttons with the
                 // facts scrolled away.
-                let against = shown.map(|(detail, diff)| model::against(detail, diff));
-                for ((status, text), name) in against.into_iter().flatten().zip(AGAINST) {
+                let asked = self.asked_about.as_ref();
+                let against = asked.map(|a| a.against.clone()).unwrap_or_default();
+                for ((status, text), name) in against.into_iter().zip(AGAINST) {
                     dialog = dialog.child(match status {
                         Some(_) => marked(name, ErrorNote::new(text)).into_any_element(),
                         None => marked(name, text).into_any_element(),
                     });
                 }
-                if shown.is_some_and(|(detail, diff)| {
-                    !diff.is_empty() && !self.end_seen(&detail.run, sha)
-                }) {
+                if asked.is_some_and(|a| a.unseen) {
                     dialog = dialog.child(marked(
                         "approve-unseen",
                         "You have not scrolled to the end of the change.",
                     ));
                 }
-                if let Some((detail, _)) = shown
-                    && let Some(note) = self.packages_untried(detail)
-                {
+                if let Some(note) = asked.and_then(|a| a.packages.clone()) {
                     dialog = dialog.child(marked("approve-packages", ErrorNote::new(note)));
                 }
-                dialog = dialog
-                    .child(model::approving(branch.as_deref()))
-                    .child(KeyValue::new("Change id", sha.clone()).mono());
+                let branch = asked.and_then(|a| a.branch.as_deref());
+                dialog = dialog.child(model::approving(branch)).child(
+                    KeyValue::new("Change id", sha.clone())
+                        .mono()
+                        .on(theme::colors(cx).popover),
+                );
             }
             Ask::Reject(run) => {
                 if let (Some(Ok(state)), Some(Ok((detail, _)))) = (&self.state, &self.detail)

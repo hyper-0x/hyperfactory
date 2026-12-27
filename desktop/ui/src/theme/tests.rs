@@ -232,3 +232,41 @@ fn only_small_regular_files_are_read_as_themes() {
         ]
     );
 }
+
+/// Whatever a theme file says, what is read before a decision can be read.
+#[test]
+fn what_decides_is_readable_in_every_theme() {
+    let one = "#26282e";
+    let keys: Vec<String> = Colors::KEYS
+        .iter()
+        .map(|key| format!("\"{key}\":\"{one}\""))
+        .collect();
+    let hostile = format!(
+        "{{\"appearance\":\"dark\",\"colors\":{{{}}}}}",
+        keys.join(",")
+    );
+    let mut themes = vec![Theme::parse("hostile", &hostile).expect("it loads")];
+    themes.extend(Library::shipped().all().iter().cloned());
+    for theme in themes {
+        let c = theme.colors;
+        for (ink, ground) in [
+            (c.foreground, c.raised),
+            (c.blocked, c.raised),
+            (c.done, c.raised),
+            (c.muted, c.raised),
+            (c.foreground, c.surface),
+            (c.blocked, c.surface),
+            (c.foreground, c.popover),
+            (c.muted, c.popover),
+            (c.accent_foreground, c.accent),
+        ] {
+            let ground = solid(ground);
+            let seen = contrast(readable(ink, ground, c.foreground), ground);
+            assert!(seen >= 4.5, "{}: {seen:.2}", theme.id);
+            // What could be read is left as the theme has it.
+            if contrast(ink, ground) >= 4.5 {
+                assert_eq!(readable(ink, ground, c.foreground), ink);
+            }
+        }
+    }
+}

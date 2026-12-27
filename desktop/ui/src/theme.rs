@@ -340,6 +340,30 @@ pub fn contrast(text: Hsla, ground: Hsla) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// `ink` if it can be read on `ground` (4.5 to 1), else `foreground` if that
+/// can, else black or white, whichever is better. For what has to be read
+/// before a decision, which no theme of the user's own may hide.
+pub fn readable(ink: Hsla, ground: Hsla, foreground: Hsla) -> Hsla {
+    let enough = |c: &Hsla| contrast(*c, ground) >= 4.5;
+    [ink, foreground]
+        .into_iter()
+        .find(enough)
+        .unwrap_or_else(|| {
+            let (black, white) = (gpui::black(), gpui::white());
+            if contrast(black, ground) > contrast(white, ground) {
+                black
+            } else {
+                white
+            }
+        })
+}
+
+/// A ground to paint under such text: never see-through, so that what is read
+/// on it can be judged.
+pub fn solid(ground: Hsla) -> Hsla {
+    Hsla { a: 1.0, ..ground }
+}
+
 /// `atom-one-dark` to `Atom One Dark`.
 fn title(id: &str) -> String {
     id.split('-')

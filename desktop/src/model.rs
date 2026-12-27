@@ -498,42 +498,68 @@ where
 /// The events the run accepted. A refused one changed nothing and says nothing
 /// about what was built.
 pub fn accepted(detail: &RunDetail) -> impl DoubleEndedIterator<Item = &StoredEvent> {
-    detail.events.iter().filter(|e| e.accepted)
+    let id = &detail.run.id;
+    detail
+        .events
+        .iter()
+        .filter(move |e| e.accepted && e.run_id == *id)
+}
+
+/// What the accepted event of the highest number gives, in whatever order the
+/// events came.
+fn latest<'a, T>(detail: &'a RunDetail, of: impl Fn(&'a RunEvent) -> Option<T>) -> Option<T> {
+    accepted(detail)
+        .filter_map(|e| of(&e.event).map(|found| (e.seq, found)))
+        .max_by_key(|(seq, _)| *seq)
+        .map(|(_, found)| found)
+}
+
+/// An event about `sha` is about the run's commit, where the run has one.
+fn of_head(detail: &RunDetail, sha: &str) -> bool {
+    detail
+        .run
+        .head_sha
+        .as_deref()
+        .is_none_or(|head| head == sha)
 }
 
 /// The checks of the current attempt.
 pub fn check_results(detail: &RunDetail) -> Option<&[CheckResult]> {
-    accepted(detail).rev().find_map(|e| match &e.event {
+    latest(detail, |event| match event {
         RunEvent::ChecksDone {
-            attempt, results, ..
-        } if *attempt == detail.run.attempt => Some(results.as_slice()),
+            attempt,
+            sha,
+            results,
+            ..
+        } if *attempt == detail.run.attempt && of_head(detail, sha) => Some(results.as_slice()),
         _ => None,
     })
 }
 
 /// The review of the current attempt; inside it, `None` if it could not be read.
 pub fn review(detail: &RunDetail) -> Option<Option<&Review>> {
-    accepted(detail).rev().find_map(|e| match &e.event {
+    latest(detail, |event| match event {
         RunEvent::ReviewDone {
-            attempt, review, ..
-        } if *attempt == detail.run.attempt => Some(review.as_ref()),
+            attempt,
+            sha,
+            review,
+            ..
+        } if *attempt == detail.run.attempt && of_head(detail, sha) => Some(review.as_ref()),
         _ => None,
     })
 }
 
 /// The files the current attempt's build changed.
 pub fn changed_files(detail: &RunDetail) -> &[String] {
-    accepted(detail)
-        .rev()
-        .find_map(|e| match &e.event {
-            RunEvent::WorkerExit {
-                attempt,
-                changed_files,
-                ..
-            } if *attempt == detail.run.attempt => Some(changed_files.as_slice()),
-            _ => None,
-        })
-        .unwrap_or_default()
+    latest(detail, |event| match event {
+        RunEvent::WorkerExit {
+            attempt,
+            changed_files,
+            ..
+        } if *attempt == detail.run.attempt => Some(changed_files.as_slice()),
+        _ => None,
+    })
+    .unwrap_or_default()
 }
 
 /// What the person has to know when not all of the change is on screen: the

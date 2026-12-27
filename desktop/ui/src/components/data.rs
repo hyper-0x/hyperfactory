@@ -597,6 +597,7 @@ pub struct KeyValue {
     key: SharedString,
     value: SharedString,
     mono: bool,
+    on: Option<gpui::Hsla>,
 }
 
 impl KeyValue {
@@ -605,6 +606,7 @@ impl KeyValue {
             key: key.into(),
             value: visible(&value.into()),
             mono: false,
+            on: None,
         }
     }
 
@@ -613,10 +615,20 @@ impl KeyValue {
         self.mono = true;
         self
     }
+
+    /// The ground it stands on, where the label must be read in any theme.
+    pub fn on(mut self, ground: gpui::Hsla) -> Self {
+        self.on = Some(ground);
+        self
+    }
 }
 
 impl RenderOnce for KeyValue {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = theme::colors(cx);
+        let label = self.on.map_or(c.muted, |ground| {
+            theme::readable(c.muted, theme::solid(ground), c.foreground)
+        });
         h_flex()
             .w_full()
             .items_start()
@@ -626,7 +638,7 @@ impl RenderOnce for KeyValue {
                 div()
                     .flex_none()
                     .w(tokens::layout::LABEL)
-                    .text_color(theme::colors(cx).muted)
+                    .text_color(label)
                     .child(self.key),
             )
             .child(

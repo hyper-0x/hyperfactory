@@ -547,4 +547,5 @@ fn what_changes_about_paperclip_is_followed(cx: &mut TestAppContext) {
     });
 }
 
+mod attack;
 mod run_and_request;

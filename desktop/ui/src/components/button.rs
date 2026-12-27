@@ -167,6 +167,19 @@ impl RenderOnce for Button {
         } else {
             (fill, edge, hover)
         };
+        // The words of a button that decides can be read in any theme. A
+        // danger button has no face of its own and stands on the decision bar.
+        let (fill, text) = match self.kind {
+            ButtonKind::Quiet => (fill, text),
+            ButtonKind::Danger => (
+                fill,
+                theme::readable(text, theme::solid(c.raised), c.foreground),
+            ),
+            ButtonKind::Primary | ButtonKind::Plain => {
+                let fill = theme::solid(fill);
+                (fill, theme::readable(text, fill, c.foreground))
+            }
+        };
         let height = match self.size {
             ControlSize::Small => tokens::control::S,
             ControlSize::Medium => tokens::control::M,

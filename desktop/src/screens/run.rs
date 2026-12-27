@@ -245,7 +245,10 @@ impl App {
         // The commit in the bar is the one the question will be about.
         if let Some(sha) = run.head_sha.clone() {
             bar = bar.commit(sha.clone());
-            let approve = Button::new("approve", "Approve")
+            // A button of this commit alone: a press that began on another's
+            // is no click on it.
+            let key = SharedString::from(format!("approve-{}-{sha}", run.attempt));
+            let approve = Button::new(key, "Approve")
                 .kind(ButtonKind::Primary)
                 .icon(IconName::Approve)
                 .busy(self.busy)
@@ -338,7 +341,7 @@ impl App {
         body
     }
 
-    pub(super) fn packages_untried(&self, detail: &RunDetail) -> Option<String> {
+    pub(crate) fn packages_untried(&self, detail: &RunDetail) -> Option<String> {
         let state = self.state.as_ref()?.as_ref().ok()?;
         model::packages_untried(detail, &state.config.check_folders)
     }
@@ -473,7 +476,8 @@ fn changes(detail: &RunDetail, diff: &str, app: &Entity<App>, cx: &mut Context<A
         let (run, attempt) = (&detail.run.id, detail.run.attempt);
         let commit = detail.run.head_sha.clone().unwrap_or_default();
         let change = seen_key(run, attempt, &commit);
-        let id = SharedString::from(format!("diff-{change}"));
+        // And for each length: a change that grew is read from its top.
+        let id = SharedString::from(format!("diff-{change}-{}", diff.len()));
         let app = app.clone();
         block = block.child(
             DiffView::new(id, diff.to_owned())

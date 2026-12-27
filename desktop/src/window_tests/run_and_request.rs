@@ -5,7 +5,7 @@ use super::*;
 use crate::app::Tab;
 
 /// The app as if the service were there, on a window of the smallest size.
-fn up(cx: &mut TestAppContext) -> (Entity<App>, &mut VisualTestContext) {
+pub(super) fn up(cx: &mut TestAppContext) -> (Entity<App>, &mut VisualTestContext) {
     let (app, cx) = open(cx, app);
     cx.update(|_, cx| crate::app::bind_keys(app.clone(), cx));
     app.update(cx, |app, cx| {
@@ -17,7 +17,7 @@ fn up(cx: &mut TestAppContext) -> (Entity<App>, &mut VisualTestContext) {
     (app, cx)
 }
 
-fn state(runs: serde_json::Value) -> State {
+pub(super) fn state(runs: serde_json::Value) -> State {
     serde_json::from_value(json!({
         "config": {
             "repoPath": "/r", "baseBranch": "main", "checks": [], "protectedPaths": [],
@@ -30,15 +30,15 @@ fn state(runs: serde_json::Value) -> State {
 }
 
 /// What one run is made of.
-struct Made {
-    id: &'static str,
-    state: &'static str,
-    attempt: u32,
-    sha: String,
-    reason: Option<String>,
-    summary: String,
-    message: String,
-    title: String,
+pub(super) struct Made {
+    pub(super) id: &'static str,
+    pub(super) state: &'static str,
+    pub(super) attempt: u32,
+    pub(super) sha: String,
+    pub(super) reason: Option<String>,
+    pub(super) summary: String,
+    pub(super) message: String,
+    pub(super) title: String,
 }
 
 impl Default for Made {
@@ -58,7 +58,7 @@ impl Default for Made {
 
 /// Five things are not in order: a failed check, a blocking finding, a cut
 /// change and a package list, and nothing is seen yet.
-fn detail(made: &Made) -> RunDetail {
+pub(super) fn detail(made: &Made) -> RunDetail {
     let system = json!({ "kind": "system", "name": "x" });
     let events = [
         json!({ "type": "worker_exit", "attempt": made.attempt, "exitCode": 0,
@@ -104,15 +104,15 @@ fn run_json(made: &Made) -> serde_json::Value {
     })
 }
 
-const SHORT: &str = "diff --git a/a b/a\n@@ -0,0 +1 @@\n+a";
+pub(super) const SHORT: &str = "diff --git a/a b/a\n@@ -0,0 +1 @@\n+a";
 
-fn long() -> String {
+pub(super) fn long() -> String {
     let added: String = (0..400).map(|i| format!("+line {i}\n")).collect();
     format!("diff --git a/a b/a\n@@ -0,0 +1,400 @@\n{added}")
 }
 
 /// Opens a run and gives it what the service would.
-fn show(app: &Entity<App>, cx: &mut VisualTestContext, made: &Made, diff: &str) {
+pub(super) fn show(app: &Entity<App>, cx: &mut VisualTestContext, made: &Made, diff: &str) {
     let (detail, diff) = (detail(made), diff.to_owned());
     app.update(cx, |app, cx| {
         let screen = Screen::Run(detail.run.id.clone());
@@ -125,7 +125,7 @@ fn show(app: &Entity<App>, cx: &mut VisualTestContext, made: &Made, diff: &str) 
     settle(cx);
 }
 
-fn choose(app: &Entity<App>, cx: &mut VisualTestContext, tab: Tab) {
+pub(super) fn choose(app: &Entity<App>, cx: &mut VisualTestContext, tab: Tab) {
     app.update(cx, |app, cx| {
         app.tab = Some(tab);
         cx.notify();
@@ -137,7 +137,7 @@ fn tab(app: &Entity<App>, cx: &mut VisualTestContext) -> Option<Tab> {
     app.read_with(cx, |app, _| app.tab)
 }
 
-fn drawn(cx: &mut VisualTestContext, name: &'static str) -> bool {
+pub(super) fn drawn(cx: &mut VisualTestContext, name: &'static str) -> bool {
     cx.debug_bounds(name).is_some()
 }
 
@@ -147,7 +147,7 @@ fn click(cx: &mut VisualTestContext, name: &'static str) {
     settle(cx);
 }
 
-fn wheel(cx: &mut VisualTestContext, over: &'static str, down: Pixels) {
+pub(super) fn wheel(cx: &mut VisualTestContext, over: &'static str, down: Pixels) {
     let at = cx.debug_bounds(over).expect(over).center();
     cx.simulate_event(ScrollWheelEvent {
         position: at,
@@ -344,8 +344,20 @@ fn approve_asks_about_the_commit_the_bar_showed_and_no_key_answers(cx: &mut Test
         ..Default::default()
     };
     show(&app, cx, &next, SHORT);
-    assert!(asked(&app, cx).0 == shown, "the question keeps its commit");
-    // Enter in the question, the focus not on an answer, sends nothing.
+    assert!(asked(&app, cx).0.is_none(), "the question closes");
+    // Enter in a question, the focus not on an answer, sends nothing.
+    app.update_in(cx, |app, window, cx| {
+        let sha = next.sha.clone();
+        app.ask(
+            Ask::Approve {
+                run: "r".into(),
+                sha,
+            },
+            window,
+            cx,
+        )
+    });
+    settle(cx);
     let before = asked(&app, cx).2;
     stroke(cx, "enter");
     settle(cx);
