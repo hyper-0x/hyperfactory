@@ -18,8 +18,13 @@ export interface Behaviour {
   error?: string;
   reviewError?: string;
   signedOut?: boolean;
-  /** What `codex app-server` does when asked to renew: by default it puts a new auth.json in the old one's place. */
-  renew?: 'fails' | 'hangs';
+  /**
+   * What `codex app-server` does about renewing: by default it puts a new auth.json in the old one's place before
+   * it answers. 'fails': it cannot. 'hangs': never ends. 'waits': no answer, and renews when its input ends.
+   */
+  renew?: 'fails' | 'hangs' | 'waits';
+  /** What `codex --version` says, instead of the tested one. */
+  codexVersion?: string;
   renewMs?: number;
   /** `codex login status` tells of an API key, not of a ChatGPT plan. */
   apiKey?: boolean;
@@ -60,7 +65,7 @@ const line = (value) => out(JSON.stringify(value) + '\\n'), nap = (ms) => new Pr
 const attempt = (list, act) => (list || []).filter((x) => { try { act(x); return true; } catch { return false; } });
 const get = (url) => new Promise((done) => http.get(url, (r) => { r.resume(); done(true); }).on('error', () => done(false)));
 (async () => {
-  if (a[0] === '--version') return out(tool + ' 1.2.3\\nsecond line\\n');
+  if (a[0] === '--version') return out((tool === 'codex' ? 'codex-cli ' + (be.codexVersion || '0.179.0') : tool + ' 1.2.3') + '\\nsecond line\\n');
   if (tool === 'claude' && a.includes('auth')) {
     // Like the real one, it goes by its settings file first, unless --restricted leaves that out.
     let settings = {}; try { settings = JSON.parse(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR || env.HOME + '/.claude', 'settings.json'), 'utf8')) || {}; } catch {}
@@ -76,18 +81,25 @@ const get = (url) => new Promise((done) => http.get(url, (r) => { r.resume(); do
   if (tool === 'codex' && a[0] === 'app-server') {
     const note = (value) => fs.appendFileSync(path.join(path.dirname(process.argv[1]), 'app.log'), JSON.stringify(value) + '\\n');
     note({ argv: a, env: Object.keys(env).sort(), cwd: process.cwd(), pid: process.pid });
-    require('node:readline').createInterface(process.stdin).on('line', async (text) => {
-      if (JSON.parse(text).id !== 2) return;
-      if (be.renew === 'hangs') return setInterval(() => {}, 1000);
-      await nap(be.renewMs || 0);
-      if (be.renew !== 'fails') {
-        const file = fs.realpathSync(path.join(env.CODEX_HOME || env.HOME + '/.codex', 'auth.json'));
-        fs.writeFileSync(file + '.new', fs.readFileSync(file));
-        fs.renameSync(file + '.new', file);
-      }
-      note({ end: process.pid });
-      await line(be.renew === 'fails' ? { id: 2, error: { message: 'someone@example.com' } } : { id: 2, result: { account: { email: 'someone@example.com' } } });
-    });
+    const save = () => {
+      const file = fs.realpathSync(path.join(env.CODEX_HOME || env.HOME + '/.codex', 'auth.json'));
+      fs.writeFileSync(file + '.new', fs.readFileSync(file));
+      fs.renameSync(file + '.new', file);
+    };
+    // Like the real one, it goes on when its input ends, and its answer may then find nobody.
+    process.stdout.on('error', () => {});
+    if (be.renew === 'hangs') setInterval(() => {}, 1000);
+    require('node:readline').createInterface(process.stdin)
+      .on('line', async (text) => {
+        const asked = JSON.parse(text);
+        if (asked.id !== 2 || be.renew === 'hangs' || be.renew === 'waits') return;
+        note({ asked: [asked.method, asked.params] });
+        await nap(be.renewMs || 0);
+        if (be.renew !== 'fails') save();
+        note({ end: process.pid });
+        process.stdout.write(JSON.stringify(be.renew === 'fails' ? { id: 2, error: { message: 'someone@example.com' } } : { id: 2, result: { account: { email: 'someone@example.com' } } }) + '\\n');
+      })
+      .on('close', () => { if (be.renew === 'waits') { save(); note({ end: process.pid }); } });
     return;
   }
   if (tool === 'codex' && a[0] === 'login') { await err(be.signedOut ? 'Not logged in someone@example.com\\n' : be.apiKey ? 'Logged in using an API key - sk-***\\n' : 'Logged in using ChatGPT\\n'); process.exitCode = be.signedOut ? 1 : 0; return; }

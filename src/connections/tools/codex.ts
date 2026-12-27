@@ -17,6 +17,10 @@ function real(path: string): string {
 
 const LINUX = process.platform === 'linux';
 
+// Linux: where the codex inside is sent to renew, a port that refuses. Its error names it when it has tried.
+const NO_RENEWAL = 'http://127.0.0.1:9/';
+const RAN_OUT = "Codex's sign-in ran out or was refused during this step. Try again: it is renewed before each step. If it happens again, check the connection, or sign in again under Connections.";
+
 export const codex: ToolAdapter = {
   id: 'codex',
   name: 'Codex',
@@ -80,7 +84,7 @@ export const codex: ToolAdapter = {
       env: {
         CODEX_HOME: join(stateDir, 'codex'),
         ...(key === null ? {} : { CODEX_API_KEY: key }),
-        ...(LINUX && own ? { CODEX_REFRESH_TOKEN_URL_OVERRIDE: 'http://127.0.0.1:9/' } : {}),
+        ...(LINUX && own ? { CODEX_REFRESH_TOKEN_URL_OVERRIDE: NO_RENEWAL } : {}),
       } as Record<string, string>,
       // Codex wants the folder to be there.
       files: { 'codex/.factory': '' },
@@ -109,6 +113,7 @@ export const codex: ToolAdapter = {
       }
     }
     if (!turns) error ??= 'codex did not finish a turn';
+    if (error?.includes(`(${NO_RENEWAL})`)) error = RAN_OUT;
     return { text, error, usage: turns ? total : null, model: null };
   },
 };

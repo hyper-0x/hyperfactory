@@ -26,7 +26,7 @@ describe('what a build and a review are given', () => {
     assert.equal(seen.cwd, w.work);
     assert.equal(seen.signIn, tool === 'claude' ? null : 'FAKE SIGN-IN', 'the tool finds its own sign-in');
     assert.ok(!seen.argv.join(' ').includes('TITLE_X'));
-    assert.deepEqual(built.use, { tool, version: `${tool} 1.2.3`, billing: 'plan', provider: null, model: tool === 'claude' ? 'claude-x' : null, usage: { inputTokens: 3, outputTokens: 3, cachedInputTokens: 2, costUsd: tool === 'codex' ? null : 0.5 } });
+    assert.deepEqual(built.use, { tool, version: tool === 'codex' ? 'codex-cli 0.179.0' : `${tool} 1.2.3`, billing: 'plan', provider: null, model: tool === 'claude' ? 'claude-x' : null, usage: { inputTokens: 3, outputTokens: 3, cachedInputTokens: 2, costUsd: tool === 'codex' ? null : 0.5 } });
     const reviewed = await w.review();
     assert.equal(reviewed.exitCode, 0);
     assert.match(seenIn(reviewed.output).prompt, /^Review/);
@@ -128,7 +128,7 @@ describe('what an agent can reach', () => {
     const built = await w.build();
     assert.equal(built.exitCode, 0, built.log);
     const seen = seenIn(built.log);
-    assert.deepEqual([seen.read, seen.signIn, built.use!.version], [[], mac ? 'FAKE' : null, 'codex 1.2.3']);
+    assert.deepEqual([seen.read, seen.signIn, built.use!.version], [[], mac ? 'FAKE' : null, 'codex-cli 0.179.0']);
     assert.equal((await w.review()).exitCode, 0);
   });
 

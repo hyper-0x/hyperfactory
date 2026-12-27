@@ -1,6 +1,6 @@
 // Linux: codex with its own sign-in in its sandbox. It is renewed outside before each stage, and only read inside.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { linux, put } from './helpers.ts';
@@ -46,17 +46,28 @@ describe('codex with its own sign-in on Linux', { skip: !linux && 'Linux only' }
     assert.equal(existsSync(join(w.work, '.codex')), false);
   });
 
-  test('not renewed: the stage does not start', async (t) => {
+  test('codex could not save a new sign-in: the stage does not start', async (t) => {
     const w = workshop(t);
     put(w.home, { [signInFile]: 'SIGN-IN' });
     await w.choose('codex');
-    w.behave({ renew: 'fails', make: { 'started.txt': 'x' } });
+    w.behave({ make: { 'started.txt': 'x' } });
+    chmodSync(join(w.home, signInFile), 0o400);
     for (const got of [await w.build(), await w.review()]) {
       assert.equal(got.exitCode, null);
-      assert.match(JSON.stringify(got), /could not renew its sign-in.*Sign in again under Connections/);
-      assert.doesNotMatch(JSON.stringify(got), /example\.com/);
+      assert.match(JSON.stringify(got), /could not save a new sign-in.*nothing was sent/);
     }
     assert.equal(existsSync(join(w.work, 'started.txt')), false);
+  });
+
+  test('a sign-in that runs out inside a step: the step fails with a sentence', async (t) => {
+    const w = workshop(t);
+    put(w.home, { [signInFile]: 'SIGN-IN' });
+    await w.choose('codex');
+    w.behave({ renew: 'fails', error: 'error sending request for url (http://127.0.0.1:9/)' });
+    const got = await w.build();
+    assert.equal(got.exitCode, 1);
+    assert.match(got.log, /sign-in ran out or was refused during this step. Try again/);
+    assert.doesNotMatch(JSON.stringify(got), /example\.com/);
   });
 
   test('a link to the file is followed; with a key of ours nothing is renewed or shown', async (t) => {
