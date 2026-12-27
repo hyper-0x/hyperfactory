@@ -69,6 +69,17 @@ describe('codex with its own sign-in', { skip: !linux && !mac && 'macOS and Linu
     assert.doesNotMatch(JSON.stringify(got), /example\.com/);
   });
 
+  test('signed in with an API key of its own: it works, the file read only', async (t) => {
+    const w = workshop(t);
+    put(w.home, { [signInFile]: 'SIGN-IN' });
+    await w.choose('codex');
+    w.behave({ apiKey: true });
+    const got = await w.build();
+    assert.equal(got.exitCode, 0, JSON.stringify(got));
+    assert.equal(got.use!.billing, 'key');
+    assert.equal(seenIn(got.log).signIn, 'SIGN-IN');
+  });
+
   test('a link to the file is followed; with a key of ours nothing is renewed or shown', async (t) => {
     const w = workshop(t, { keychain: true });
     put(w.home, { 'moved/auth.json': 'MOVED' });

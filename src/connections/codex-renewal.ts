@@ -12,7 +12,6 @@ import { accessSync, constants, lstatSync, mkdirSync, realpathSync, statfsSync, 
 import { dirname, join, parse } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Billing } from '../contract.ts';
 
 /** The versions this was tried with (test/codex-real.test.ts): another may start or send something new. */
 export const TESTED = ['0.179.0'];
@@ -54,7 +53,6 @@ const NOT_PLAIN = 'The sign-in file of Codex (auth.json) does not lead to a plai
 const CANNOT_SAVE = 'Codex could not save a new sign-in, so it was not started and nothing was sent. Its auth.json must be a file with one name that you can write, in a folder you can write, on a disk with free space, and its lock files auth.lock and auth.json.lock, where they are there, must be yours and writable (one left by "sudo codex" is not).';
 const STOPPED = 'Codex did not finish renewing its sign-in and was stopped, so it was not run. Check the connection and try again; if Codex then asks you to sign in, sign in again under Connections.';
 const NO_LOCK = `Codex's sign-in is renewed with the program ${LOCK[0]}, which could not be started, so Codex was not run.`;
-const API_KEY = 'Codex is signed in with an API key of its own, which is not used. Save that key in Hyperfactory under Connections and choose API key.';
 const STUCK = (lock: string) => `Codex was not run: another codex that renews its sign-in has not ended for 4 minutes and holds ${lock}. End that "codex app-server" process, or restart the computer, then try again.`;
 
 /** Why codex must not be started to renew, or null. Only looks at the file, never into it. */
@@ -147,8 +145,6 @@ export interface Renewal {
   home: string;
   /** A folder of the stage's own, not the copy. */
   cwd: string;
-  /** What `codex login status` told. */
-  billing: Billing;
   signal: AbortSignal;
   within?: number;
   grace?: number;
@@ -163,8 +159,7 @@ export interface Renewal {
  * say that the sign-in is good: codex does not tell, so the stage does.
  */
 export async function renewCodex(renewal: Renewal): Promise<string | null> {
-  const { env, home, billing, signal, room = ROOM, wait = WAIT_MS } = renewal;
-  if (billing === 'key') return API_KEY;
+  const { env, home, signal, room = ROOM, wait = WAIT_MS } = renewal;
   const codexHome = env.CODEX_HOME || join(home, '.codex');
   const folder = join(home, '.cache/hyperfactory');
   mkdirSync(folder, { recursive: true, mode: 0o700 });

@@ -132,7 +132,7 @@ export function connectedWorker(deps: {
       // A link to a folder on the way would be closed inside the sandbox.
       const program = tool.wrap ? realpathSync.native(path) : path;
       if (key === null && tool.renew) {
-        const why = await tool.renew({ program: path, env: toolEnv(places), home: places.home, cwd: temporary, billing: use.billing, signal });
+        const why = await tool.renew({ program: path, env: toolEnv(places), home: places.home, cwd: temporary, signal });
         if (why) return stop(why);
         signal.throwIfAborted();
       }

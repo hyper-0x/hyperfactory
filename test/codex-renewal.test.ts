@@ -19,7 +19,7 @@ function shop(t: TestContext, behaviour: Behaviour = {}) {
   put(w.home, { [signInFile]: 'SIGN-IN' });
   w.behave(behaviour);
   const options = {
-    program: join(w.bin, 'codex'), env: { PATH: '/usr/bin:/bin', HOME: w.home }, home: w.home, cwd: w.work, billing: 'plan' as const,
+    program: join(w.bin, 'codex'), env: { PATH: '/usr/bin:/bin', HOME: w.home }, home: w.home, cwd: w.work,
   };
   const renew = (changes: Partial<Renewal> = {}) => renewCodex({ ...options, signal: AbortSignal.timeout(60_000), ...changes });
   const started = (): any[] => (existsSync(join(w.bin, 'app.log')) ? readFileSync(join(w.bin, 'app.log'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
@@ -54,11 +54,10 @@ describe('letting codex renew its sign-in', { skip: !linux && !mac && 'macOS and
     assert.equal(await w.renew(), null);
   });
 
-  test('a codex that could not save a new sign-in is not started, nor for a key', async (t) => {
+  test('a codex that could not save a new sign-in is not started', async (t) => {
     const w = shop(t);
     const folder = join(w.home, '.codex');
     const file = join(w.home, signInFile);
-    assert.match((await w.renew({ billing: 'key' }))!, /API key of its own.*Save that key in Hyperfactory under Connections and choose API key/);
     assert.match((await w.renew({ room: Number.MAX_SAFE_INTEGER }))!, /could not save .*nothing was sent/);
     linkSync(file, join(w.home, 'second-name'));
     assert.match((await w.renew())!, /could not save/);
@@ -163,13 +162,12 @@ describe('letting codex renew its sign-in', { skip: !linux && !mac && 'macOS and
     const ended = once(service, 'exit');
     cleanup(t, async () => { service.kill('SIGKILL'); await ended; });
     await eventually('codex started', 20_000, () => w.started().length > 1);
-    const before = w.inode();
     service.kill('SIGKILL');
     await ended;
     assert.equal(alive(w.started()[0].pid), true, 'codex goes on');
     assert.equal(await w.renew(), null);
+    // An end is noted after the new file is in place; the inode would not tell, as a freed one is used again.
     assert.deepEqual(w.order(), ['start', 'end', 'start', 'end']);
-    assert.notEqual(w.inode(), before);
   });
 
   test('a process that codex starts and leaves does not keep the lock', async (t) => {

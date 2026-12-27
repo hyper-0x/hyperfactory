@@ -73,7 +73,7 @@ async function pretend(t: TestContext, expiresIn: number, config = '') {
   }
   // What the adapter takes: the form of its `--version` is part of what is tried here.
   assert.ok(codex.tested!(execFileSync(program, ['--version'], { env, encoding: 'utf8' }).trim().split('\n')[0]!));
-  const options = { program: run, env, home, cwd: join(home, 'cwd'), billing: 'plan' as const };
+  const options = { program: run, env, home, cwd: join(home, 'cwd') };
   const renew = (changes: Partial<Renewal> = {}) => renewCodex({ ...options, signal: AbortSignal.timeout(90_000), ...changes });
   const saved = () => JSON.parse(readFileSync(file, 'utf8')).tokens.refresh_token as string;
   return { state, address, home, env, options, renew, saved };
@@ -154,6 +154,18 @@ describe('the real codex and its sign-in', { skip: (!(linux || mac) || !program)
       assert.deepEqual(w.state.proxied.filter((host) => host.startsWith('auth.')), []);
     });
   }
+
+  test('signed in with an API key of its own: nothing to renew, and the step uses the key', async (t) => {
+    const w = await pretend(t, 60);
+    const file = join(w.home, '.codex/auth.json');
+    const before = JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-invented-0000' });
+    writeFileSync(file, before);
+    assert.equal(await w.renew(), null);
+    const output = await step(t, w);
+    assert.ok(w.state.bearers.includes('Bearer sk-invented-0000'), output);
+    assert.deepEqual([w.state.sent, readFileSync(file, 'utf8')], [[], before]);
+    assert.deepEqual(w.state.proxied.filter((host) => host.startsWith('auth.')), []);
+  });
 
   test('the sign-in server would be seen: with renewing left open, codex goes to it', async (t) => {
     const w = await pretend(t, -60);
