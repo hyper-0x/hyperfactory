@@ -42,6 +42,7 @@ export const SANDBOX = [
   'test/sandbox.test.ts',
   'test/secret-store.test.ts',
   'test/server.test.ts',
+  'test/well-formed.test.ts',
 ];
 
 export const everything = (graph: Graph): Jobs => ({ core: true, tests: Object.keys(graph).sort(), rust: true, deps: true });
