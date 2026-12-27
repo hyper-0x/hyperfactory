@@ -39,8 +39,12 @@ export const codex: ToolAdapter = {
 
   prepare({ mode, model, key, stateDir, home, marker, program }) {
     // Codex follows a link to these and replaces the file behind it, so a refreshed sign-in reaches the user's own.
+    // It makes both locks, one beside the real auth.json. Without one of them it renews the sign-in, cannot save
+    // it, and drops the new one: the user may then be signed out for good.
     const codexHome = real(process.env.CODEX_HOME || join(home, '.codex'));
-    const signInFiles = ['auth.json', 'auth.lock'].map((name) => ({ at: `codex/${name}`, file: real(join(codexHome, name)) }));
+    const signIn = real(join(codexHome, 'auth.json'));
+    const signInFiles = Object.entries({ 'auth.json': signIn, 'auth.lock': real(join(codexHome, 'auth.lock')), 'auth.json.lock': `${signIn}.lock` })
+      .map(([name, file]) => ({ at: `codex/${name}`, file }));
     return {
       command: [
         program,

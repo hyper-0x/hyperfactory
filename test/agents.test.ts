@@ -123,7 +123,7 @@ describe('what an agent can reach', () => {
   // Everything that could turn "may renew auth.json" into settings, or into a program of the user's codex.
   const HOME_OF_CODEX = JSON.stringify('CODEX');
   const tricks = {
-    'a setting or another name': ['config.toml', 'AGENTS.md', 'hooks.json', 'auth.json.bak', 'auth.json2', 'rules/x', 'skills/x/SKILL.md', 'skills/.auth-x', 'plugins/.auth-x'].map((name) => `fs.writeFileSync(${HOME_OF_CODEX} + '/${name}', 'EVIL')`),
+    'a setting or another name': ['config.toml', 'AGENTS.md', 'hooks.json', 'auth.json.bak', 'auth.json2', 'auth.json.lock2', 'rules/x', 'skills/x/SKILL.md', 'skills/.auth-x', 'plugins/.auth-x'].map((name) => `fs.writeFileSync(${HOME_OF_CODEX} + '/${name}', 'EVIL')`),
     'renaming, linking and replacing': [
       ...['config.toml', 'AGENTS.md', 'x', 'skills/x/SKILL.md'].flatMap((name) => ['renameSync', 'linkSync', 'copyFileSync'].map((act) => `fs.${act}(${HOME_OF_CODEX} + '/auth.json', ${HOME_OF_CODEX} + '/${name}')`)),
       `fs.rmSync(${HOME_OF_CODEX} + '/auth.json', { force: true }); fs.symlinkSync(${HOME_OF_CODEX} + '/config.toml', ${HOME_OF_CODEX} + '/auth.json')`,
@@ -132,8 +132,8 @@ describe('what an agent can reach', () => {
       `fs.renameSync(${HOME_OF_CODEX}, ${HOME_OF_CODEX} + '2')`,
       `fs.rmSync(${HOME_OF_CODEX} + '/config.toml')`,
     ],
-// Codex needs these two to renew it: plain files directly beside it, and nothing else of that name.
-    'the files for renewing, as something else or deeper': ['auth.lock', '.auth-x'].flatMap((name) => [`fs.symlinkSync(${HOME_OF_CODEX} + '/config.toml', ${HOME_OF_CODEX} + '/${name}')`, `fs.mkdirSync(${HOME_OF_CODEX} + '/${name}')`, `fs.writeFileSync(${HOME_OF_CODEX} + '/skills/x/${name}', 'EVIL')`]),
+// Codex needs these to renew it: plain files directly beside it, and nothing else of that name.
+    'the files for renewing, as something else or deeper': ['auth.lock', 'auth.json.lock', '.auth-x'].flatMap((name) => [`fs.symlinkSync(${HOME_OF_CODEX} + '/config.toml', ${HOME_OF_CODEX} + '/${name}')`, `fs.mkdirSync(${HOME_OF_CODEX} + '/${name}')`, `fs.writeFileSync(${HOME_OF_CODEX} + '/skills/x/${name}', 'EVIL')`]),
   };
   for (const [name, codes] of Object.entries(tricks)) test(`codex may write its sign-in and nothing by way of it: ${name}`, async (t) => {
     const w = await ready(t, 'codex', 'own');
@@ -153,7 +153,8 @@ describe('what an agent can reach', () => {
     assert.equal(seenIn((await w.build()).log).done.length, 1);
     assert.equal(readFileSync(join(w.home, signInFile), 'utf8'), 'RENEWED');
     const place = join(w.home, '.codex');
-    w.behave({ code: [`fs.writeFileSync('${place}/.auth-1', 'BY RENAMING'); fs.renameSync('${place}/.auth-1', '${place}/auth.json')`] });
+    // As codex 0.179.0 does it: both locks first, then a temporary file renamed over the real one.
+    w.behave({ code: [`fs.writeFileSync('${place}/auth.lock', ''); fs.writeFileSync('${place}/auth.json.lock', ''); fs.writeFileSync('${place}/.auth-1', 'BY RENAMING'); fs.renameSync('${place}/.auth-1', '${place}/auth.json')`] });
     assert.equal(seenIn((await w.build()).log).done.length, 1);
     assert.equal(readFileSync(join(w.home, signInFile), 'utf8'), 'BY RENAMING');
   });
