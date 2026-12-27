@@ -1,0 +1,35 @@
+name: paperclip-attacks
+on:
+  push:
+    branches: [paperclip-attacks]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: paperclip-attacks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    name: paperclip install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.6.0
+          package-manager-cache: false
+      # My area-1 attack, with the real npm, and (FACTORY_REAL_NPM) one real download from npmjs.
+      - name: area 1 - hostile environment is ignored
+        env:
+          FACTORY_REAL_NPM: '1'
+        run: node --test test/paperclip-attacks.test.ts
+      # The builder's own install/cleanup (areas 2,3,4) and the Paperclip boundary (area 5), as confirmation.
+      - name: builder's install, cleanup and boundary tests
+        run: node --test test/paperclip-install.test.ts test/paperclip-spec.test.ts
