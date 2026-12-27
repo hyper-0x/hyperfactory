@@ -2,8 +2,9 @@ use std::rc::Rc;
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
-    Transformation, Window, div, percentage, prelude::FluentBuilder as _, svg,
+    InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled, Transformation, Window, div, percentage,
+    prelude::FluentBuilder as _, svg,
 };
 use gpui_base::{DialogBackdrop, DialogPopup, DialogTitle, h_flex, v_flex};
 
@@ -251,7 +252,16 @@ impl RenderOnce for Dialog {
                                         }),
                                 ),
                         )
-                        .children(self.body)
+                        // What does not fit a small window scrolls; the
+                        // question and its answers stay.
+                        .child(
+                            v_flex()
+                                .id("dialog-body")
+                                .max_h(window.viewport_size().height - tokens::layout::DIALOG_FRAME)
+                                .overflow_y_scroll()
+                                .gap(tokens::space::L)
+                                .children(self.body),
+                        )
                         .when(!self.actions.is_empty(), |this| {
                             this.child(
                                 h_flex()

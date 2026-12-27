@@ -477,6 +477,12 @@ pub fn next_step(base: &str, branch: &str) -> String {
     )
 }
 
+/// The run keeps the version it started from, so retrying it cannot help: the
+/// service's sentence ends with what to do.
+pub fn needs_new_run(reason: Option<&str>) -> bool {
+    reason.is_some_and(|r| r.ends_with("then start a new run"))
+}
+
 /// The run stopped because no tool was chosen or the chosen one cannot work.
 pub fn needs_connections(detail: &RunDetail) -> bool {
     if detail.run.state != RunState::NeedsAttention {
@@ -524,10 +530,18 @@ pub fn packages_untried(detail: &RunDetail, check_folders: &[String]) -> Option<
         .map(|path| factory_ui::visible_line(path).to_string())
         .collect();
     (!check_folders.is_empty() && !edited.is_empty()).then(|| {
+        // Changes lists every file; a question with all of them is not read.
+        let named = match edited.len() {
+            0..=3 => edited.join(" and "),
+            n => format!(
+                "{} and {} more package lists",
+                edited[..2].join(", "),
+                n - 2
+            ),
+        };
         format!(
-            "This change edits {}. The checks ran with the packages that are installed now, \
-             not with changed ones.",
-            edited.join(" and ")
+            "This change edits {named}. The checks ran with the packages that are installed \
+             now, not with changed ones."
         )
     })
 }
@@ -770,6 +784,13 @@ mod tests {
             );
         }
         let other = changed(&["my-package.json", "package.json.md", "yarn.lock/x"]);
+        let many = ["a/yarn.lock", "b/yarn.lock", "c/yarn.lock", "d/yarn.lock"];
+        let said = packages_untried(&changed(&many), &folders).unwrap();
+        assert!(
+            said.starts_with(
+                "This change edits a/yarn.lock, b/yarn.lock and 2 more package lists."
+            )
+        );
         assert_eq!(packages_untried(&other, &folders), None);
         assert_eq!(packages_untried(&changed(&["package.json"]), &[]), None);
     }
@@ -793,6 +814,15 @@ mod tests {
         assert_eq!(changed_files(&detail(2, events.clone())), ["new"]);
         assert!(changed_files(&detail(3, events.clone())).is_empty());
         assert_eq!(accepted(&detail(2, events)).count(), 2);
+    }
+
+    #[test]
+    fn only_a_new_run_helps_where_the_service_says_so() {
+        assert!(needs_new_run(Some("commit it there, then start a new run")));
+        assert!(!needs_new_run(Some(
+            "install its packages first, then retry"
+        )));
+        assert!(!needs_new_run(None));
     }
 
     #[test]
