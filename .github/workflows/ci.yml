@@ -141,6 +141,10 @@ jobs:
     if: contains(needs.decide.outputs.sandbox_tests, 'refusal-linux')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -152,7 +156,18 @@ jobs:
       - run: sudo apt-get update -q && sudo install -d -o "$USER" /srv/factory-tests && echo TMPDIR=/srv/factory-tests >> "$GITHUB_ENV"
       - env:
           FACTORY_TEST_THROWAWAY: 1
-        run: node --test test/refusal-linux.test.ts
+        run: |
+          node --test test/refusal-linux.test.ts > out.log 2>&1 & pid=$!
+          for i in $(seq 1 100); do kill -0 $pid 2>/dev/null || break; sleep 2; done
+          grep -E 'every reason|route|pass |fail ' out.log || true
+          kill -0 $pid 2>/dev/null || { wait $pid; exit; }
+          echo HUNG; ps -eo pid,ppid,stat,wchan:30,etime,args | grep -E 'node|sudo|bwrap|python' | grep -v grep
+          for p in $(pgrep -f refusal-linux); do
+            echo "== $p"; ls -l /proc/$p/fd | awk '{print $9,$10,$11}'
+            for t in /proc/$p/task/*; do echo "$(cat $t/comm) $(sudo cat $t/wchan) $(sudo cut -d' ' -f1 $t/syscall)"; done
+            sudo apt-get install -y -q gdb > /dev/null; sudo timeout 60 gdb -p $p -batch -ex 'thread apply all bt' 2>&1 | grep -E '^Thread|^#' | cut -c1-200 | head -120
+          done
+          exit 1
 
   rust:
     needs: decide

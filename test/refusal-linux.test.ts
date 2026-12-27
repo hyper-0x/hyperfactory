@@ -229,13 +229,3 @@ os.execv(real, ['bwrap'] + out + args[at:])
 `);
   }
 });
-
-// DIAGNOSIS, to be taken out
-import { after } from 'node:test';
-after(() => {
-  setTimeout(() => {
-    const report = process.report.getReport() as unknown as { libuv: { type: string; is_active: boolean; is_referenced: boolean }[] };
-    process.stderr.write(`STILL ALIVE ${JSON.stringify(process.getActiveResourcesInfo())} ${JSON.stringify(report.libuv.filter((h) => h.is_referenced && h.is_active))}\n`);
-    process.exit(1);
-  }, 20_000).unref();
-});
