@@ -15,7 +15,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROXY_PORT } from './relay.ts';
-import { linuxSandbox, linuxSees, ofSystem, ofSystemOrHome, within } from './sandbox-linux.ts';
+import { isFolder, linuxSandbox, linuxSees, neededByChecks, within } from './sandbox-linux.ts';
 
 const RELAY = fileURLToPath(new URL('./relay.ts', import.meta.url));
 
@@ -105,8 +105,9 @@ function real(path: string): string {
 
 // A link in the list closes the folder it leads to only where that takes nothing else from a check: not one
 // that holds the home folder, a temporary folder or a writable one, and none that holds or is part of the system.
+const SYSTEM = ['/System', '/Library', '/Applications', '/usr', '/bin', '/sbin', '/opt', '/dev', '/private/etc', '/private/var/db'];
 function spared(folder: string, writable: string[]): boolean {
-  return ofSystem(folder) || [homedir(), tmpdir(), '/tmp', ...writable].some((path) => within(real(path), folder));
+  return [homedir(), tmpdir(), '/tmp', ...writable, ...SYSTEM].some((path) => within(real(path), folder)) || SYSTEM.some((path) => within(folder, path));
 }
 
 /**
@@ -143,11 +144,11 @@ function above(path: string): string[] {
 function secretPlaces(): { all: [string, string][]; paths: string[]; moved: string[] } {
   const moved = movedSecrets();
   const all = [...SECRETS.map((name): [string, string] => [homedir(), name]), ...moved];
-  // Both spellings: a secret folder may itself be a link to somewhere else. A link to the system or to the home
-  // folder is left out on Linux, which would hide all of that.
+  // Both spellings: a secret folder may itself be a link to somewhere else. Linux leaves out a link to a folder
+  // whose hiding would take what checks need; a linked file is hidden wherever it lies.
   const spelled = (base: string, name: string) => {
     const [here, target] = [join(real(base), name), real(join(base, name))];
-    return target !== here && ofSystemOrHome(target) ? [] : [here, target];
+    return target !== here && isFolder(target) && neededByChecks(target) ? [] : [here, target];
   };
   return { all, paths: all.flatMap(([base, name]) => spelled(base, name.replace(/\/$/, ''))), moved: moved.map(([base]) => base) };
 }

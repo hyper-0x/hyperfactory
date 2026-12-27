@@ -113,13 +113,6 @@ export function filter(arch: string = process.arch): Buffer {
 
 export const within = (path: string, folder: string) => `${path}${sep}`.startsWith(folder === sep ? sep : `${folder}${sep}`);
 
-// Folders of the system, of both systems: a link in the list of sign-ins that takes one from a check is not followed.
-const SYSTEM = ['/System', '/Library', '/Applications', '/usr', '/bin', '/sbin', '/opt', '/dev', '/etc', '/lib', '/lib32', '/lib64', '/libx32', '/nix', '/private/etc', '/private/var/db'];
-/** Whether `path` is, holds or lies in a folder of the system. */
-export const ofSystem = (path: string) => SYSTEM.some((folder) => within(path, folder) || within(folder, path));
-/** And whether it is or holds a home folder: what a link must not lead to, or hiding it takes the programs of checks. */
-export const ofSystemOrHome = (path: string) => ofSystem(path) || homes().some((home) => within(home, path));
-
 function real(path: string): string {
   try {
     return realpathSync.native(path);
@@ -129,13 +122,21 @@ function real(path: string): string {
 }
 
 /** False also where it cannot be looked at: a closed folder on the way, a server that is gone. */
-function isFolder(path: string): boolean {
+export function isFolder(path: string): boolean {
   try {
     return statSync(path).isDirectory();
   } catch {
     return false;
   }
 }
+
+const SYSTEM = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/opt', '/dev', '/etc'];
+/**
+ * Whether hiding `folder` would take what checks need: it is, holds or lies in a folder of the system, or is or
+ * holds a home folder or the Nix store. A folder in that store is one package, or one person's files.
+ */
+export const neededByChecks = (folder: string) =>
+  SYSTEM.some((system) => within(folder, system) || within(system, folder)) || [...homes(), '/nix/store'].some((kept) => within(kept, folder));
 
 /** The user's home folder, by the environment and by the system's own list. */
 function homes(): string[] {
@@ -192,7 +193,7 @@ function layout({ readable = [], hidden = [], agent = false }: Omit<Places, 'wri
   // No `real` here: a folder that cannot be named must not stay open.
   const closed = hidden.map((path) => realpathSync.native(path)).flatMap((path) => [path, ...elsewhere(path, mounts)]);
   // Whole folders: a hidden file would come back when its owner replaces it during a check.
-  const linked = secrets.paths.map(real).filter((path) => existsSync(path)).map((path) => {
+  const linked = secrets.paths.map(real).filter((path) => existsSync(path) && !within(path, '/dev')).map((path) => {
     const folder = dirname(path);
     if (isFolder(path) || !writableByUs(folder)) return path;
     const inHome = (it: string) => kept.some((home) => within(it, home));

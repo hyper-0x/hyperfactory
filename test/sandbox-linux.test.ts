@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { sandboxed } from '../src/engine/sandbox.ts';
-import { filter, ofSystem } from '../src/engine/sandbox-linux.ts';
+import { filter, neededByChecks } from '../src/engine/sandbox-linux.ts';
 import { selfTest } from '../src/engine/self-test.ts';
 import { makeFactory } from './factory.ts';
 import { atWork, cleanup, descendants, eventually, git, initRepo, js, linux, makeConfig, marker, node, put, script, sh, tempDir, withMarker } from './helpers.ts';
@@ -148,9 +148,28 @@ describe('the home folder', only, () => {
   });
 
   // No runner has all of these, or has them apart from /usr.
-  test('the folders of the system that a link may not take', () => {
-    for (const path of ['/lib/x', '/lib64', '/lib32', '/libx32', '/nix/store', '/opt/x', '/sbin']) assert.ok(ofSystem(path), path);
-    assert.equal(ofSystem('/srv/keys'), false);
+  test('the folders that a link may not take', () => {
+    for (const path of ['/lib/x', '/lib64', '/lib32', '/libx32', '/opt/x', '/sbin', '/nix', '/nix/store']) assert.ok(neededByChecks(path), path);
+    for (const path of ['/srv/keys', '/nix/store/abc-home-files', '/nix/var']) assert.equal(neededByChecks(path), false, path);
+  });
+
+  // It plants files in the system, so only on a machine that is thrown away.
+  test('a sign-in file linked into the system is hidden there, and a folder of the Nix store', { skip: !process.env.CI && 'only on a runner' }, (t) => {
+    const root = tempDir(t);
+    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
+    const name = `factory-test-${process.pid}`;
+    const [opt, store] = [`/opt/${name}`, `/nix/store/${name}`];
+    const made = existsSync('/nix') ? store : '/nix';
+    cleanup(t, () => execFileSync('sudo', ['-n', 'rm', '-rf', opt, made]));
+    execFileSync('sudo', ['-n', 'mkdir', '-p', opt, `${store}/ssh`]);
+    const files = [`${opt}/npmrc`, `${store}/netrc`, `${store}/ssh/id`];
+    execFileSync('sudo', ['-n', 'tee', ...files], { input: 'FAKE\n' });
+    symlinkSync(files[0]!, join(home, '.npmrc'));
+    symlinkSync(files[1]!, join(home, '.netrc'));
+    symlinkSync(`${store}/ssh`, join(home, '.ssh'));
+    setEnv(t, { HOME: home });
+    assert.equal(execFileSync('cat', files, { encoding: 'utf8' }), 'FAKE\n'.repeat(3));
+    assert.equal(inside(work, ['/bin/sh', '-c', 'cat "$@" "$HOME/.npmrc" "$HOME/.netrc" "$HOME/.ssh/id"; echo OVER', 'sh', ...files]).stdout, 'OVER\n');
   });
 
   test('the limit on crash files cannot be changed, up or down; other limits can', (t) => {
