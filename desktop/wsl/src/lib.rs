@@ -468,6 +468,16 @@ impl Places {
             })?;
         }
         run(&mut wsl(&["--terminate", NAME]), Input::None, QUICK)?;
+        // A real start and a real answer: a system that was set up has been seen not to start (SPEC.md,
+        // "A system that does not start"). Nothing is deleted for that; its disk is whole.
+        let answer = run(&mut inside("factory", &["true"]), Input::None, QUICK)?;
+        if !answer.ok() {
+            return Err(format!(
+                "Set-up did not succeed. {}",
+                start_failure(&answer.said())
+            ));
+        }
+        run(&mut wsl(&["--terminate", NAME]), Input::None, QUICK)?;
         Ok(Setup::Ready)
     }
 
@@ -609,9 +619,7 @@ impl Places {
                 return Err(if virtualization_off(&said) {
                     NO_VIRTUALIZATION.into()
                 } else {
-                    format!(
-                        "Linux inside Windows did not start. Restart the computer and try again. If that does not help, remove Hyperfactory's Linux system and set it up again; your projects on Windows stay as they are. ({said})"
-                    )
+                    format!("Linux inside Windows did not start. {TRY_LATER} ({said})")
                 });
             }
         }
@@ -925,6 +933,10 @@ fn running() -> Result<bool, String> {
         .any(|line| line.trim().eq_ignore_ascii_case(NAME)))
 }
 
+/// What has helped a system that did not start: the virtual machine of WSL going down, which it does after
+/// about a minute without use.
+const TRY_LATER: &str = "Wait two minutes without trying, and close other Linux programs, then try again. If that does not help, restart the computer.";
+
 /// The service's own sentence if it gave one.
 fn start_failure(said: &str) -> String {
     if virtualization_off(said) {
@@ -933,7 +945,7 @@ fn start_failure(said: &str) -> String {
     match said.lines().find_map(|line| line.strip_prefix("factory: ")) {
         Some(why) => format!("Hyperfactory did not start: {why}"),
         None => format!(
-            "Linux inside Windows did not start. Restart the computer and try again. If that does not help, remove Hyperfactory's Linux system and set it up again; your projects on Windows stay as they are. ({said})"
+            "Linux inside Windows did not start. {TRY_LATER} Do not remove Hyperfactory's Linux system for this: your runs are in it. ({said})"
         ),
     }
 }
