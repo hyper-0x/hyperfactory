@@ -366,10 +366,12 @@ impl App {
                     .gap(tokens::space::S)
                     .child(KeyValue::new(
                         provider.name.clone(),
-                        if provider.has_key {
-                            "A key is saved. It is not shown again."
-                        } else {
-                            "No key saved."
+                        match &provider.problem {
+                            Some(problem) => problem.clone(),
+                            None if provider.has_key => {
+                                "A key is saved. It is not shown again.".into()
+                            }
+                            None => "No key saved.".into(),
                         },
                     ))
                     .child(TextInput::new("New key", field))

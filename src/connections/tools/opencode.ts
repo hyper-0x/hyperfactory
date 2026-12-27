@@ -7,7 +7,8 @@ import type { ToolAdapter } from './adapter.ts';
 // The package's own launcher is a placeholder until its postinstall script copies the native program over
 // it. We run the platform package's program directly, so no install script has to run. On Intel the
 // baseline build is the one every processor can run.
-const PLATFORM_PACKAGE = process.arch === 'arm64' ? 'cli-darwin-arm64' : 'cli-darwin-x64-baseline';
+const SYSTEM = process.platform === 'linux' ? 'linux' : 'darwin';
+const PLATFORM_PACKAGE = process.arch === 'arm64' ? `cli-${SYSTEM}-arm64` : `cli-${SYSTEM}-x64-baseline`;
 
 // `run --standalone` always takes a random port and puts its server in a process group of its own, which
 // our group kill would miss. So the server is started here, on the one port the sandbox opens, and `run`

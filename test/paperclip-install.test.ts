@@ -77,6 +77,15 @@ const libraries = (list: object[]): Pack => ({
 });
 const short = { source: 'native/lib/libz.1.2.so', target: 'native/lib/libz.so' };
 
+/** The desktop's variables, as the service on Linux has them. */
+function desktop(t: TestContext): void {
+  for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']) {
+    const before = process.env[name];
+    process.env[name] = '/nowhere';
+    cleanup(t, () => { if (before === undefined) delete process.env[name]; else process.env[name] = before; });
+  }
+}
+
 /** A stand-in npm: notes how it was called, then does what `behave` says. */
 function standInNpm(t: TestContext, behave: 'wait' | 'install' | 'fail') {
   const folder = tempDir(t);
@@ -181,6 +190,8 @@ describe('installing Paperclip', { concurrency: 4 }, () => {
     process.env.npm_config_ignore_scripts = 'false';
     process.env.NPM_TOKEN = 'secret';
     cleanup(t, () => { delete process.env.npm_config_registry; delete process.env.npm_config_ignore_scripts; delete process.env.NPM_TOKEN; });
+    // The service on Linux has the desktop's variables; npm must not.
+    desktop(t);
     const fake = standInNpm(t, 'install');
     const m = await connect(t, { npm: fake.npm });
     assert.equal((await m.install()).state, 'off');
@@ -236,8 +247,8 @@ describe('installing Paperclip', { concurrency: 4 }, () => {
     const reply = await m.app('/api/paperclip/install');
     assert.equal(reply.status, 409);
     assert.ok(reply.json.error!.startsWith(`Paperclip cannot be installed into ${unusable}: `), reply.json.error);
-    const connections = createConnections({ dataDir: join(tempDir(t), 'data'), tools: unusable });
-    assert.ok((await connections.list()).tools.length > 1);
+    // Only made, not listed: listing would start the real tools of this computer.
+    assert.doesNotThrow(() => createConnections({ dataDir: join(tempDir(t), 'data'), tools: unusable }));
   });
 
   test('a lock that cannot be opened while deleting does not end the service', async (t) => {

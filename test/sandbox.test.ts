@@ -63,7 +63,7 @@ describe('sign-ins in the home folder', () => {
     const before = tree(tools);
     const got = inside('cd "$1" || exit; echo x > paperclip/node_modules/program; echo x > new; rm -rf paperclip; mv paperclip gone; echo TRIED', realpathSync(tools));
     assert.deepEqual(tree(tools), before);
-    if (mac) assert.match(got.stdout, /TRIED/, got.stderr);
+    assert.match(got.stdout, /TRIED/, got.stderr);
   });
 
   test('a home folder behind a symlink is covered too', (t) => {
@@ -150,9 +150,7 @@ describe('sandboxed', () => {
   });
 });
 
-test('agents are refused on Linux', { skip: !linux }, () => { assert.throws(() => sandboxed(['true'], { writable: [], network: 'internet' }), /agents/); });
-
-describe('internet mode, for agents', { skip: !mac && 'macOS only for now' }, () => {
+describe('internet mode, for agents', { skip: !mac && 'the macOS sandbox; internet-linux.test.ts has the same for Linux' }, () => {
   const probe = `const net = require('node:net');
     const go = (name, options) => new Promise((done) => { const s = net.connect({ ...options, autoSelectFamily: false }); const end = (word) => { s.destroy(); console.log(name, word); done(); };
       s.setTimeout(1500, () => end('timeout')); s.on('connect', () => end('OPEN')); s.on('error', (e) => end(e.code)); });

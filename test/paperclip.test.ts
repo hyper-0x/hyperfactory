@@ -115,6 +115,12 @@ describe('paperclip', { concurrency: 4 }, () => {
 
   test('switched on: its own environment, our agent, and a call route that only its secret opens', async (t) => {
     const data = dataFolder(t);
+    // The service on Linux has the desktop's variables; Paperclip must not.
+    for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']) {
+      const before = process.env[name];
+      process.env[name] = '/nowhere';
+      cleanup(t, () => { if (before === undefined) delete process.env[name]; else process.env[name] = before; });
+    }
     const m = await connect(t, data);
     assert.deepEqual((await m.app('/api/paperclip')).json, { state: 'off', url: null, version: '2026.1221.0', detail: null, install: null });
     const events = await fetch(`${m.address}/api/events`, { headers: { authorization: `Bearer ${token}` } });
@@ -754,7 +760,7 @@ describe('paperclip', { concurrency: 4 }, () => {
     await eventually('all gone', WAIT, () => left(data).length === 0);
   });
 
-  test('the service: starts it when the switch is on, and stops it when it stops', { skip: process.platform !== 'darwin' }, async (t) => {
+  test('the service: starts it when the switch is on, and stops it when it stops', async (t) => {
     const data = dataFolder(t);
     noneLeft(t, data);
     const root = dirname(data);

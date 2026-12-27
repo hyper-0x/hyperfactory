@@ -10,7 +10,7 @@ import { claude } from '../src/connections/tools/claude.ts';
 import { codex } from '../src/connections/tools/codex.ts';
 import { opencode } from '../src/connections/tools/opencode.ts';
 import { pi } from '../src/connections/tools/pi.ts';
-import { put, tempDir } from './helpers.ts';
+import { put, tempDir, mac } from './helpers.ts';
 
 const tools = [claude, codex, opencode, pi];
 const lines = (...events: object[]) => events.map((e) => JSON.stringify(e)).join('\n') + '\n';
@@ -76,7 +76,7 @@ describe('command lines', () => {
       assert.deepEqual(Object.keys(call.env).filter((name) => /KEY|TOKEN/.test(name)), [], tool.id);
       for (const { file } of call.signInFiles) assert.match(file, own[tool.id]);
     }
-    assert.deepEqual(tools.map((tool) => tool.signInArgs), [['auth', 'login'], ['login'], null, null]);
+    assert.deepEqual(tools.map((tool) => tool.signInArgs), [['auth', 'login'], mac ? ['login'] : null, null, null]);
   });
   test('the model is passed on, for a key with its provider', () => {
     assert.equal(after(claude.prepare(options({ model: 'opus' })).command, '--model'), 'opus');
@@ -180,10 +180,12 @@ describe('reading what a tool printed', () => {
     assert.deepEqual(ask({ authMethod: 'api_key', subscriptionType: null }), { signIn: 'in', billing: 'key' });
     assert.equal(ask({ loggedIn: false }).signIn, 'out');
     assert.deepEqual(claude.status!.read(1, 'unknown command', 'unknown command'), { signIn: 'unknown', billing: 'unknown' });
-    assert.deepEqual(codex.status!.read(0, '', 'Logged in using ChatGPT'), { signIn: 'in', billing: 'plan' });
-    assert.deepEqual(codex.status!.read(0, '', 'Logged in using an API key - sk-***'), { signIn: 'in', billing: 'key' });
-    assert.equal(codex.status!.read(1, '', 'Not logged in').signIn, 'out');
-    assert.equal(codex.status!.read(null, '', '').signIn, 'unknown');
+    if (mac) {
+      assert.deepEqual(codex.status!.read(0, '', 'Logged in using ChatGPT'), { signIn: 'in', billing: 'plan' });
+      assert.deepEqual(codex.status!.read(0, '', 'Logged in using an API key - sk-***'), { signIn: 'in', billing: 'key' });
+      assert.equal(codex.status!.read(1, '', 'Not logged in').signIn, 'out');
+      assert.equal(codex.status!.read(null, '', '').signIn, 'unknown');
+    } else assert.equal(codex.status, null);
     for (const tool of [opencode, pi]) assert.ok(tool.note);
   });
 });

@@ -238,7 +238,8 @@ export interface ToolStatus {
 
 export interface Connections {
   tools: ToolStatus[];
-  providers: { id: ProviderId; name: string; hasKey: boolean }[];
+  /** `problem`: why the key store cannot say, or cannot give the key now. */
+  providers: { id: ProviderId; name: string; hasKey: boolean; problem?: string }[];
   selected: Selection | null;
 }
 
