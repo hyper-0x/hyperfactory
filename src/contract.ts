@@ -30,6 +30,8 @@ export interface Run {
   baseSha: string | null;
   branch: string | null;
   worktreePath: string | null;
+  /** What tells the project's git folder apart, noted at the start (git.ts, projectMark). Missing on older runs. */
+  project?: string | null;
   headSha: string | null;
   checkedSha: string | null;
   reviewedSha: string | null;
@@ -76,7 +78,7 @@ export interface Review {
 }
 
 export type RunEvent =
-  | { type: 'start'; actor: Actor; baseSha: string; branch: string; worktreePath: string }
+  | { type: 'start'; actor: Actor; baseSha: string; branch: string; worktreePath: string; project?: string | null }
   | { type: 'worker_exit'; actor: Actor; attempt: number; exitCode: number | null; headSha: string | null; changedFiles: string[]; log: string; use: ToolUse | null }
   | { type: 'checks_done'; actor: Actor; attempt: number; sha: string; results: CheckResult[] }
   /** `review` is null when the reviewer's output was not valid. `use`: evidence only, null when no tool ran. */

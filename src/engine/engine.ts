@@ -8,7 +8,7 @@ import type { Actor, CheckResult, Engine, FactoryConfig, HumanAction, PinnedWork
 import { runCheck } from './check.ts';
 import { createGate } from './gate.ts';
 import { canStart, checkFolder, copyCheckFolders, unseen } from './prepare.ts';
-import { addCopy, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, headSha as readHead, ignored, openRepo, publish, removeCopy, removeRunFolder, revParse, takeBase, takeIn } from './git.ts';
+import { addCopy, assertSameProject, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, hasPublished, headSha as readHead, ignored, openRepo, projectMark, publish, removeCopy, removeRunFolder, revParse, takeBase, takeIn } from './git.ts';
 import type { Repo } from './git.ts';
 import { LOG_LIMIT } from './process.ts';
 
@@ -86,6 +86,17 @@ export function createEngine(options: {
     return result;
   }
 
+  /**
+   * The project's ref decides whether a run with an approved commit was published, and the run is then saved as
+   * that. Throws where the project cannot be asked.
+   */
+  async function published(run: Run): Promise<boolean> {
+    const { approvedSha: sha, branch } = run;
+    if (!sha || !branch) return false;
+    await assertSameProject(config.repoPath, run.project);
+    return (await hasPublished(config.repoPath, branch, sha)) && apply(run.id, { type: 'published', actor: SYSTEM, sha, ref: `refs/heads/${branch}` }).ok;
+  }
+
   /** At the end of a run: whatever its stages could not delete. */
   async function cleanup(run: Run): Promise<void> {
     if (!TERMINAL_STATES.includes(run.state) || !run.worktreePath) return;
@@ -135,6 +146,7 @@ export function createEngine(options: {
       if (unready) return wait(`Queued runs wait: ${unready}`, Math.min(retryMs, 2000));
       queue = new AbortController();
       const wanted = AbortSignal.any([halt.signal, queue.signal]);
+      const project = await projectMark(config.repoPath);
       // A fetch that fails is made again by the run's first stage, which then says why.
       let baseSha: string;
       try {
@@ -161,6 +173,7 @@ export function createEngine(options: {
         baseSha,
         branch: `factory/${next.id}`,
         worktreePath: join(worktrees, next.id),
+        project,
       });
       if (!started.ok) return;
       drive(next.id);
@@ -204,6 +217,8 @@ export function createEngine(options: {
       // Said once, not found out by one build after the other.
       const unready = run.state === 'BUILDING' || run.state === 'REVIEWING' ? worker.unready?.() : null;
       if (unready) throw new Error(unready);
+      // The one place for every stage: checks and check folders read the project's folder, publishing writes to it.
+      await assertSameProject(config.repoPath, run.project);
       // Before the stage's time starts: it has its own, much longer.
       await fetched(run, signal);
       // Taken once: what is waited for is what runs.
@@ -213,7 +228,7 @@ export function createEngine(options: {
       const leave = kind && (await enter(kind, signal));
       // Waiting does not count in the stage's time.
       timer = setTimeout(() => controller.abort('timeout'), config.stageTimeoutMs);
-      const abandoned = new Promise<never>((_, reject) => {
+      const abandoned = () => new Promise<never>((_, reject) => {
         signal.addEventListener(
           'abort',
           () => void sleep(ABORT_GRACE_MS, undefined, { signal: done.signal }).then(() => reject(new Error('stage did not stop')), () => {}),
@@ -221,7 +236,9 @@ export function createEngine(options: {
         );
       });
       // Given back when the stage has really ended, also one that was abandoned: its agent may still be running.
-      event = await Promise.race([stage(run, pinned, signal).finally(() => leave?.()), abandoned]);
+      const work = stage(run, pinned, signal).finally(() => leave?.());
+      // Publishing is never abandoned: nothing is said about it while its git may still be writing.
+      event = await (run.state === 'PUBLISHING' ? work : Promise.race([work, abandoned()]));
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     } finally {
@@ -232,6 +249,8 @@ export function createEngine(options: {
     if (!running || signal.reason === 'cancel' || signal.reason === 'stop') return false;
     if (signal.aborted) failure = `${run.state.toLowerCase()} timed out after ${config.stageTimeoutMs} ms`;
     if (failure !== undefined || !event) {
+      // git may have made the branch before it failed or was stopped.
+      if (run.state === 'PUBLISHING' && (await published(run).catch(() => false))) return true;
       event = { type: 'failed', actor: SYSTEM, attempt: run.attempt, reason: failure ?? 'stage gave no result' };
     }
     try {
@@ -295,7 +314,7 @@ export function createEngine(options: {
     if (state === 'PUBLISHING') {
       const sha = run.approvedSha;
       if (!sha) throw new Error('run has no approved commit');
-      await publish(repo, { branch, baseSha, sha }, signal);
+      await publish(repo, { branch, baseSha, sha, project: run.project }, signal);
       return { type: 'published', actor: SYSTEM, sha, ref: `refs/heads/${branch}` };
     }
 
@@ -378,11 +397,13 @@ export function createEngine(options: {
   return {
     async start() {
       if (running) return;
-      const runs = store.listRuns();
-      for (const run of runs) {
+      for (const run of store.listRuns()) {
+        // Publishing may have reached the project without that being saved.
+        if ((run.state === 'PUBLISHING' || run.state === 'NEEDS_ATTENTION') && (await published(run).catch(() => false))) continue;
         if (!ACTIVE_STATES.includes(run.state)) continue;
         apply(run.id, { type: 'failed', actor: SYSTEM, attempt: run.attempt, reason: 'interrupted by a restart' });
       }
+      const runs = store.listRuns();
       running = true;
       opened = undefined;
       halt = new AbortController();
@@ -412,8 +433,19 @@ export function createEngine(options: {
     },
 
     async act(runId: string, action: HumanAction, actor: Actor) {
-      if (!store.getRun(runId)) return { ok: false, reason: 'no such run' };
+      const before = store.getRun(runId);
+      if (!before) return { ok: false, reason: 'no such run' };
       if (closed && action.type !== 'cancel') return { ok: false, reason: closed };
+      if (action.type === 'cancel' && actor.kind === 'human' && before.state === 'NEEDS_ATTENTION' && before.approvedSha) {
+        try {
+          if (await published(before)) {
+            await cleanup(store.getRun(runId)!);
+            return { ok: false, reason: 'This run was published: the project has its branch, so it is not cancelled' };
+          }
+        } catch (error) {
+          return { ok: false, reason: `Not cancelled, because the project cannot be asked whether it has the branch: ${error instanceof Error ? error.message : error}` };
+        }
+      }
       const result = apply(runId, { ...action, actor });
       if (!result.ok) return result;
       const job = jobs.get(runId);

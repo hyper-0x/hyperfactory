@@ -35,6 +35,7 @@ export const SANDBOX = [
   'test/prepare.test.ts',
   'test/paperclip.test.ts',
   'test/process.test.ts',
+  'test/publish-truth.test.ts',
   'test/refusal-linux.test.ts',
   'test/rust-linux.test.ts',
   'test/sandbox-linux.test.ts',

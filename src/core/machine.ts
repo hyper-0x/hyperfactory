@@ -52,7 +52,7 @@ export const transition: Transition = (run, event, config, now) => {
         approvedSha: null,
         // A retried run keeps its worktree.
         ...(run.worktreePath === null
-          ? { baseSha: event.baseSha, branch: event.branch, worktreePath: event.worktreePath }
+          ? { baseSha: event.baseSha, branch: event.branch, worktreePath: event.worktreePath, ...(event.project ? { project: event.project } : {}) }
           : {}),
       });
 
@@ -111,7 +111,8 @@ export const transition: Transition = (run, event, config, now) => {
       return rebuild(run, now, config, { feedback: event.comment });
 
     case 'published':
-      if (run.state !== 'PUBLISHING') return wrongState();
+      // Also from NEEDS_ATTENTION: the branch was seen in the project after publishing had failed or was interrupted.
+      if (run.state !== 'PUBLISHING' && run.state !== 'NEEDS_ATTENTION') return wrongState();
       if (event.sha !== run.approvedSha) return refuse('The published commit is not the approved one');
       return to(run, now, { state: 'DONE' });
 
@@ -128,6 +129,8 @@ export const transition: Transition = (run, event, config, now) => {
     case 'cancel':
       if (TERMINAL_STATES.includes(run.state)) return wrongState();
       if (!isHuman) return needsHuman();
+      // The branch may be in the project already: a run is never both published and cancelled.
+      if (run.state === 'PUBLISHING') return refuse('This run is being published and cannot be cancelled now: wait until that has ended');
       return to(run, now, { state: 'CANCELLED' });
 
     default:

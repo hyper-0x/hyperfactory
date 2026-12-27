@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { run } from './process.ts';
@@ -138,6 +138,40 @@ async function ask(project: string, args: string[]): Promise<string> {
 
 /** Untrusted text for a message: one line, printable, short. */
 const clean = (text: string): string => text.replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
+
+/** A folder's inode and time of creation. Not the device number, which changes for an external disk. */
+function folderMark(folder: string): string {
+  const { ino, birthtimeNs } = statSync(folder, { bigint: true });
+  return `${ino}:${birthtimeNs}`;
+}
+
+/** What tells the project's git folder apart from a copy, a clone or another one at the same path; null: there is none. */
+export async function projectMark(project: string): Promise<string | null> {
+  try {
+    return folderMark(await ask(project, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Throws unless the project's folder is there and, for a run that noted it, still the one it started from.
+ * `common`: the git folder that is about to be written, which must be that one too.
+ */
+export async function assertSameProject(project: string, mark: string | null | undefined, common?: string): Promise<void> {
+  const now = await projectMark(project);
+  if (now !== null && (!mark || (now === mark && (!common || folderMark(common) === mark)))) return;
+  throw new Error(
+    "the project's folder is not there, or is not the one this run started from (a copy, a clone or a restored backup counts as another): " +
+      `put the original folder back at ${project} and press Retry, or open the project at its new place and start a new run`,
+  );
+}
+
+/** Whether the project's branch has the commit: it was published, whatever has been added since. */
+export async function hasPublished(project: string, branch: string, sha: string): Promise<boolean> {
+  const at = await tip(project, [], `refs/heads/${branch}`);
+  return at !== undefined && (at === sha || (await exec(project, ['merge-base', '--is-ancestor', sha, at])).exitCode === 0);
+}
 
 /**
  * The factory's own repository for one project. All copies, run branches, diffs and commits live in it, so
@@ -630,11 +664,17 @@ function assertNoLinks(common: string, ref: string): void {
  */
 export async function publish(
   repo: Repo,
-  { branch, baseSha, sha }: { branch: string; baseSha: string; sha: string },
+  { branch, baseSha, sha, project }: { branch: string; baseSha: string; sha: string; project?: string | null },
   signal?: AbortSignal,
 ): Promise<void> {
   const ref = `refs/heads/${branch}`;
   if ((await tip(repo.git, ours(repo), ref, signal)) !== sha) throw new Error(`${branch} no longer points at the approved commit`);
+  // Before each of the two writes: nothing goes into another repository than the run started from.
+  const same = () => assertSameProject(repo.project, project, repo.common);
+  await same();
+  if (!(await tip(repo.project, [], baseSha, signal))) {
+    throw new Error(`the project no longer has the commit this run started from (${baseSha}), so nothing is published: bring that commit back and press Retry, or start a new run`);
+  }
   await assertOwnGitFolder(repo.project);
   assertNoLinks(repo.common, ref);
   await assertNoRefHook(repo.project, signal);
@@ -650,6 +690,7 @@ export async function publish(
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   if (moved.exitCode !== 0) throw new Error(`could not copy the commit into the project: ${moved.log.trim()}`);
+  await same();
   if ((await tip(repo.project, [], ref, signal)) === sha) return;
   // The empty old value: only if there is no such branch.
   const made = await exec(repo.project, ['update-ref', '--no-deref', ref, sha, ''], signal);

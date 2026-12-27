@@ -178,6 +178,8 @@ function Actions({ run, url }: { run: Run; url: string }) {
   }
 
   const { headSha } = run;
+  // No Cancel here: the branch may be in the project already.
+  if (run.state === 'PUBLISHING') return <p className="muted">Being published. It cannot be cancelled now.</p>;
   return (
     <section className="actions" aria-label="Actions">
       {run.state === 'AWAITING_APPROVAL' && headSha && (
