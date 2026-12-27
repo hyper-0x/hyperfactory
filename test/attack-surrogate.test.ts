@@ -20,7 +20,8 @@ async function serve(t: TestContext, f: F) {
   cleanup(t, () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
-async function keep(t: TestContext, f: F, id: string, name: string) {
+/** `end`: the state the run is in by now. */
+async function keep(t: TestContext, f: F, id: string, name: string, end = 'AWAITING_APPROVAL') {
   const at = await serve(t, f);
   const size: number[] = [];
   for (const [path, kind] of [[`/api/runs/${id}`, 'run'], ['/api/state', 'state']]) {
@@ -28,12 +29,13 @@ async function keep(t: TestContext, f: F, id: string, name: string) {
     size.push(text.length);
     if (process.env.OUT) writeFileSync(`${process.env.OUT}/${name}.${kind}`, text);
   }
-  t.diagnostic(`${name} sizes ${size} state ${f.get(id).state}`);
+  t.diagnostic(`${name} sizes ${size}`);
+  assert.equal(f.get(id).state, end, name);
 }
 const build = async ({ worktreePath }: { worktreePath: string }) => { put(worktreePath, { 'a.txt': 'x' }); return { exitCode: 0, log: '' }; };
 
 test('L1', async (t) => { const f = makeFactory(t, { worker: makeWorker({ review: () => '{"summary":"ok \\ud800","findings":[]}' }) }); await keep(t, f, (await f.go()).id, 'L1'); });
-test('L3', async (t) => { const f = makeFactory(t, { worker: pinned({ build, review: async () => ({ exitCode: 1, output: '\u{1F600}'.repeat(3000) + 'x' }) }) }); await keep(t, f, (await f.go()).id, 'L3'); });
+test('L3', async (t) => { const f = makeFactory(t, { worker: pinned({ build, review: async () => ({ exitCode: 1, output: '\u{1F600}'.repeat(3000) + 'x' }) }) }); await keep(t, f, (await f.go()).id, 'L3', 'NEEDS_ATTENTION'); });
 test('L2', async (t) => { const f = makeFactory(t, { config: { checks: [{ name: 'c \ud800', command: ['node', '-e', 'process.stdout.write("\\u{1F600}".repeat(5000)+"x\\0\\x01")'] }] } }); await keep(t, f, (await f.go()).id, 'L2'); });
 test('names', async (t) => {
   const f = makeFactory(t, { worker: makeWorker({ build: (p) => put(p, { 'a\u0001\n"\\\u2028\u{1F600}': 'x\0' }), review: () => JSON.stringify({ summary: '\0\u2028\uffff', findings: [{ severity: 'advice', file: '\udc00', message: '__proto__' }] }) }) });
@@ -57,7 +59,7 @@ test('findings', async (t) => {
   let id = '';
   for (let i = 0; i < 23; i++) id = (await f.go()).id;
   await f.engine.act(id, { type: 'cancel' } as any, { kind: 'human', name: 'me' } as any);
-  await keep(t, f, id, 'findings');
+  await keep(t, f, id, 'findings', 'CANCELLED');
 });
 
 test('cancel while publishing and after publishing is refused', async (t) => {

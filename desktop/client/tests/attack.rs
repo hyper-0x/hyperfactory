@@ -2,10 +2,9 @@
 use factory_client::{RunDetail, State};
 
 #[test]
+#[ignore = "needs OUT: the folder that test/attack-surrogate.test.ts wrote its replies to"]
 fn real_replies_can_be_read() {
-    let Ok(folder) = std::env::var("OUT") else {
-        return;
-    };
+    let folder = std::env::var("OUT").expect("OUT");
     let mut bad = Vec::new();
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();

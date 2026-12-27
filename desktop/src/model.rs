@@ -14,24 +14,31 @@ use crate::app::{Draft, Screen};
 /// What was refused, kept by the screen it belongs to until the person has been
 /// there: an answer can come after they have moved on.
 #[derive(Default)]
-pub struct Failures(Vec<(Screen, String)>);
+pub struct Failures(Vec<(Screen, u64, String)>, u64);
 
 impl Failures {
     pub fn put(&mut self, screen: Screen, why: String) {
         self.forget(&screen);
-        self.0.push((screen, why));
+        self.1 += 1;
+        self.0.push((screen, self.1, why));
     }
 
     pub fn get(&self, screen: &Screen) -> Option<&str> {
-        self.0
-            .iter()
-            .find(|(of, _)| of == screen)
-            .map(|(_, why)| why.as_str())
+        self.of(screen).map(|(_, _, why)| why.as_str())
+    }
+
+    /// Which refusal is showing: a new one has a new number, whatever it says.
+    pub fn number(&self, screen: &Screen) -> Option<u64> {
+        self.of(screen).map(|(_, number, _)| *number)
+    }
+
+    fn of(&self, screen: &Screen) -> Option<&(Screen, u64, String)> {
+        self.0.iter().find(|(of, ..)| of == screen)
     }
 
     /// The person has seen it and left, or is trying again.
     pub fn forget(&mut self, screen: &Screen) {
-        self.0.retain(|(of, _)| of != screen);
+        self.0.retain(|(of, ..)| of != screen);
     }
 }
 

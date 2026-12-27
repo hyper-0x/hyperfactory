@@ -13,7 +13,6 @@ use crate::{
     model,
 };
 
-/// Named, so that a test can see where it is drawn.
 /// One for each thing `model::against` can say: checks, review, cut change.
 const AGAINST: [&str; 3] = [
     "approve-against-0",
@@ -21,6 +20,7 @@ const AGAINST: [&str; 3] = [
     "approve-against-2",
 ];
 
+/// Named, so that a test can see where it is drawn.
 fn marked(name: &'static str, child: impl IntoElement) -> impl IntoElement {
     div()
         .flex_none()

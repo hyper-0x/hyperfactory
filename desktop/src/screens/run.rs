@@ -176,7 +176,7 @@ impl App {
                 .child(ErrorNote::new(error.to_owned()))
                 .into_any_element()
         });
-        let failed = failure.is_some();
+        let failed = self.failures.number(&self.screen);
         let content = match tab {
             Tab::Overview => self.overview(detail, cx),
             Tab::Checks => vec![
@@ -188,9 +188,9 @@ impl App {
             Tab::Changes => vec![changes(detail, diff, self.ask.is_none().then_some(&me), cx)],
             Tab::Events => vec![events(detail, cx)],
         };
-        // Its own place in each view of each run, and at the top again when
+        // Its own place in each view of each run, and at the top again each time
         // something has gone wrong, so that it is seen.
-        let view = SharedString::from(format!("run-{id}-{tab:?}-{failed}"));
+        let view = SharedString::from(format!("run-{id}-{tab:?}-{failed:?}"));
 
         v_flex()
             .size_full()

@@ -326,7 +326,11 @@ fn end_row(
         .border_t_1()
         .border_color(c.border)
         .bg(c.surface)
-        .text_color(c.muted)
+        .text_color(theme::readable(
+            c.muted,
+            theme::solid(c.background).blend(c.surface),
+            c.foreground,
+        ))
         .font_family(tokens::FONT_UI)
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .cursor_default()
@@ -448,6 +452,10 @@ impl Kept {
 
 #[derive(Clone, Copy)]
 struct Colors {
+    /// Of the box, and of a row with no fill of its own.
+    ground: Hsla,
+    text: Hsla,
+    foreground: Hsla,
     header: Hsla,
     hunk: Hsla,
     added: Hsla,
@@ -457,6 +465,45 @@ struct Colors {
     selection: Hsla,
 }
 
+impl Colors {
+    fn of(c: &theme::Colors, selection: Hsla) -> Self {
+        Self {
+            ground: theme::solid(c.background),
+            text: c.code_foreground,
+            foreground: c.foreground,
+            header: c.raised,
+            hunk: c.accent.opacity(0.12),
+            added: c.ansi[2].opacity(0.18),
+            removed: c.ansi[1].opacity(0.18),
+            warning: c.blocked.opacity(0.35),
+            mark: c.blocked.opacity(0.35),
+            selection,
+        }
+    }
+
+    fn fill(&self, kind: Kind) -> Option<Hsla> {
+        match kind {
+            Kind::Text | Kind::Context => None,
+            Kind::Header => Some(self.header),
+            Kind::Hunk => Some(self.hunk),
+            Kind::Added => Some(self.added),
+            Kind::Removed => Some(self.removed),
+            Kind::Warning => Some(self.warning),
+        }
+    }
+
+    /// The text's colour on `ground`, whatever theme of the user's own.
+    fn ink(&self, ground: Hsla) -> Hsla {
+        theme::readable(self.text, ground, self.foreground)
+    }
+
+    /// A row's ground: its fill, if it has one, over the box's.
+    fn under(&self, kind: Kind) -> Hsla {
+        self.fill(kind)
+            .map_or(self.ground, |fill| self.ground.blend(fill))
+    }
+}
+
 fn row_element(
     number: usize,
     rows: &Rc<Vec<Row>>,
@@ -464,15 +511,12 @@ fn row_element(
     colors: Colors,
 ) -> AnyElement {
     let row = &rows[number];
-    let fill = match row.kind {
-        Kind::Text | Kind::Context => None,
-        Kind::Header => Some(colors.header),
-        Kind::Hunk => Some(colors.hunk),
-        Kind::Added => Some(colors.added),
-        Kind::Removed => Some(colors.removed),
-        Kind::Warning => Some(colors.warning),
-    };
+    let fill = colors.fill(row.kind);
+    // The signs and the marks beside a row are drawn in this colour too.
+    let under = colors.under(row.kind);
+    let marked = under.blend(colors.mark);
     let mark = HighlightStyle {
+        color: Some(colors.ink(marked)),
         background_color: Some(colors.mark),
         ..Default::default()
     };
@@ -504,6 +548,7 @@ fn row_element(
         .w_full()
         .gap(tokens::space::S)
         .px(tokens::space::M)
+        .text_color(colors.ink(under))
         .when_some(fill, |d, color| d.bg(color))
         // The column is the padding left of the text: see `RowText::paint`.
         .child(
@@ -514,7 +559,9 @@ fn row_element(
                 .debug_selector(move || format!("text-{number}"))
                 .child(text),
         )
-        .when(row.right_to_left, |d| d.child(RightToLeftTag))
+        .when(row.right_to_left, |d| {
+            d.child(div().text_color(colors.ink(marked)).child(RightToLeftTag))
+        })
         .into_any_element()
 }
 
@@ -781,15 +828,7 @@ fn block(
         "End of the log"
     };
     let c = theme::colors(cx);
-    let colors = Colors {
-        header: c.raised,
-        hunk: c.accent.opacity(0.12),
-        added: c.ansi[2].opacity(0.18),
-        removed: c.ansi[1].opacity(0.18),
-        warning: c.blocked.opacity(0.35),
-        mark: c.blocked.opacity(0.35),
-        selection: gpui_base::Theme::global(cx).tokens.colors.selection,
-    };
+    let colors = Colors::of(&c, gpui_base::Theme::global(cx).tokens.colors.selection);
     let child = if scrolls {
         let (rows, frame, reached) = (rows.clone(), frame.clone(), reached.clone());
         let height = window.viewport_size().height * BOX_SHARE;
@@ -836,8 +875,8 @@ fn block(
             }
         })
         .border_color(c.border)
-        .bg(c.background)
-        .text_color(c.code_foreground)
+        .bg(colors.ground)
+        .text_color(colors.ink(colors.ground))
         .mono()
         .small()
         .line_height(gpui::relative(1.6))

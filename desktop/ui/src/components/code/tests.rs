@@ -1,6 +1,7 @@
 use gpui::px;
 
-use super::{CHUNK, CONTINUED, Diff, Kind, Row, copied, keeps_wheel, rows};
+use super::{CHUNK, CONTINUED, Colors, Diff, Kind, Row, copied, keeps_wheel, rows};
+use crate::theme::{self, Library, Theme, contrast};
 
 fn diff_rows(text: &str) -> Vec<Row> {
     let mut diff = Diff::default();
@@ -144,4 +145,58 @@ fn a_log_keeps_its_first_character() {
         rows.iter()
             .all(|r| r.sign_len() == 0 && r.mark(0).is_empty())
     );
+}
+
+/// A theme of the user's own may give text and ground one colour. The change
+/// and the log are read all the same, and a shipped theme is left as it is.
+#[test]
+fn no_theme_hides_a_row() {
+    let kinds = [
+        Kind::Text,
+        Kind::Header,
+        Kind::Hunk,
+        Kind::Added,
+        Kind::Removed,
+        Kind::Context,
+        Kind::Warning,
+    ];
+    let one = r##"{"appearance":"dark","background":"#0f1012","foreground":"#0f1012"}"##;
+    let mine = Theme::parse("mine", one).expect("it loads");
+    let shipped = Library::shipped();
+    let mut ours = 0;
+    for theme in std::iter::once(&mine).chain(shipped.all()) {
+        let c = theme.colors;
+        let our = theme.id.starts_with("factory-");
+        ours += usize::from(our);
+        let colors = Colors::of(&c, c.selection);
+        for kind in kinds {
+            let under = colors.under(kind);
+            let marked = under.blend(colors.mark);
+            for ground in [under, marked] {
+                let ratio = contrast(colors.ink(ground), ground);
+                assert!(ratio >= 4.5, "{} {kind:?}: {ratio:.2}", theme.id);
+                // A mark on the warning's own red is the one pair of ours that
+                // falls short (4.17 in the dark theme), and is mended too.
+                if our && !(kind == Kind::Warning && ground == marked) {
+                    assert_eq!(
+                        colors.ink(ground),
+                        c.code_foreground,
+                        "{} {kind:?}",
+                        theme.id
+                    );
+                }
+            }
+        }
+        if our {
+            let end = theme::solid(c.background).blend(c.surface);
+            assert_eq!(
+                theme::readable(c.muted, end, c.foreground),
+                c.muted,
+                "{}",
+                theme.id
+            );
+            assert_eq!(colors.ground, c.background, "{}", theme.id);
+        }
+    }
+    assert_eq!(ours, 2);
 }

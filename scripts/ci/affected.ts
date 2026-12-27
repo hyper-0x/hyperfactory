@@ -15,6 +15,7 @@ export const SANDBOX = [
   'test/agent-leftovers.test.ts',
   'test/agent-runs.test.ts',
   'test/agents.test.ts',
+  'test/attack-surrogate.test.ts',
   'test/attacks-linux.test.ts',
   'test/claude-sign-in.test.ts',
   'test/claude-worker.test.ts',

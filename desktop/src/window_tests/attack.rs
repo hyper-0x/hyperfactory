@@ -432,3 +432,51 @@ fn b3_a_change_behind_a_question_is_not_seen(cx: &mut TestAppContext) {
         "seen behind the question"
     );
 }
+
+/// A second refusal on the same run, after the page was scrolled down.
+#[gpui::test]
+fn a_second_refusal_is_scrolled_to(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    let made = Made {
+        summary: "line\n".repeat(200),
+        ..Default::default()
+    };
+    show(&app, cx, &made, SHORT);
+    choose(&app, cx, Tab::Review);
+    let fail = |app: &Entity<App>, cx: &mut VisualTestContext, why: &str| {
+        app.update(cx, |app, cx| {
+            app.failures.put(Screen::Run("r".into()), why.into());
+            cx.notify();
+        });
+        settle(cx);
+    };
+    fail(&app, cx, "Not approved: one");
+    assert!(inside(cx, "run-failure", "run-content"));
+    wheel(cx, "run-content", Pixels::from(2000.));
+    question(&app, cx, &made);
+    show(
+        &app,
+        cx,
+        &Made {
+            attempt: 2,
+            summary: "line\n".repeat(200),
+            ..Default::default()
+        },
+        SHORT,
+    );
+    app.read_with(cx, |app, _| {
+        assert!(app.ask.is_none());
+        let why = app.failures.get(&Screen::Run("r".into()));
+        assert!(why.is_some_and(|why| why.contains("moved on")));
+    });
+    assert!(
+        inside(cx, "run-failure", "run-content"),
+        "the question vanished, and why is off the screen"
+    );
+    // The same words again are still a new refusal.
+    wheel(cx, "run-content", Pixels::from(2000.));
+    assert!(!inside(cx, "run-failure", "run-content"));
+    fail(&app, cx, "Not approved: one");
+    fail(&app, cx, "Not approved: one");
+    assert!(inside(cx, "run-failure", "run-content"));
+}
