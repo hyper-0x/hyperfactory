@@ -19,7 +19,10 @@ use factory_ui::{
     theme::{self, Appearance, Choice, Library},
 };
 use futures::{StreamExt as _, channel::mpsc};
-use gpui::{AppContext as _, Context, Entity, FocusHandle, Task, Window, WindowAppearance};
+use gpui::{
+    AppContext as _, Context, Entity, FocusHandle, Focusable as _, KeyBinding, Task, Window,
+    WindowAppearance,
+};
 
 use crate::{
     model,
@@ -52,6 +55,14 @@ pub enum Link {
     Down(String),
 }
 
+gpui::actions!(hyperfactory, [NewRequest]);
+
+/// Cmd+N opens the request screen from anywhere.
+pub fn bind_keys(app: Entity<App>, cx: &mut gpui::App) {
+    cx.bind_keys([KeyBinding::new("secondary-n", NewRequest, None)]);
+    cx.on_action(move |_: &NewRequest, cx| app.update(cx, |app, cx| app.new_request(cx)));
+}
+
 /// The views of a run.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -74,7 +85,6 @@ impl Tab {
 
 #[derive(Clone, PartialEq)]
 pub enum Ask {
-    NewRequest,
     /// The commit that was on screen when the question was asked.
     Approve {
         run: String,
@@ -171,13 +181,19 @@ pub struct App {
     pub seen_end: HashSet<String>,
     /// The view of the run on screen; none until the run has arrived.
     pub tab: Option<Tab>,
+    /// What is typed for a new request. It stays until the service has taken it.
+    pub request_text: Entity<TextareaState>,
+    pub sending: bool,
+    /// Sending was tried, so an empty text is answered.
+    pub tried: bool,
+    /// The text the service has taken, to be cleared on the next draw.
+    pub(crate) taken: Option<String>,
+    pub(crate) focus_request: bool,
     /// The parts of the window Tab goes through, in order.
     pub(crate) areas: [FocusHandle; 4],
     pub open_logs: HashSet<String>,
     /// Indexed by `ToolId as usize`.
     pub drafts: [Draft; 6],
-    pub title: Entity<InputState>,
-    pub description: Entity<TextareaState>,
     pub comment: Entity<TextareaState>,
     /// In the order of `PROVIDERS`.
     pub keys: [Entity<InputState>; 3],
@@ -297,8 +313,11 @@ impl App {
         let mut theme_errors = theme_errors;
         theme_errors.extend(damaged);
 
-        let title = input(window, cx, "What should change?", false);
-        let description = textarea(window, cx, "Details the agent needs (optional)");
+        let request_text = textarea(
+            window,
+            cx,
+            "First line: the title. Then anything the tool should know.",
+        );
         let comment = textarea(window, cx, "What has to be different");
         let protected = textarea(window, cx, "One per line, such as docs or src/keys.ts");
         let keys = PROVIDERS.map(|_| input(window, cx, "Paste a key", true));
@@ -354,14 +373,17 @@ impl App {
             seen_end: HashSet::new(),
             open_logs: HashSet::new(),
             tab: None,
+            request_text,
+            sending: false,
+            tried: false,
+            taken: None,
+            focus_request: false,
             areas: std::array::from_fn(|_| cx.focus_handle()),
             #[cfg(test)]
             as_up: false,
             #[cfg(test)]
             requests: 0,
             drafts: Default::default(),
-            title,
-            description,
             comment,
             keys,
             models,
@@ -420,6 +442,7 @@ impl App {
         self.shown_choice = None;
         self.close_question();
         self.busy = false;
+        self.sending = false;
         self.error = None;
         self.state_slot = Slot::default();
         self.detail_slot = Slot::default();
@@ -528,6 +551,7 @@ impl App {
                             app.link = Link::Down(why);
                             app.close_question();
                             app.busy = false;
+                            app.sending = false;
                         }
                     }
                     cx.notify();
@@ -802,19 +826,8 @@ impl App {
     }
 
     pub fn ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
-        // Instead of an attempt that can only fail.
-        if matches!(ask, Ask::NewRequest) && self.no_tool() {
-            self.go(Screen::Connections, cx);
-            return;
-        }
-        match ask {
-            Ask::NewRequest => {
-                self.title.update(cx, |s, cx| s.set_value("", window, cx));
-                self.description
-                    .update(cx, |s, cx| s.set_value("", window, cx));
-            }
-            Ask::Reject(_) => self.comment.update(cx, |s, cx| s.set_value("", window, cx)),
-            _ => {}
+        if matches!(ask, Ask::Reject(_)) {
+            self.comment.update(cx, |s, cx| s.set_value("", window, cx));
         }
         self.ask = Some(ask);
         self.asked += 1;
@@ -834,7 +847,6 @@ impl App {
     /// The open question's answer can be sent.
     pub fn ready(&self, cx: &gpui::App) -> bool {
         match &self.ask {
-            Some(Ask::NewRequest) => !self.title.read(cx).value().trim().is_empty(),
             Some(Ask::Reject(_)) => !self.comment.read(cx).value().trim().is_empty(),
             Some(_) => true,
             None => false,
@@ -853,7 +865,6 @@ impl App {
             return;
         }
         match self.ask.clone() {
-            Some(Ask::NewRequest) => self.create(cx),
             Some(Ask::Approve { run, sha }) => self.act(run, Action::Approve { sha }, cx),
             Some(Ask::Reject(run)) => {
                 let comment = self.comment.read(cx).value().trim().to_owned();
@@ -894,6 +905,92 @@ impl App {
         !working
     }
 
+    /// The request screen, ready to be typed in; with no tool, the way to
+    /// choose one.
+    pub fn new_request(&mut self, cx: &mut Context<Self>) {
+        // A question is answered first.
+        if self.ask.is_some() {
+            return;
+        }
+        if self.no_tool() {
+            self.go(Screen::Connections, cx);
+            return;
+        }
+        self.go(Screen::Runs, cx);
+        self.focus_request = true;
+        cx.notify();
+    }
+
+    /// Asks the service for the typed change. One at a time: a second press
+    /// while it is on its way does nothing.
+    pub fn send(&mut self, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
+        if self.no_tool() {
+            self.go(Screen::Connections, cx);
+            return;
+        }
+        self.tried = true;
+        cx.notify();
+        let typed = self.request_text.read(cx).value().to_string();
+        let Ok((title, description)) = model::request(&typed) else {
+            return;
+        };
+        self.sending = true;
+        #[cfg(test)]
+        {
+            self.requests += 1;
+        }
+        self.failures.forget(&Screen::Runs);
+        self.request(
+            cx,
+            move |client| client.create(&title, &description),
+            move |app, result, cx| app.answered(typed, result.map(|run| run.id), cx),
+        );
+    }
+
+    /// The service's answer to a request.
+    pub(crate) fn answered(
+        &mut self,
+        typed: String,
+        result: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sending = false;
+        match result {
+            Ok(run) => {
+                self.tried = false;
+                self.taken = Some(typed);
+                // Someone who has looked elsewhere stays there.
+                if self.screen == Screen::Runs && self.ask.is_none() {
+                    self.go(Screen::Run(run), cx);
+                }
+            }
+            Err(error) => self.failures.put(
+                Screen::Runs,
+                format!("The request was not started: {error}"),
+            ),
+        }
+        self.refresh_state(cx);
+        cx.notify();
+    }
+
+    /// What the draw after a change has to do, as only it has the window.
+    pub(crate) fn settle_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Typed further meanwhile, it stays.
+        if let Some(taken) = self.taken.take()
+            && self.request_text.read(cx).value() == taken.as_str()
+        {
+            self.request_text
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        if std::mem::take(&mut self.focus_request) {
+            let field = self.request_text.focus_handle(cx);
+            window.defer(cx, move |window, cx| field.focus(window, cx));
+        }
+    }
+
     /// The run on screen has arrived. The first time, it says which view opens:
     /// the change where it waits for approval. After that the person chooses.
     pub(crate) fn show_detail(&mut self, result: Result<(RunDetail, String), String>) {
@@ -913,35 +1010,6 @@ impl App {
     /// screen.
     pub(crate) fn end_seen(&self, run: &Run, sha: &str) -> bool {
         self.seen_end.contains(&seen_key(&run.id, run.attempt, sha))
-    }
-
-    fn create(&mut self, cx: &mut Context<Self>) {
-        let title = self.title.read(cx).value().trim().to_owned();
-        let description = self.description.read(cx).value().trim().to_owned();
-        let asked = self.asked;
-        self.busy = true;
-        self.error = None;
-        self.request(
-            cx,
-            move |client| client.create(&title, &description),
-            move |app, result, cx| {
-                app.busy = false;
-                match result {
-                    Ok(run) if app.asked == asked => {
-                        app.close_question();
-                        app.go(Screen::Run(run.id), cx);
-                    }
-                    // Dismissed meanwhile: the person stays where they are.
-                    Ok(_) => {}
-                    Err(error) if app.asked == asked => app.error = Some(error),
-                    Err(error) => app.failures.put(
-                        Screen::Runs,
-                        format!("The request was not started: {error}"),
-                    ),
-                }
-                app.refresh_state(cx);
-            },
-        );
     }
 
     pub fn act(&mut self, run: String, action: Action, cx: &mut Context<Self>) {
@@ -1121,8 +1189,7 @@ mod tests {
         assert!(!approve.held(false));
         assert!(Ask::Reject("r".into()).held(true));
         assert!(Ask::Cancel("r".into()).held(true));
-        // A new request dismissed while it is sent is only not opened.
-        assert!(!Ask::NewRequest.held(true));
+        assert!(!Ask::Quit.held(true));
     }
 
     #[test]

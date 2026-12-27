@@ -1,5 +1,5 @@
-//! The run's views and its decision bar, in the whole window as the app draws
-//! it.
+//! The run's views, its decision bar and the request screen, in the whole
+//! window as the app draws it.
 
 use super::*;
 use crate::app::Tab;
@@ -7,6 +7,7 @@ use crate::app::Tab;
 /// The app as if the service were there, on a window of the smallest size.
 fn up(cx: &mut TestAppContext) -> (Entity<App>, &mut VisualTestContext) {
     let (app, cx) = open(cx, app);
+    cx.update(|_, cx| crate::app::bind_keys(app.clone(), cx));
     app.update(cx, |app, cx| {
         app.as_up = true;
         app.state = Some(Ok(state(json!([]))));
@@ -490,6 +491,137 @@ fn up_and_down_move_along_the_list_and_stop_at_its_ends(cx: &mut TestAppContext)
         settle(cx);
         assert_eq!(open(&app, cx), at, "{keys}");
     }
+}
+
+fn typed(app: &Entity<App>, cx: &mut VisualTestContext) -> String {
+    app.read_with(cx, |app, cx| app.request_text.read(cx).value().to_string())
+}
+
+fn write(app: &Entity<App>, cx: &mut VisualTestContext, text: &str) {
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.request_text
+                .update(cx, |s, cx| s.set_value(text.to_owned(), window, cx));
+            cx.notify();
+        })
+    });
+    settle(cx);
+}
+
+/// Cases 8 and 9.
+#[gpui::test]
+fn a_request_is_typed_sent_once_and_kept_until_taken(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    app.update(cx, |app, cx| app.go(Screen::Settings, cx));
+    settle(cx);
+    cx.simulate_keystrokes("secondary-n");
+    settle(cx);
+    assert!(app.read_with(cx, |app, _| app.screen == Screen::Runs && app.ask.is_none()));
+    // The field has the keyboard; an empty first line is refused in words.
+    cx.simulate_keystrokes("secondary-enter");
+    settle(cx);
+    assert!(drawn(cx, "request-problem"));
+    assert_eq!(app.read_with(cx, |app, _| app.requests), 0);
+    write(&app, cx, "");
+    cx.simulate_input("A title");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("more");
+    settle(cx);
+    assert_eq!(typed(&app, cx), "A title\nmore");
+    assert!(!drawn(cx, "request-problem"));
+
+    // Kept while looking elsewhere.
+    app.update(cx, |app, cx| app.go(Screen::Connections, cx));
+    settle(cx);
+    app.update(cx, |app, cx| app.go(Screen::Runs, cx));
+    settle(cx);
+    assert_eq!(typed(&app, cx), "A title\nmore");
+
+    // Two quick presses, one run.
+    cx.simulate_keystrokes("secondary-n secondary-enter secondary-enter");
+    settle(cx);
+    click(cx, "send");
+    assert_eq!(
+        app.read_with(cx, |app, _| (app.requests, app.sending)),
+        (1, true)
+    );
+    assert_eq!(typed(&app, cx), "A title\nmore", "kept while on its way");
+
+    // Refused: kept, and said.
+    app.update(cx, |app, cx| {
+        app.answered("A title\nmore".into(), Err("No.".into()), cx)
+    });
+    settle(cx);
+    assert_eq!(typed(&app, cx), "A title\nmore");
+    assert!(app.read_with(cx, |app, _| {
+        app.failures
+            .get(&Screen::Runs)
+            .is_some_and(|why| why.contains("No."))
+    }));
+
+    // The service stops while it is on its way: kept.
+    click(cx, "send");
+    app.update(cx, |app, cx| {
+        app.as_up = false;
+        app.link = crate::app::Link::Down("gone".into());
+        app.sending = false;
+        cx.notify();
+    });
+    settle(cx);
+    assert!(!drawn(cx, "send"));
+    app.update(cx, |app, cx| {
+        app.as_up = true;
+        cx.notify();
+    });
+    settle(cx);
+    assert_eq!(typed(&app, cx), "A title\nmore");
+
+    // Taken: gone, and the run opens.
+    click(cx, "send");
+    app.update(cx, |app, cx| {
+        app.answered("A title\nmore".into(), Ok("new".into()), cx)
+    });
+    settle(cx);
+    assert!(app.read_with(cx, |app, _| app.screen == Screen::Run("new".into())));
+    assert_eq!(typed(&app, cx), "");
+
+    // Typed further while on its way: that stays.
+    write(&app, cx, "Next");
+    app.update(cx, |app, cx| {
+        app.answered("Older".into(), Ok("old".into()), cx)
+    });
+    settle(cx);
+    assert_eq!(typed(&app, cx), "Next");
+}
+
+/// Cases 10 and 11.
+#[gpui::test]
+fn the_request_screen_says_what_happens_and_needs_a_tool(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    assert!(drawn(cx, "what-next"), "an empty list");
+    app.update(cx, |app, cx| {
+        app.state = Some(Ok(state(json!([run_json(&Made::default())]))));
+        cx.notify();
+    });
+    settle(cx);
+    assert!(!drawn(cx, "what-next"));
+    write(&app, cx, "A title");
+    app.update(cx, |app, cx| {
+        app.connections = Some(Ok(serde_json::from_value(json!({
+            "selected": null, "tools": [], "providers": [],
+        }))
+        .expect("connections")));
+        cx.notify();
+    });
+    settle(cx);
+    click(cx, "send");
+    app.read_with(cx, |app, _| {
+        assert!(app.screen == Screen::Connections && app.requests == 0);
+    });
+    assert_eq!(typed(&app, cx), "A title");
+    cx.simulate_keystrokes("secondary-n");
+    settle(cx);
+    assert!(app.read_with(cx, |app, _| app.screen == Screen::Connections));
 }
 
 /// Where one bar was scrolled to is nobody else's.

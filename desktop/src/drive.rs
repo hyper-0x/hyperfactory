@@ -276,7 +276,7 @@ fn step(app: &Entity<App>, line: &str, shots: &Path, window: &mut Window, cx: &m
             "ask" => {
                 let detail = app.detail.as_ref().and_then(|d| d.as_ref().ok());
                 let ask = match (words[0], detail) {
-                    ("new", _) => Ask::NewRequest,
+                    ("new", _) => return app.new_request(cx),
                     ("approve", Some((d, _))) => Ask::Approve {
                         run: d.run.id.clone(),
                         sha: d.run.head_sha.clone().expect("a commit"),
@@ -290,12 +290,14 @@ fn step(app: &Entity<App>, line: &str, shots: &Path, window: &mut Window, cx: &m
                 };
                 app.ask(ask, window, cx)
             }
+            // The first line of the request, and a line under it.
             "title" => app
-                .title
+                .request_text
                 .update(cx, |s, cx| s.set_value(rest.to_owned(), window, cx)),
-            "description" => app
-                .description
-                .update(cx, |s, cx| s.set_value(rest.to_owned(), window, cx)),
+            "description" => app.request_text.update(cx, |s, cx| {
+                let typed = format!("{}\n{}", s.value(), rest.replace("\\n", "\n"));
+                s.set_value(typed, window, cx)
+            }),
             "tab" => {
                 app.tab = Tab::ALL
                     .into_iter()
@@ -307,6 +309,7 @@ fn step(app: &Entity<App>, line: &str, shots: &Path, window: &mut Window, cx: &m
                 .update(cx, |s, cx| s.set_value(rest.to_owned(), window, cx)),
             "secret" => app.keys[0].update(cx, |s, cx| s.set_value(rest.to_owned(), window, cx)),
             "save-key" => app.save_key(ProviderId::Anthropic, window, cx),
+            "confirm" if app.ask.is_none() => app.send(cx),
             "confirm" => app.confirm(cx),
             // What the system's folder dialog answers with.
             "choose" => app.look(rest.to_owned(), false, window, cx),

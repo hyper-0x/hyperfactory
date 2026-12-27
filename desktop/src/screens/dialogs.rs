@@ -1,6 +1,6 @@
 //! The questions asked before something is done.
 
-use factory_ui::{Button, ButtonKind, Dialog, ErrorNote, KeyValue, TextArea, TextInput};
+use factory_ui::{Button, ButtonKind, Dialog, ErrorNote, KeyValue, TextArea};
 use gpui::{
     AnyElement, Context, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
     Styled as _, div,
@@ -26,7 +26,6 @@ impl App {
         let ask = self.ask.as_ref()?;
         let me = cx.entity();
         let (title, yes, kind) = match ask {
-            Ask::NewRequest => ("New request".to_owned(), "Start", ButtonKind::Primary),
             Ask::Approve { .. } => (
                 "Approve and publish?".to_owned(),
                 "Approve",
@@ -71,12 +70,6 @@ impl App {
             close.update(cx, |app, cx| app.dismiss(cx))
         });
         match ask {
-            Ask::NewRequest => {
-                dialog = dialog
-                    .first_focus(self.title.read(cx).focus_handle(cx))
-                    .child(TextInput::new("Title", &self.title))
-                    .child(TextArea::new("Description", &self.description));
-            }
             Ask::Approve { run, sha } => {
                 let shown = match &self.detail {
                     Some(Ok((detail, diff))) if detail.run.id == *run => Some((detail, diff)),

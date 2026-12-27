@@ -78,6 +78,8 @@ pub mod layout {
     pub const CONTENT_MIN: Pixels = px(176.);
     /// The least a run's title gets before its state goes under it.
     pub const TITLE_MIN: Pixels = px(360.);
+    /// The box a request is typed in.
+    pub const REQUEST: Pixels = px(160.);
 
     /// Around the panels and between them.
     pub const GAP: Pixels = px(10.);

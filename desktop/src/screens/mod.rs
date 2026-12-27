@@ -129,6 +129,7 @@ impl App {
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.show_choice(window, cx);
+        self.settle_request(window, cx);
         let c = theme::colors(cx);
         let none = matches!(self.link, Link::NoProject | Link::Gone(_));
         // With no project there is nothing for a list to lead to.

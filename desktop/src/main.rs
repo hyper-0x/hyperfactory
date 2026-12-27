@@ -184,6 +184,7 @@ fn main() {
             .expect("cannot open the window");
             let app = app.expect("the window has its view");
             menus(app.clone(), cx);
+            app::bind_keys(app.clone(), cx);
             // The window goes first; ending the service can take seconds.
             cx.on_window_closed(move |cx, _| {
                 if !cx.windows().is_empty() {

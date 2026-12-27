@@ -7,7 +7,7 @@ use gpui::{
 };
 use gpui_base::{
     InputBase, SwitchThumb, SwitchTrack, h_flex,
-    input::{IndentInline, Input, InputState, OutdentInline, Textarea, TextareaState},
+    input::{Enter, IndentInline, Input, InputState, OutdentInline, Textarea, TextareaState},
     v_flex,
 };
 
@@ -90,6 +90,8 @@ impl RenderOnce for TextInput {
 pub struct TextArea {
     label: SharedString,
     state: Entity<TextareaState>,
+    large: bool,
+    on_submit: Option<Submit>,
 }
 
 impl TextArea {
@@ -97,7 +99,21 @@ impl TextArea {
         Self {
             label: label.into(),
             state: state.clone(),
+            large: false,
+            on_submit: None,
         }
+    }
+
+    /// The box a request is typed in: higher, and rounded as a panel is.
+    pub fn large(mut self) -> Self {
+        self.large = true;
+        self
+    }
+
+    /// Cmd+Enter calls this. Enter alone makes a new line.
+    pub fn on_submit(mut self, submit: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_submit = Some(Rc::new(submit));
+        self
     }
 }
 
@@ -107,6 +123,17 @@ impl RenderOnce for TextArea {
         let state = self.state.clone();
         let field = frame(("textarea", self.state.entity_id()).into(), focused, cx)
             .h(tokens::layout::TEXT_AREA)
+            .when(self.large, |f| {
+                f.h(tokens::layout::REQUEST).rounded(tokens::radius::XL)
+            })
+            .when_some(self.on_submit, |f, submit| {
+                f.capture_action(move |enter: &Enter, window, cx| {
+                    if enter.secondary {
+                        cx.stop_propagation();
+                        submit(window, cx);
+                    }
+                })
+            })
             .py(tokens::space::S)
             .overflow_hidden()
             // Tab goes on to the next control, as everywhere else: these
@@ -127,6 +154,7 @@ impl RenderOnce for TextArea {
     }
 }
 
+type Submit = Rc<dyn Fn(&mut Window, &mut App)>;
 type Toggle = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type Select = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 

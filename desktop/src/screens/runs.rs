@@ -1,17 +1,19 @@
-//! The run list at the left, and the panel while no run is open.
+//! The run list at the left, and the request screen.
 
 use factory_ui::{
-    Button, ButtonKind, Card, ControlSize, EmptyState, ErrorNote, GroupHeading, IconName, ListRow,
-    PageHeader, RunRow, Spinner, brand, h_flex, theme, tokens, v_flex,
+    Button, ButtonKind, Chip, ControlSize, ErrorNote, GroupHeading, IconName, ListRow, PageHeader,
+    RunRow, Spinner, StageTrack, Status, TextArea, brand, h_flex, theme,
+    tokens::{self, Type as _},
+    v_flex,
 };
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, svg,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, svg,
 };
 
-use super::{failed, loading, on, page, whole};
+use super::{failed, loading, on, page};
 use crate::{
-    app::{App, Ask, Link, Screen},
+    app::{App, Link, Screen},
     model,
 };
 
@@ -57,9 +59,7 @@ impl App {
             .size(ControlSize::Large)
             .icon(IconName::Plus)
             .disabled(state.is_none())
-            .on_click(on(&me, |app, window, cx| {
-                app.ask(Ask::NewRequest, window, cx)
-            }));
+            .on_click(on(&me, |app, _, cx| app.new_request(cx)));
 
         let list = self.areas[0].clone();
         let within = list.clone();
@@ -169,12 +169,15 @@ impl App {
             .into_any_element()
     }
 
+    /// The request screen: what is typed, what it will run with, and the way
+    /// there is ahead of it.
     pub(super) fn runs(&self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(blocked) = self.without_service("Runs", cx) {
+        if let Some(blocked) = self.without_service("New request", cx) {
             return blocked;
         }
         let me = cx.entity();
-        let header = PageHeader::new("Runs");
+        let c = theme::colors(cx);
+        let header = PageHeader::new("New request");
         let state = match &self.state {
             None => return loading(header, "Loading runs"),
             Some(Err(error)) => {
@@ -205,37 +208,87 @@ impl App {
         if let Some(why) = model::waiting(state).filter(|_| !self.no_tool()) {
             body.push(ErrorNote::new(why.to_owned()).into_any_element());
         }
-        let none = state.runs.is_empty();
-        if body.is_empty() {
-            let open = if none {
-                EmptyState::new(
-                    IconName::Runs,
-                    "No runs yet",
-                    "Ask for a change to start one.",
-                )
-                .action(
-                    Button::new("first-run", "New request")
-                        .kind(ButtonKind::Primary)
-                        .icon(IconName::Plus)
-                        .on_click(on(&me, |app, window, cx| {
-                            app.ask(Ask::NewRequest, window, cx)
-                        })),
-                )
-            } else {
-                EmptyState::new(
-                    IconName::Runs,
-                    "No run is open",
-                    "Choose one in the list, or ask for a change.",
-                )
-            };
-            return whole(header, open);
-        }
-        let (title, say) = if none {
-            ("No runs yet", "Choose a tool, then ask for a change.")
-        } else {
-            ("No run is open", "Choose one in the list.")
+
+        let typed = self.request_text.read(cx).value();
+        let problem = (self.tried || !typed.is_empty())
+            .then(|| model::request(&typed).err())
+            .flatten();
+        let tool = match &self.connections {
+            Some(Ok(all)) => all.selected.as_ref().map(|s| model::tool_name(s.tool)),
+            _ => None,
         };
-        body.push(Card::new().title(title).child(say).into_any_element());
+        let checks = state.config.checks.len();
+        let chips = [
+            tool.map(str::to_owned),
+            Some(format!("branch {}", state.config.base_branch)),
+            Some(format!(
+                "{checks} check{}",
+                if checks == 1 { "" } else { "s" }
+            )),
+        ];
+        let track = ["Build", "Checks", "Review", "Approval", "Publish"]
+            .into_iter()
+            .fold(StageTrack::new("request-track"), |track, name| {
+                track.stage(name, Status::Idle, "not yet")
+            });
+        let submit = me.clone();
+        body.push(
+            v_flex()
+                .flex_none()
+                .w_full()
+                .max_w(tokens::layout::READING)
+                .gap(tokens::space::M)
+                .child(
+                    TextArea::new("What should change?", &self.request_text)
+                        .large()
+                        .on_submit(move |_, cx| submit.update(cx, |app, cx| app.send(cx))),
+                )
+                .children(problem.map(|why| {
+                    div()
+                        .debug_selector(|| "request-problem".into())
+                        .text_color(c.blocked)
+                        .child(why)
+                }))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(tokens::space::S)
+                        .children(chips.into_iter().flatten().map(Chip::new))
+                        .child(div().ml_auto().child(track)),
+                )
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap(tokens::space::M)
+                        .child(
+                            div()
+                                .small()
+                                .text_color(c.muted)
+                                .child("The first line is the title. Cmd+Enter starts."),
+                        )
+                        .child(
+                            div().debug_selector(|| "send".into()).child(
+                                Button::new("send", "Start")
+                                    .kind(ButtonKind::Primary)
+                                    .busy(self.sending)
+                                    .on_click(on(&me, |app, _, cx| app.send(cx))),
+                            ),
+                        ),
+                )
+                .when(state.runs.is_empty(), |column| {
+                    column.child(
+                        div()
+                            .debug_selector(|| "what-next".into())
+                            .text_color(c.muted)
+                            .child(
+                                "When you start it, the tool builds the change, the checks and \
+                                 a review run, and nothing is published until you approve it.",
+                            ),
+                    )
+                })
+                .into_any_element(),
+        );
         page("runs", header, body)
     }
 }

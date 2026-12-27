@@ -294,6 +294,34 @@ pub fn tab_counts(detail: &RunDetail) -> [Option<usize>; 5] {
     ]
 }
 
+/// The service's limits, counted as it counts them.
+const TITLE_MOST: usize = 200;
+const DESCRIPTION_MOST: usize = 20_000;
+
+/// The title and the description in what was typed: the first line, and the
+/// rest. Refused in words rather than cut.
+pub fn request(typed: &str) -> Result<(String, String), String> {
+    let (first, rest) = typed.split_once('\n').unwrap_or((typed, ""));
+    let (title, description) = (first.trim(), rest.trim());
+    let length = |text: &str| text.encode_utf16().count();
+    if title.is_empty() {
+        return Err("The first line is the title, and it is empty.".to_owned());
+    }
+    if length(title) > TITLE_MOST {
+        return Err(format!(
+            "The first line is the title and can be at most {TITLE_MOST} characters; it has {}.",
+            length(title)
+        ));
+    }
+    if length(description) > DESCRIPTION_MOST {
+        return Err(format!(
+            "The description can be at most {DESCRIPTION_MOST} characters; it has {}.",
+            length(description)
+        ));
+    }
+    Ok((title.to_owned(), description.to_owned()))
+}
+
 /// Build, checks, review, approval and publishing of the latest attempt.
 pub fn stages(detail: &RunDetail) -> [(&'static str, Status, &'static str); 5] {
     let run = &detail.run;
@@ -1197,5 +1225,33 @@ mod tests {
             tab_counts(&made(&[0; 12], &["advice"; 7], &["a"; 40])),
             [None, Some(12), Some(7), Some(40), Some(3)]
         );
+    }
+
+    #[test]
+    fn the_first_line_is_the_title_and_nothing_is_cut() {
+        assert_eq!(
+            request("  A title  \r\n\nMore\nand more\n"),
+            Ok(("A title".to_owned(), "More\nand more".to_owned()))
+        );
+        assert_eq!(request("Alone"), Ok(("Alone".to_owned(), String::new())));
+        for empty in ["", "   ", "\nSecond line", " \t\nSecond"] {
+            assert!(
+                request(empty).is_err_and(|why| why.contains("empty")),
+                "{empty:?}"
+            );
+        }
+        let most = "a".repeat(200);
+        assert_eq!(request(&most), Ok((most.clone(), String::new())));
+        assert_eq!(
+            request(&format!("{most}a")),
+            Err(
+                "The first line is the title and can be at most 200 characters; it has 201."
+                    .to_owned()
+            )
+        );
+        // Counted as the service counts: some signs are two.
+        assert!(request(&"\u{1F600}".repeat(101)).is_err());
+        assert!(request(&format!("t\n{}", "a".repeat(20_000))).is_ok());
+        assert!(request(&format!("t\n{}", "a".repeat(20_001))).is_err());
     }
 }
