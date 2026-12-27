@@ -13,18 +13,15 @@ concurrency:
   group: windows-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 jobs:
-  whole:
-    name: windows-2025
+  # The programs, built once; the parts of the trial then run side by side, each on a machine of its own.
+  build:
+    name: build (windows-2025)
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.6.0
-          package-manager-cache: false
       - uses: ./.github/actions/rust
         with:
           profile: debug
@@ -33,13 +30,53 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force built/release, built/app | Out-Null
           cargo build --locked --manifest-path desktop/Cargo.toml -p hyperfactory-wsl
-          ./scripts/windows/files.ps1 desktop/target/debug/hyperfactory-wsl.exe dist/release x64
+          Copy-Item desktop/target/debug/hyperfactory-wsl.exe built/release
           cargo build --locked --manifest-path desktop/Cargo.toml -p hyperfactory-wsl --features test-runs
-          ./scripts/windows/files.ps1 desktop/target/debug/hyperfactory-wsl.exe dist/app x64
+          Copy-Item desktop/target/debug/hyperfactory-wsl.exe built/app
       - name: What a bundle that unpacks to much costs
         run: cargo test --locked --manifest-path desktop/Cargo.toml -p hyperfactory-wsl --test bomb -- --ignored --nocapture
+      # Only the two programs, for the jobs of this run.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-programs
+          path: built
+          if-no-files-found: error
+          retention-days: 1
+  trial:
+    needs: build
+    strategy:
+      fail-fast: false
+      max-parallel: 3 # with the ARM job, four Windows machines
+      matrix:
+        part: [walls, faults, inside] # scripts/windows/trial.mjs; summary.test.ts holds the two together
+    name: windows-2025 (${{ matrix.part }})
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.6.0
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-programs
+          path: built
+      # Fetches the files beside the program and checks their checksums, on this machine too.
+      - name: Put the files beside the programs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./scripts/windows/files.ps1 built/release/hyperfactory-wsl.exe dist/release x64
+          ./scripts/windows/files.ps1 built/app/hyperfactory-wsl.exe dist/app x64
       - run: node scripts/windows/trial.mjs dist/app dist/release
+        env:
+          TRIAL_PART: ${{ matrix.part }}
   arm:
     name: windows-11-arm
     runs-on: windows-11-arm
@@ -80,3 +117,20 @@ jobs:
           if ($code -ne 1 -or $out -notmatch 'Virtualization is off') { throw 'not the plain sentence' }
           & dist/app/hyperfactory-wsl.exe remove
           if ($LASTEXITCODE -ne 0 -or (Test-Path "$env:LOCALAPPDATA\Hyperfactory\linux")) { throw 'not removed' }
+  # One line for every check; red unless all of them passed (scripts/ci/summary.sh).
+  summary:
+    needs: [build, trial, arm]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+          WANTED: |
+            build=true
+            trial=true
+            arm=true
+        run: scripts/ci/summary.sh

@@ -44,6 +44,7 @@ jobs:
       deps: ${{ steps.affected.outputs.deps }}
       linux_tests: ${{ steps.affected.outputs.linux_tests }}
       sandbox_tests: ${{ steps.affected.outputs.sandbox_tests }}
+      why: ${{ steps.affected.outputs.why }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,7 +54,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-      - run: node --test scripts/ci/affected.test.ts
+      - run: node --test scripts/ci/affected.test.ts scripts/ci/summary.test.ts
       - id: affected
         env:
           ALL: ${{ inputs.all || github.event_name == 'workflow_dispatch' }}
@@ -74,7 +75,7 @@ jobs:
             # An open pull request runs the full suite for this same commit.
             # A failed query counts as none: better to test twice than not at all.
             if ! open=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&head=$OWNER:$GITHUB_REF_NAME" --jq 'map(select(.draft | not)) | length'); then open=0; fi
-            if [ "$open" != 0 ]; then echo "The pull request run covers this push."
+            if [ "$open" != 0 ]; then echo "why=the pull request run covers this push" | tee -a "$GITHUB_OUTPUT"
             # Everything the branch changed, not only this push, so a cancelled run loses nothing.
             elif git rev-parse -q --verify origin/main >/dev/null; then changed origin/main...HEAD | affected -
             else affected --all; fi
@@ -252,3 +253,27 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run deps:check
+
+  # One line for every check of the run; red unless every chosen one passed (scripts/ci/summary.sh).
+  summary:
+    needs: [decide, core, sandbox, codex-mac, sandbox-refusal, rust, dependencies]
+    # A draft pull request runs nothing here, as in the first job.
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Each line says what the job's own `if` says; summary.test.ts holds the two together.
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+          WHY: ${{ needs.decide.outputs.why }}
+          WANTED: |
+            core=${{ needs.decide.outputs.core == 'true' }}
+            sandbox=${{ needs.decide.outputs.sandbox_tests != '' }}
+            codex-mac=${{ contains(needs.decide.outputs.linux_tests, 'codex-real') || contains(needs.decide.outputs.linux_tests, 'real-tools') }}
+            sandbox-refusal=${{ contains(needs.decide.outputs.sandbox_tests, 'refusal-linux') }}
+            rust=${{ needs.decide.outputs.rust == 'true' }}
+            dependencies=${{ needs.decide.outputs.deps == 'true' }}
+        run: scripts/ci/summary.sh

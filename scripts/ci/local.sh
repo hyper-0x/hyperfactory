@@ -66,7 +66,7 @@ if [ ! -d node_modules ] && [ "$core$deps" != falsefalse ]; then
 fi
 
 # Light parts, all at once.
-part ci-rules node --test scripts/ci/affected.test.ts &
+part ci-rules node --test scripts/ci/affected.test.ts scripts/ci/summary.test.ts &
 if [ "$core" = true ]; then
   part typecheck npm run typecheck &
   part web npm run web:build &
