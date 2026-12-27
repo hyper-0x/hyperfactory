@@ -106,12 +106,15 @@ describe('on Linux', { skip: !linux }, () => {
     const seconds = `60.${process.pid}`;
     cleanup(t, () => { spawnSync('sudo', ['pkill', '-f', `sleep ${seconds}`]); });
     const result = run(['/bin/sh', '-c', `setsid sudo sleep ${seconds} > /dev/null 2>&1 & wait`], { cwd: '/', signal: abort.signal });
-    await eventually('it runs', 10_000, () => withMarker(`sleep ${seconds}`).length > 1);
+    // The one that cannot be stopped is the sleep as root. Not the shell that names it, nor a copy of the shell or
+    // setsid and sudo on the way there: those can still be stopped, and then nothing is left.
+    const there = () => spawnSync('pgrep', ['-u', 'root', '-f', `^sleep ${seconds.replace('.', '\\.')}$`]).status === 0;
+    await eventually('it runs', 10_000, there);
     const begun = performance.now();
     abort.abort();
     await result;
     assert.ok(performance.now() - begun < 10_000);
-    assert.ok(withMarker(`sleep ${seconds}`).length > 0, 'it was still there');
+    assert.ok(there(), 'it was still there');
   });
 });
 
