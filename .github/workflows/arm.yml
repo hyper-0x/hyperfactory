@@ -1,0 +1,33 @@
+# Temporary: does WSL 2 run on GitHub's Windows 11 on ARM? Microsoft's own installer, checked before it runs.
+name: arm
+on: { push: { branches: [sandbox-probe], paths: ['.github/workflows/arm.yml'] } }
+permissions: { contents: read }
+jobs:
+  arm:
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - shell: powershell
+        env: { WSL_UTF8: '1' }
+        run: |
+          $ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
+          $wsl = "$env:SystemRoot\System32\wsl.exe"
+          function Say($a) { "> wsl $a"; $o = & $wsl @($a -split ' ') 2>&1 | ForEach-Object { "$_" -replace "`0", '' }; $c = $LASTEXITCODE; $o | Where-Object { $_.Trim() }; "exit $c" }
+          Get-ComputerInfo -Property OsName, OsVersion, OsArchitecture, CsModel, HyperVisorPresent, HyperVRequirementVirtualizationFirmwareEnabled | Format-List
+          foreach ($f in 'VirtualMachinePlatform', 'Microsoft-Windows-Subsystem-Linux') { "$f $((Get-WindowsOptionalFeature -Online -FeatureName $f).State)" }
+          '== as it comes'; Say '--status'; Say '--version'
+          $file = "$env:RUNNER_TEMP\wsl.msi"
+          Invoke-WebRequest -UseBasicParsing https://github.com/microsoft/WSL/releases/download/3.0.5/wsl.3.0.5.0.arm64.msi -OutFile $file
+          $sum = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower(); $sign = Get-AuthenticodeSignature $file
+          "checksum right: $($sum -eq '0596d4e3f4df1d7c78eed39ac83576863a9fd663c90fac35f76ba7d2c8d79157'); signature: $($sign.Status), $($sign.SignerCertificate.Subject)"
+          if ($sum -ne '0596d4e3f4df1d7c78eed39ac83576863a9fd663c90fac35f76ba7d2c8d79157' -or $sign.Status -ne 'Valid' -or $sign.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { 'not run'; exit 1 }
+          $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$file`"", '/quiet', '/norestart' -PassThru -Wait; "msiexec exit $($p.ExitCode)"
+          '== after the installer'; Say '--status'; Say '--version'
+          '== a small Linux'
+          $url = 'https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/'
+          $name = ([regex]::Matches((Invoke-WebRequest -UseBasicParsing $url).Content, 'alpine-minirootfs-3\.22\.\d+-aarch64\.tar\.gz(?=")') | Select-Object -Last 1).Value; $name
+          Invoke-WebRequest -UseBasicParsing "$url$name" -OutFile "$env:RUNNER_TEMP\root.tgz"
+          $want = "$([Text.Encoding]::ASCII.GetString((Invoke-WebRequest -UseBasicParsing "$url$name.sha256").Content))".Split(' ')[0]
+          "root file right: $((Get-FileHash "$env:RUNNER_TEMP\root.tgz").Hash.ToLower() -eq $want)"
+          Say "--import t $env:RUNNER_TEMP\t $env:RUNNER_TEMP\root.tgz --version 2"; Say '-d t -- uname -a'; Say '--list --verbose'
+          exit 0
