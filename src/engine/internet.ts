@@ -4,6 +4,7 @@
  * outside, decides and makes the connection. Everything that is allowed or not is decided here.
  */
 import { createSocket } from 'node:dgram';
+import { readFileSync } from 'node:fs';
 import { lookup as resolveName } from 'node:dns/promises';
 import http2 from 'node:http2';
 import net from 'node:net';
@@ -98,7 +99,29 @@ function source(address: string): Promise<string | null> {
   }).finally(() => socket.close());
 }
 
+/**
+ * The IPv6 ranges that Linux takes as its own by a `local` route. Such an address need not be on any interface,
+ * and then it is neither the source of anything nor one we may listen on.
+ */
+function localRoutes(): net.BlockList {
+  const list = new net.BlockList();
+  let table = '';
+  try {
+    table = readFileSync('/proc/net/ipv6_route', 'utf8');
+  } catch {
+    // Not Linux.
+  }
+  for (const line of table.split('\n')) {
+    // destination, prefix length, ..., flags, device
+    const [to = '', bits = '', , , , , , , flags = ''] = line.trim().split(/\s+/);
+    const RTF_LOCAL = 0x80000000;
+    if (parseInt(flags, 16) >= RTF_LOCAL) list.addSubnet(to.match(/.{4}/g)!.join(':'), parseInt(bits, 16), 'ipv6');
+  }
+  return list;
+}
+
 async function ours(address: string): Promise<boolean> {
+  if (net.isIPv6(address) && localRoutes().check(address, 'ipv6')) return true;
   // An address of this computer is reached from itself, whatever ip_nonlocal_bind says.
   const from = await source(address);
   if (from !== null && net.isIP(from)) {
