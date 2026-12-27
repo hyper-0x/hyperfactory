@@ -336,6 +336,8 @@ pub struct Provider {
     pub id: ProviderId,
     pub name: String,
     pub has_key: bool,
+    /// Why the key store cannot say, or cannot give the key now.
+    pub problem: Option<String>,
 }
 
 /// GET /api/connections

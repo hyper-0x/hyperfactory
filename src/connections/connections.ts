@@ -6,6 +6,7 @@ import { findProgram, findTool, installFolder, signInStatus, version } from './d
 import type { Places } from './detect.ts';
 import { install as runInstall } from './install.ts';
 import { openKeychain } from './keychain.ts';
+import { KeyStoreError, openSecretStore } from './secret-store.ts';
 import { parseSelection, readSelection, writeSelection } from './selection.ts';
 import { signIn as openSignIn } from './signin.ts';
 import type { Sign, ToolAdapter } from './tools/adapter.ts';
@@ -21,8 +22,10 @@ const PROVIDERS: { id: ProviderId; name: string }[] = [
   { id: 'openai', name: 'OpenAI' },
   { id: 'openrouter', name: 'OpenRouter' },
 ];
-/** Agents need more than the Linux sandbox gives yet, and keys need the Keychain. */
-const refusal = process.platform === 'darwin' ? null : 'Works on macOS only for now.';
+const mac = process.platform === 'darwin';
+/** Agents need more than the Linux sandbox gives yet. */
+const refusal = mac ? null : 'Works on macOS only for now.';
+const keys = mac || process.platform === 'linux';
 const KEY = /^[\x21-\x7e]{8,512}$/;
 
 /** A refusal the server can answer with: its status and a message that is safe to show. */
@@ -40,7 +43,7 @@ export interface ConnectionsOptions {
   path?: string;
   /** A keychain file instead of the login Keychain. */
   keychain?: string;
-  programs?: { security?: string; open?: string; npm?: string };
+  programs?: { security?: string; secretTool?: string; open?: string; npm?: string };
 }
 
 export interface ConnectionsService {
@@ -64,11 +67,9 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
   };
   mkdirSync(places.dataDir, { recursive: true });
   const programs = options.programs ?? {};
-  const keychain = openKeychain({
-    security: programs.security ?? '/usr/bin/security',
-    file: options.keychain,
-    cwd: places.dataDir,
-  });
+  const keychain = process.platform === 'linux'
+    ? openSecretStore({ secretTool: programs.secretTool ?? '/usr/bin/secret-tool', cwd: places.dataDir })
+    : openKeychain({ security: programs.security ?? '/usr/bin/security', file: options.keychain, cwd: places.dataDir });
   const installs = new Map<ToolId, { running: boolean; error: string | null }>();
   const listeners = new Set<() => void>();
   const notify = () => {
@@ -89,6 +90,25 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
 
   function supported(): void {
     if (refusal) throw new ConnectionsError(409, refusal);
+  }
+
+  function keysSupported(): void {
+    if (!keys) throw new ConnectionsError(409, refusal!);
+  }
+
+  /** A key store's own reason reaches the person. */
+  const told = (error: unknown): never => {
+    throw error instanceof KeyStoreError ? new ConnectionsError(409, error.message) : error;
+  };
+
+  async function hasKey(id: ProviderId): Promise<{ hasKey: boolean; problem?: string }> {
+    if (!keys) return { hasKey: false };
+    try {
+      return { hasKey: await keychain.has(id) };
+    } catch (error) {
+      if (!(error instanceof KeyStoreError)) throw error;
+      return { hasKey: error.saved, problem: error.message };
+    }
   }
 
   async function status(tool: ToolAdapter): Promise<ToolStatus> {
@@ -129,7 +149,7 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
     };
     const [tools, providers] = await Promise.all([
       Promise.all(TOOLS.map(status)),
-      Promise.all(PROVIDERS.map(async (p) => ({ ...p, hasKey: !refusal && await keychain.has(p.id) }))),
+      Promise.all(PROVIDERS.map(async (p) => ({ ...p, ...(await hasKey(p.id)) }))),
     ]);
     return { tools: [demo, ...tools], providers, selected: readSelection(places.dataDir) };
   }
@@ -149,14 +169,14 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
       if (typeof key !== 'string' || !KEY.test(key)) {
         throw new ConnectionsError(400, 'a key is 8 to 512 printable characters without spaces');
       }
-      supported();
-      await keychain.save(id, key);
+      keysSupported();
+      await keychain.save(id, key).catch(told);
       return list();
     },
     async deleteKey(provider) {
       const id = providerId(provider);
-      supported();
-      await keychain.remove(id);
+      keysSupported();
+      await keychain.remove(id).catch(told);
       return list();
     },
     async install(id) {

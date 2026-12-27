@@ -37,6 +37,7 @@ export const SANDBOX = [
   'test/refusal-linux.test.ts',
   'test/sandbox-linux.test.ts',
   'test/sandbox.test.ts',
+  'test/secret-store.test.ts',
   'test/server.test.ts',
 ];
 
