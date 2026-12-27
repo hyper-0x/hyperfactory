@@ -3,6 +3,7 @@
 // installed as the service installs them (on GitHub: the ci workflow). There a tool that is missing fails; on a
 // computer of one's own it is skipped. Stand-ins cannot show what a real tool needs of the sandbox.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -28,12 +29,12 @@ function call(step, tools, n) {
   const has = (name) => tools.find((t) => t.name === name);
   // codex: one tool that runs JavaScript, from which its own tools are called.
   if (has('exec')?.type === 'custom') {
-    const js = step === 'command' ? 'text(await tools.exec_command({ cmd: "echo ran > ran.txt && cat ran.txt" }))' : 'text(await tools.apply_patch(' + JSON.stringify(patch) + '))';
+    const js = step === 'command' ? 'text(await tools.exec_command({ cmd: "echo ran > ran.txt && ./starts >> ran.txt && cat ran.txt" }))' : 'text(await tools.apply_patch(' + JSON.stringify(patch) + '))';
     return { type: 'custom_tool_call', id: 'ct_' + n, call_id: 'call_' + n, name: 'exec', input: js, status: 'completed' };
   }
   const as = (name, args) => ({ type: 'function_call', id: 'fc_' + n, call_id: 'call_' + n, name, arguments: JSON.stringify(args), status: 'completed' });
   const shell = (command) => has('exec_command') ? as('exec_command', { cmd: command }) : has('shell_command') ? as('shell_command', { command }) : has('shell') ? as('shell', { command: ['bash', '-lc', command] }) : as('bash', { command });
-  if (step === 'command') return shell('echo ran > ran.txt && cat ran.txt');
+  if (step === 'command') return shell('echo ran > ran.txt && ./starts >> ran.txt && cat ran.txt');
   if (step === 'search') return as('grep', { pattern: 'before' });
   if (has('apply_patch')) return has('apply_patch').type === 'custom' ? { type: 'custom_tool_call', id: 'ct_' + n, call_id: 'call_' + n, name: 'apply_patch', input: patch, status: 'completed' } : as('apply_patch', { input: patch });
   if (has('patch')) return as('patch', { [Object.keys(has('patch').parameters.properties)[0]]: patch });
@@ -82,6 +83,16 @@ require('node:http').createServer((request, response) => {
 const START = '"$1" "$2" "$3" "$4" "$5" "$6" "$7" </dev/null >/dev/null 2>&1 &\nwhile ! [ -e "$6" ]; do /bin/sleep 0.1; done\nshift 7\nexec "$@"';
 const PORT = 18999;
 
+// A Rust program that starts a program the way cargo does, which Rust's standard library does through a pair of
+// seqpacket sockets: the command the tool is told to run starts it.
+const STARTS = `use std::os::unix::process::CommandExt;
+fn main() {
+    let mut echo = std::process::Command::new("/bin/echo");
+    unsafe { echo.arg("started").pre_exec(|| Ok(())) };
+    assert!(echo.status().expect("could not start a program").success());
+}
+`;
+
 /** The adapter as it is, with its provider's address changed to the pretend server. */
 function pointed(tool: ToolAdapter, log: string, steps: string): ToolAdapter {
   const host = '127.0.0.1';
@@ -112,6 +123,8 @@ describe('a real tool runs a command and changes a file', { skip: (!(linux || ma
         return join(root, name);
       }) as [string, string];
       put(work, { 'note.txt': 'before\n' });
+      put(root, { 'starts.rs': STARTS });
+      if (tool === codex) execFileSync('rustc', ['--edition', '2021', '-o', join(work, 'starts'), join(root, 'starts.rs')], { stdio: 'inherit' });
       const log = join(work, 'model.log');
       writeSelection(tools, { tool: tool.id, auth: 'key', provider: 'openai', model } as Selection);
       const places = { dataDir: tools, home, path: '/usr/bin:/bin' };
@@ -126,7 +139,7 @@ describe('a real tool runs a command and changes a file', { skip: (!(linux || ma
       const ran = existsSync(join(work, 'ran.txt'));
       const changed = () => assert.equal(readFileSync(join(work, 'note.txt'), 'utf8'), 'after\n');
       if (tool === codex) {
-        assert.equal(readFileSync(join(work, 'ran.txt'), 'utf8'), 'ran\n');
+        assert.equal(readFileSync(join(work, 'ran.txt'), 'utf8'), 'ran\nstarted\n');
         changed();
       } else {
         // We give these two no shell (SPEC.md, "Limits on agents").
