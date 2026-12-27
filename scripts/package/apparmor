@@ -16,9 +16,10 @@ profile hyperfactory-bwrap /usr/lib/hyperfactory/bwrap flags=(attach_disconnecte
   mqueue,
   io_uring,
   # Among the sandbox's own processes only: nobody outside can trace bwrap and use its rights.
-  ptrace peer=*//&*,
+  ptrace peer=hyperfactory-bwrap,
+  ptrace peer=hyperfactory-bwrap//&hyperfactory-sandboxed,
   /usr/bin/bwrap rix,
-  px /** -> &hyperfactory-sandboxed,
+  pix /** -> &hyperfactory-sandboxed,
 }
 
 profile hyperfactory-sandboxed flags=(attach_disconnected,mediate_deleted) {

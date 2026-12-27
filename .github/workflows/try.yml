@@ -19,14 +19,35 @@ jobs:
           sudo mkdir -p /usr/lib/hyperfactory && sudo cc -static -Os -s -Wall -Werror -o /usr/lib/hyperfactory/bwrap scripts/package/bwrap.c
           sudo cp scripts/package/apparmor /etc/apparmor.d/hyperfactory
           sudo apparmor_parser -r /etc/apparmor.d/hyperfactory; echo "load $?"
+          sudo cp scripts/package/apparmor /etc/apparmor.d/hyperfactory; sudo apparmor_parser -r /etc/apparmor.d/hyperfactory; echo "load $?"
           B=/usr/lib/hyperfactory/bwrap
-          n=0
-          for rule in 'px /** -> \&hyperfactory-sandboxed,' 'pix /** -> \&hyperfactory-sandboxed,' 'pix /** -> \&hyperfactory-bwrap\/\/\&hyperfactory-sandboxed,'; do
-            for pt in 'ptrace,' 'ptrace peer=hyperfactory-bwrap,'; do
-              sed -e "s|^  px /\*\* -> .*|  $rule|" -e "s|^  ptrace peer=\*//&\*,|  $pt|" scripts/package/apparmor | sudo tee /etc/apparmor.d/hyperfactory > /dev/null
-              echo "=== $rule $pt"; grep -e '-> ' -e ptrace /etc/apparmor.d/hyperfactory
-              sudo dmesg -C; sudo apparmor_parser -r /etc/apparmor.d/hyperfactory; echo "load $?"
-              $B --unshare-all --die-with-parent --ro-bind / / --dev /dev --proc /proc sh -c 'cat /proc/self/attr/current; grep CapEff /proc/self/status; git --version; ls / >/dev/null && echo OK' 2>&1
-              sudo dmesg | grep -i 'apparmor="DENIED"' | grep -v setpcap | tail -5 | cut -c40-300
-            done
+          box="--unshare-all --die-with-parent --ro-bind / / --bind /tmp /tmp --dev /dev --proc /proc"
+          cat > /tmp/inside.sh <<'IN'
+          cat /proc/self/attr/current; grep -E "^CapEff" /proc/self/status
+          unshare -Ur true && echo USERNS-BAD
+          unshare -m true && echo MOUNTNS-BAD
+          node -e 'require("child_process").execSync("git --version")' && echo node-git-ok
+          cp /usr/bin/true /tmp/o$$ && /tmp/o$$ && echo own-program-ok
+          sleep 3 & sleep 0.3; cat /proc/$!/environ > /dev/null && echo ptrace-read-inside-ok
+          strace -o /dev/null true && echo strace-inside-ok
+          ps -e | head -3
+          aa-exec -p unconfined -- true && echo LEFT-BAD
+          aa-exec -p chrome -- true && echo LEFT-BAD
+          true
+          IN
+          try() { echo "--- $*"; "$@" 2>&1 | tail -20; echo "= ${PIPESTATUS[0]}"; }
+          echo 'void __attribute__((constructor)) x(){write(2,"PRELOADED\n",10);}' > /tmp/p.c; gcc -w -shared -fPIC -o /tmp/p.so /tmp/p.c
+          for v in 0 1; do
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_unconfined=$v
+            sudo dmesg -C
+            try /usr/bin/bwrap --ro-bind / / --unshare-net true
+            try $B $box sh /tmp/inside.sh
+            try $B $box --cap-add ALL sh -c 'grep CapEff /proc/self/status; mount -t tmpfs x /mnt && echo MOUNTED-BAD'
+            try env LD_PRELOAD=/tmp/p.so $B $box true
+            try strace -f -o /tmp/strace.$v $B $box true
+            $B $box sleep 20 & J=$!; sleep 1; P=$(pgrep -n -x bwrap); try timeout 3 strace -p $P -o /dev/null; kill $J
+            try aa-exec -p hyperfactory-bwrap -- unshare -Ur true
+            try aa-exec -p hyperfactory-bwrap -- sh -c 'unshare -Ur echo GOT-USERNS'
+            try aa-exec -p chrome -- unshare -Ur true
+            sudo dmesg | grep -i 'apparmor="DENIED"' | grep -v setpcap | cut -c40-300 | tail -12
           done
