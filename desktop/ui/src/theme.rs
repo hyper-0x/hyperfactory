@@ -74,6 +74,11 @@ colors!(
     ring,
     selection,
     cursor,
+    /// Waiting for approval, and nothing else. A file that does not name it
+    /// gets its `accent`.
+    waiting,
+    /// Text on a pill filled with `waiting`; `accent_foreground` if unnamed.
+    waiting_foreground,
     working,
     blocked,
     done,
@@ -180,8 +185,17 @@ impl Theme {
                 *slot = value;
             }
         }
-        for (key, value) in named {
+        for &(key, value) in &named {
             colors.set(key, value);
+        }
+        // Keys newer than most theme files follow the file's own accent, so
+        // that such a file looks as it did.
+        let unnamed = |key: &str| !named.iter().any(|(k, _)| *k == key);
+        if unnamed("waiting") {
+            colors.waiting = colors.accent;
+        }
+        if unnamed("waiting_foreground") {
+            colors.waiting_foreground = colors.accent_foreground;
         }
 
         let name = raw

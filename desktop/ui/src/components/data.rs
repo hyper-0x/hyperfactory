@@ -71,7 +71,7 @@ impl RenderOnce for StatusBadge {
         let (color, icon) = match self.status {
             Status::Working => (c.working, None),
             Status::NeedsPerson => (c.blocked, Some(IconName::Alert)),
-            Status::WaitingApproval => (c.accent, Some(IconName::Approve)),
+            Status::WaitingApproval => (c.waiting, Some(IconName::Approve)),
             Status::Done => (c.done, Some(IconName::Check)),
             Status::Idle => (c.idle, Some(IconName::Clock)),
             Status::Cancelled => (c.idle, Some(IconName::Cancelled)),
