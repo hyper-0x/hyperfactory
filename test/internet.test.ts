@@ -1,0 +1,211 @@
+// The way out of an agent's sandbox (internet.ts, relay.ts). The relay here runs outside any sandbox, so these run everywhere.
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import net from 'node:net';
+import type { AddressInfo } from 'node:net';
+import { networkInterfaces } from 'node:os';
+import { join } from 'node:path';
+import { describe, test, type TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { MAX_CONNECTIONS, ownAddresses, refusal, serveInternet, target } from '../src/engine/internet.ts';
+import type { Way } from '../src/engine/internet.ts';
+import { run } from '../src/engine/process.ts';
+import { cleanup, eventually } from './helpers.ts';
+
+const RELAY = join(import.meta.dirname, '../src/engine/relay.ts');
+const PUBLIC = '93.184.216.34';
+
+describe('the rule', () => {
+  test('which addresses may be connected to', () => {
+    const own = ['192.168.7.5', '10.1.2.3', '2001:db8::7', 'fe80::1%eth0'];
+    const refused: [string, string][] = [
+      ['127.0.0.1', 'loopback'], ['127.255.3.4', 'loopback'], ['::1', 'loopback'], ['0:0:0:0:0:0:0:1', 'loopback'],
+      ['0.0.0.0', 'the unspecified address'], ['0.1.2.3', 'the unspecified address'], ['::', 'the unspecified address'],
+      ['169.254.169.254', 'link-local'], ['169.254.0.1', 'link-local'], ['fe80::5', 'link-local'], ['febf::1', 'link-local'], ['fd00:ec2::254', 'link-local'],
+      ['224.0.0.1', 'multicast'], ['239.1.1.1', 'multicast'], ['ff02::1', 'multicast'],
+      ['255.255.255.255', 'broadcast or reserved'], ['240.0.0.1', 'broadcast or reserved'],
+      ['192.168.7.5', 'an address of this computer'], ['10.1.2.3', 'an address of this computer'], ['2001:db8:0::7', 'an address of this computer'],
+      ['::ffff:127.0.0.1', 'IPv4 written as IPv6'], ['::ffff:7f00:1', 'IPv4 written as IPv6'], ['::ffff:192.168.7.5', 'IPv4 written as IPv6'],
+      [`::ffff:${PUBLIC}`, 'IPv4 written as IPv6'], ['::7f00:1', 'IPv4 written as IPv6'], ['64:ff9b:1::7f00:1', 'IPv4 written as IPv6'],
+      ['64:ff9b::127.0.0.1', 'loopback, written as IPv6'], ['64:ff9b::a9fe:a9fe', 'link-local, written as IPv6'], ['64:ff9b::c0a8:705', 'an address of this computer, written as IPv6'],
+      ['64:ff9b::', 'the unspecified address, written as IPv6'], ['64:ff9b::1', 'the unspecified address, written as IPv6'],
+      ['fe80::1%eth0', 'not a plain address'], ['127.1', 'not a plain address'], ['', 'not a plain address'],
+    ];
+    for (const [address, why] of refused) assert.equal(refusal([address], own), why, address);
+    for (const address of [PUBLIC, '192.168.7.6', '10.1.2.4', '172.16.0.1', '2606:4700::1111', 'fd12::1', `64:ff9b::${PUBLIC}`]) assert.equal(refusal([address], own), null, address);
+    assert.equal(refusal([], own), 'the name has no address');
+    assert.equal(refusal([PUBLIC, '127.0.0.1'], own), 'loopback', 'every address is checked');
+  });
+
+  test('what a CONNECT may name', () => {
+    assert.deepEqual(target('example.com:443'), { host: 'example.com', port: 443 });
+    assert.deepEqual(target('[2606:4700::1111]:80'), { host: '2606:4700::1111', port: 80 });
+    for (const port of [22, 0, 8080, 65979]) assert.equal(target(`example.com:${port}`), 'only ports 80 and 443', String(port));
+    for (const odd of ['example.com', 'a b:443', 'a@b:443', 'http://a:443', '::1:443', '[fe80::1%lo]:443', '[example.com]:443', '/run/x.sock:443', 'a:443:443', 'a%2e:443', `${'a'.repeat(254)}:443`]) {
+      assert.equal(target(odd), 'not a host and port', odd);
+    }
+  });
+
+  test('the computer is asked for its addresses too, not only for the list of its interfaces', async () => {
+    const lan = Object.values(networkInterfaces()).flatMap((all) => all!).find((one) => !one.internal && one.family === 'IPv4')?.address;
+    const own = await ownAddresses(['127.0.0.2', PUBLIC, ...(lan ? [lan] : [])]);
+    if (lan) assert.ok(own.filter((a) => a === lan).length >= 2, 'listed and found by asking');
+    assert.equal(own.includes(PUBLIC), false);
+    // Loopback's whole range is ours on Linux, though only 127.0.0.1 is listed.
+    if (process.platform === 'linux') assert.ok(own.includes('127.0.0.2'));
+  });
+});
+
+/** An echoing server that stands in for one on the internet. */
+async function server(t: TestContext, serve = (socket: net.Socket) => void socket.pipe(socket)) {
+  const sockets: net.Socket[] = [];
+  const listening = net.createServer((socket) => { sockets.push(socket); socket.on('error', () => {}); serve(socket); }).listen(0, '127.0.0.1');
+  await once(listening, 'listening');
+  cleanup(t, () => { for (const socket of sockets) socket.destroy(); listening.close(); });
+  const connected: string[] = [];
+  const way: Way = {
+    lookup: async () => [PUBLIC],
+    connect: (address, port) => { connected.push(`${address}:${port}`); return net.connect((listening.address() as AddressInfo).port, '127.0.0.1'); },
+  };
+  return { sockets, connected, way };
+}
+
+// What the tool does with its proxy. `open` answers with the status line and the socket.
+const CLIENT = `
+const http = require('node:http');
+const proxy = new URL(process.env.HTTPS_PROXY);
+const open = (authority) => new Promise((done, fail) => {
+  const request = http.request({ host: proxy.hostname, port: proxy.port, method: 'CONNECT', path: authority });
+  request.on('connect', (response, socket, head) => done({ status: response.statusCode, why: response.statusMessage, socket })).on('error', fail).end();
+});
+const echo = async (authority, text = 'hello') => {
+  const { status, why, socket } = await open(authority);
+  if (status !== 200) return status + ' ' + why;
+  socket.write(text);
+  const [back] = await require('node:events').once(socket, 'data');
+  socket.end();
+  return back.toString();
+};
+`;
+
+/** Runs `code` behind the relay, with the service's end served here. */
+async function behind(code: string, way: Way, signal?: AbortSignal) {
+  const command = [process.execPath, RELAY, process.execPath, '-e', `${CLIENT}\n(async () => {${code}})()`];
+  const result = await run(command, { cwd: import.meta.dirname, keepStdout: true, link: (socket) => serveInternet(socket, way), signal: signal ?? AbortSignal.timeout(60_000) });
+  return { ...result, said: () => JSON.parse(result.stdout) };
+}
+
+describe('through the relay', () => {
+  test('a connection goes to the checked address, and the variables send the tool there', async (t) => {
+    const { connected, way } = await server(t);
+    const names: string[] = [];
+    const result = await behind(`
+      const env = process.env;
+      const variables = [env.HTTP_PROXY, env.http_proxy, env.HTTPS_PROXY, env.https_proxy, env.ALL_PROXY, env.all_proxy].every((v) => v === proxy.href.slice(0, -1));
+      console.log(JSON.stringify([variables, env.NO_PROXY, env.no_proxy, env.NODE_USE_ENV_PROXY, await echo('good.example:443'), await echo('good.example:80', 'again')]));
+    `, { ...way, lookup: async (host) => (names.push(host), [PUBLIC]) });
+    assert.equal(result.exitCode, 0, result.log);
+    assert.deepEqual(result.said(), [true, '127.0.0.1,localhost', '127.0.0.1,localhost', '1', 'hello', 'again']);
+    assert.deepEqual([names, connected], [['good.example', 'good.example'], [`${PUBLIC}:443`, `${PUBLIC}:80`]]);
+  });
+
+  test('the name is looked up once, so a second answer cannot slip in', async (t) => {
+    const { connected, way } = await server(t);
+    const answers = [[PUBLIC], ['127.0.0.1']];
+    let lookups = 0;
+    const result = await behind(`console.log(JSON.stringify([await echo('turns.example:443'), await echo('turns.example:443')]))`,
+      { ...way, lookup: async () => answers[lookups++]! });
+    assert.deepEqual(result.said(), ['hello', '403 refused by Hyperfactory: loopback']);
+    assert.deepEqual([lookups, connected], [2, [`${PUBLIC}:443`]]);
+  });
+
+  test('nothing of this computer, however it is spelled, and only CONNECT', async (t) => {
+    const { connected, way } = await server(t);
+    const lan = Object.values(networkInterfaces()).flatMap((all) => all!).find((one) => !one.internal && one.family === 'IPv4')?.address;
+    const odd = ['localhost', '127.0.0.1', '127.1', '0x7f.1', '2130706433', '127.0.0.1.', '0', '[::1]', '[::]', '[::ffff:127.0.0.1]', ...(lan ? [lan, `[::ffff:${lan}]`] : [])];
+    // The system's own lookup: none of these needs the internet.
+    const result = await behind(`
+      const said = [];
+      for (const host of ${JSON.stringify(odd)}) said.push(await echo(host + ':443'));
+      const plain = await new Promise((done) => http.get({ host: proxy.hostname, port: proxy.port, path: 'http://good.example/' }, (r) => done(r.statusCode)));
+      console.log(JSON.stringify({ said, plain, port: await echo('good.example:22'), octal: await echo('0177.0.0.1:443') }));
+    `, { connect: way.connect });
+    const { said, plain, port, octal } = result.said();
+    said.forEach((answer: string, i: number) => assert.match(answer, /^(403 refused by Hyperfactory: |502 the connection)/, `${odd[i]}: ${answer}`));
+    assert.ok(said.filter((answer: string) => answer.startsWith('403')).length >= odd.length - 1, said.join('\n'));
+    if (lan) assert.doesNotMatch(said.join(), new RegExp(lan.replaceAll('.', '\\.')));
+    assert.deepEqual([plain, port], [405, '403 refused by Hyperfactory: only ports 80 and 443']);
+    // Linux reads a leading 0 as octal, macOS does not: 177.0.0.1 there, and what was checked is what is connected to.
+    if (process.platform === 'linux') assert.deepEqual([octal, connected], ['403 refused by Hyperfactory: loopback', []]);
+    else assert.deepEqual(connected, ['177.0.0.1:443']);
+  });
+
+  test('so many at once, and no more', async (t) => {
+    const { way } = await server(t);
+    const result = await behind(`
+      const all = await Promise.all(Array.from({ length: ${MAX_CONNECTIONS} }, () => open('a.example:443')));
+      const more = (await open('a.example:443').catch(() => ({ status: 'closed' }))).status;
+      all[0].socket.destroy();
+      await new Promise((done) => setTimeout(done, 500));
+      console.log(JSON.stringify([all.filter((one) => one.status === 200).length, more !== 200, (await open('a.example:443')).status]));
+      process.exit(0);
+    `, way);
+    assert.deepEqual(result.said(), [MAX_CONNECTIONS, true, 200]);
+  });
+
+  test('a connection that takes too long is given up, also the lookup', async () => {
+    const never: Way = { lookup: async () => [PUBLIC], connect: () => new net.Socket(), connectMs: 300 };
+    const late = await behind(`console.log(JSON.stringify(await echo('a.example:443')))`, never);
+    assert.equal(late.said(), '502 the connection could not be made');
+    const lost = await behind(`console.log(JSON.stringify(await echo('a.example:443')))`, { lookup: () => new Promise(() => {}), connectMs: 300 });
+    assert.equal(lost.said(), '502 the connection could not be made');
+  });
+
+  test('what nobody reads stays small, and does not stop the others', async (t) => {
+    const chunk = Buffer.alloc(1 << 20);
+    let sent = 0;
+    const { way } = await server(t, (socket) => {
+      socket.once('data', (first) => {
+        if (String(first) !== 'flood') return void socket.write(first);
+        const more = () => { while (sent < 512 << 20) { sent += chunk.length; if (!socket.write(chunk)) return void socket.once('drain', more); } };
+        more();
+      });
+    });
+    const result = await behind(`
+      const stuck = await open('a.example:443');
+      stuck.socket.pause();
+      stuck.socket.write('flood');
+      await new Promise((done) => setTimeout(done, 2000));
+      console.log(JSON.stringify(await echo('a.example:443', 'still here')));
+      process.exit(0);
+    `, way);
+    assert.equal(result.said(), 'still here');
+    assert.ok(sent < 64 << 20, `${sent >> 20} MB taken from the server`);
+  });
+
+  test('every connection ends with the tool, and when the stage is cancelled', async (t) => {
+    for (const cancel of [false, true]) {
+      const { sockets, way } = await server(t);
+      const stop = new AbortController();
+      let ended = 0;
+      const result = behind(`
+        const one = await open('a.example:443');
+        one.socket.write('x');
+        await new Promise((done) => setTimeout(done, ${cancel ? 60_000 : 500}));
+        process.exit(0);
+      `, way, stop.signal);
+      await eventually('connected', 30_000, () => sockets.length === 1);
+      sockets[0]!.on('close', () => ended++).resume();
+      if (cancel) stop.abort();
+      await result;
+      await eventually('ended', 10_000, () => ended === 1);
+    }
+  });
+
+  test('a tool that cannot be started is said, and its exit code is the stage\'s', async () => {
+    const run_ = (tool: string[]) => run([process.execPath, RELAY, ...tool], { cwd: '/', link: (socket) => serveInternet(socket) });
+    assert.match((await run_(['/no/such/tool'])).log, /ENOENT/);
+    assert.equal((await run_(['/bin/sh', '-c', 'exit 7'])).exitCode, 7);
+    assert.equal((await run_(['/bin/sh', '-c', 'kill -TERM $$'])).exitCode, 143);
+  });
+});

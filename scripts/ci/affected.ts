@@ -30,6 +30,7 @@ export const SANDBOX = [
   'test/git-settings.test.ts',
   'test/hostile-check.test.ts',
   'test/hostile-worker.test.ts',
+  'test/internet-linux.test.ts',
   'test/main.test.ts',
   'test/prepare.test.ts',
   'test/process.test.ts',

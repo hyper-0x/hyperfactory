@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
+import type { ChildProcess, ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { descendants, end, running } from './descendants.ts';
@@ -33,6 +34,8 @@ export interface ProcessOptions {
   keepStdout?: boolean;
   /** With `keepStdout`: the most characters to keep (50 million unless said); more kills the group. */
   maxStdout?: number;
+  /** Gets a socket whose other end is the child's descriptor 5 (internet.ts, relay.ts). It is closed when the child ends. */
+  link?: (socket: Duplex) => void;
 }
 
 // Live process groups, mirrored to a helper that kills them if this process dies, even by SIGKILL.
@@ -86,12 +89,16 @@ export function run(command: string[], options: ProcessOptions): Promise<Process
     let child;
     try {
       const [program = '', ...args] = command;
-      child = spawn(program, args, { cwd, detached: true, env: options.replaceEnv ?? { ...env, ...options.env } });
+      // 'pipe' is a pair of stream sockets. 3 and 4 are the Linux sandbox's own.
+      const stdio = ['pipe', 'pipe', 'pipe', ...(options.link ? ['ignore' as const, 'ignore' as const, 'pipe' as const] : [])] as const;
+      child = spawn(program, args, { cwd, detached: true, env: options.replaceEnv ?? { ...env, ...options.env }, stdio: [...stdio] }) as ChildProcessWithoutNullStreams;
     } catch (error) {
       return fail(error);
     }
     const { pid } = child;
     if (pid !== undefined) watch(pid);
+    const link = options.link && ((child.stdio as unknown[])[5] as Duplex | undefined);
+    if (link) options.link!(link);
     // Linux: a sandbox is a group of its own. Looked up while the way to it, through its parent, is still there.
     const inside: Process[] = [];
     const kill = (name: NodeJS.Signals | 0): boolean => {
@@ -138,6 +145,7 @@ export function run(command: string[], options: ProcessOptions): Promise<Process
       add(String(error));
     });
     child.on('exit', () => {
+      link?.destroy();
       // Background processes left behind must not live on or hold the pipes open.
       if (!signal?.aborted) kill('SIGKILL');
       drainTimer = setTimeout(() => {

@@ -6,8 +6,9 @@ import { dirname, join, sep } from 'node:path';
 import type { PinnedWorker, Selection, ToolUse, Worker } from '../contract.ts';
 import { demoWorker } from '../engine/demo-worker.ts';
 import { LOCKED_ENV } from '../engine/git.ts';
+import { serveInternet } from '../engine/internet.ts';
 import { LOG_LIMIT } from '../engine/process.ts';
-import { sandboxed } from '../engine/sandbox.ts';
+import { notStarted, sandboxed } from '../engine/sandbox.ts';
 import { newMarker, runStage } from '../engine/sweep.ts';
 import { findTool, signInStatus, toolEnv, version } from './detect.ts';
 import type { Places } from './detect.ts';
@@ -38,6 +39,8 @@ function gitFolder(worktree: string): string | undefined {
   if (!lstatSync(link, { throwIfNoEntry: false })?.isFile()) return undefined;
   return /^gitdir: (.*)\n$/s.exec(readFileSync(link, 'utf8'))?.[1];
 }
+
+const LINUX = process.platform === 'linux';
 
 // Event streams repeat much of the conversation; the engine limits the final text itself.
 const OUTPUT_LIMIT = 50_000_000;
@@ -155,7 +158,11 @@ export function connectedWorker(deps: {
         replaceEnv: env,
         keepStdout: true,
         maxStdout: OUTPUT_LIMIT,
+        // A Linux sandbox has no network but the one served here.
+        ...(tool.wrap && LINUX ? { link: serveInternet } : {}),
       }, { marker, folders: [worktreePath, stateDir] });
+      // It was not run, and never is without its sandbox.
+      if (tool.wrap && notStarted(result.exitCode, result.log)) return stop(`The sandbox for ${tool.name} did not start: ${redact(result.log, key).trim().slice(0, 500)}`);
       // A cut can leave the start of a key at the end.
       const raw = result.overflow && key !== null ? result.stdout.slice(0, -key.length) : result.stdout;
       const all = redact(raw, key);
