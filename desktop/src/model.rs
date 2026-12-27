@@ -3,8 +3,9 @@
 
 use chrono::{DateTime, Local, TimeZone};
 use factory_client::{
-    Auth, Billing, CheckResult, PaperclipState, ProviderId, Review, Run, RunDetail, RunEvent,
-    RunState, Selection, Severity, SourceKind, State, StoredEvent, ToolId, ToolUse,
+    Auth, Billing, CheckResult, PaperclipState, PaperclipStatus, ProviderId, Review, Run,
+    RunDetail, RunEvent, RunState, Selection, Severity, SourceKind, State, StoredEvent, ToolId,
+    ToolUse,
 };
 use factory_ui::{Status, brand};
 
@@ -51,7 +52,7 @@ pub fn state_word(state: RunState) -> (Status, &'static str) {
 
 pub fn paperclip_word(state: PaperclipState) -> (Status, &'static str) {
     match state {
-        PaperclipState::Missing => (Status::Idle, "Not installed in this version yet"),
+        PaperclipState::Missing => (Status::Idle, "Not installed"),
         PaperclipState::Off => (Status::Idle, "Switched off"),
         PaperclipState::Starting => (Status::Working, "Starting"),
         PaperclipState::On => (Status::Done, "On"),
@@ -74,6 +75,11 @@ pub fn paperclip_switches(state: PaperclipState) -> &'static [(&'static str, Opt
         PaperclipState::Stopping => &[("Stopping", None)],
         PaperclipState::Missing | PaperclipState::Other => &[],
     }
+}
+
+/// The program can be taken away only while it is installed and off.
+pub fn paperclip_removable(status: &PaperclipStatus) -> bool {
+    status.state == PaperclipState::Off && status.install.is_none()
 }
 
 /// Whether an address is a plain http page of this computer, the only kind the
@@ -477,6 +483,12 @@ pub fn next_step(base: &str, branch: &str) -> String {
     )
 }
 
+/// The run keeps the version it started from, so retrying it cannot help: the
+/// service's sentence ends with what to do.
+pub fn needs_new_run(reason: Option<&str>) -> bool {
+    reason.is_some_and(|r| r.ends_with("then start a new run"))
+}
+
 /// The run stopped because no tool was chosen or the chosen one cannot work.
 pub fn needs_connections(detail: &RunDetail) -> bool {
     if detail.run.state != RunState::NeedsAttention {
@@ -521,15 +533,35 @@ pub fn packages_untried(detail: &RunDetail, check_folders: &[String]) -> Option<
             let name = path.rsplit('/').next().unwrap_or(path);
             PACKAGE_LISTS.contains(&name)
         })
-        .map(|path| factory_ui::visible_line(path).to_string())
+        .map(|path| middle(&factory_ui::visible_line(path)))
         .collect();
     (!check_folders.is_empty() && !edited.is_empty()).then(|| {
+        // Changes lists every file; a question with all of them is not read.
+        let named = match edited.len() {
+            0..=3 => edited.join(" and "),
+            n => format!(
+                "{} and {} more package lists",
+                edited[..2].join(", "),
+                n - 2
+            ),
+        };
         format!(
-            "This change edits {}. The checks ran with the packages that are installed now, \
-             not with changed ones.",
-            edited.join(" and ")
+            "This change edits {named}. The checks ran with the packages that are installed \
+             now, not with changed ones."
         )
     })
+}
+
+/// A long path with its middle left out. Changes shows it whole.
+fn middle(path: &str) -> String {
+    const START: usize = 16;
+    const END: usize = 28;
+    let all: Vec<char> = path.chars().collect();
+    if all.len() <= START + END + 1 {
+        return path.to_owned();
+    }
+    let part = |range: std::ops::Range<usize>| all[range].iter().collect::<String>();
+    format!("{}…{}", part(0..START), part(all.len() - END..all.len()))
 }
 
 /// The rows of `THIRD_PARTY.md`'s table: file, source, licence, changes.
@@ -699,6 +731,28 @@ mod tests {
     }
 
     #[test]
+    fn paperclip_can_be_removed_only_installed_and_off() {
+        let status = |state: &str, install: serde_json::Value| -> PaperclipStatus {
+            serde_json::from_value(serde_json::json!(
+                { "state": state, "url": null, "version": null, "detail": null, "install": install }
+            ))
+            .unwrap()
+        };
+        let none = serde_json::Value::Null;
+        assert!(paperclip_removable(&status("off", none.clone())));
+        for state in ["on", "starting", "stopping", "failed", "missing"] {
+            assert!(
+                !paperclip_removable(&status(state, none.clone())),
+                "{state}"
+            );
+        }
+        let offered = serde_json::json!(
+            { "version": "1", "folder": "/f", "megabytes": 1, "running": false, "error": null }
+        );
+        assert!(!paperclip_removable(&status("off", offered)));
+    }
+
+    #[test]
     fn a_run_says_when_it_came_from_paperclip() {
         let mut run = detail(1, serde_json::json!([])).run;
         assert_eq!(from_paperclip(&run), None);
@@ -770,7 +824,20 @@ mod tests {
             );
         }
         let other = changed(&["my-package.json", "package.json.md", "yarn.lock/x"]);
+        let many = ["a/yarn.lock", "b/yarn.lock", "c/yarn.lock", "d/yarn.lock"];
+        let said = packages_untried(&changed(&many), &folders).unwrap();
+        assert!(
+            said.starts_with(
+                "This change edits a/yarn.lock, b/yarn.lock and 2 more package lists."
+            )
+        );
         assert_eq!(packages_untried(&other, &folders), None);
+        let long = format!("packages/{}/package.json", "a".repeat(80));
+        let said = packages_untried(&changed(&[&long]), &folders).unwrap();
+        assert!(
+            said.contains("packages/aaaaaaa…aaaaaaaaaaaaaaa/package.json."),
+            "{said}"
+        );
         assert_eq!(packages_untried(&changed(&["package.json"]), &[]), None);
     }
 
@@ -793,6 +860,15 @@ mod tests {
         assert_eq!(changed_files(&detail(2, events.clone())), ["new"]);
         assert!(changed_files(&detail(3, events.clone())).is_empty());
         assert_eq!(accepted(&detail(2, events)).count(), 2);
+    }
+
+    #[test]
+    fn only_a_new_run_helps_where_the_service_says_so() {
+        assert!(needs_new_run(Some("commit it there, then start a new run")));
+        assert!(!needs_new_run(Some(
+            "install its packages first, then retry"
+        )));
+        assert!(!needs_new_run(None));
     }
 
     #[test]

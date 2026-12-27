@@ -161,6 +161,7 @@ impl RenderOnce for SidebarEntry {
 pub struct PageHeader {
     title: SharedString,
     note: Option<SharedString>,
+    one_line: bool,
     back: Option<AnyElement>,
     actions: Vec<AnyElement>,
 }
@@ -170,6 +171,7 @@ impl PageHeader {
         Self {
             title: crate::visible_line(&title.into()),
             note: None,
+            one_line: false,
             back: None,
             actions: Vec::new(),
         }
@@ -177,6 +179,13 @@ impl PageHeader {
 
     pub fn note(mut self, note: impl Into<SharedString>) -> Self {
         self.note = Some(crate::visible(&note.into()));
+        self
+    }
+
+    /// A note that ends in an ellipsis where it does not fit, for one whose
+    /// whole text is on the screen elsewhere.
+    pub fn one_line(mut self) -> Self {
+        self.one_line = true;
         self
     }
 
@@ -198,6 +207,8 @@ impl RenderOnce for PageHeader {
             .flex_none()
             .w_full()
             .items_start()
+            // Actions that would squeeze the title go under it.
+            .flex_wrap()
             .gap(tokens::space::M)
             .px(tokens::space::XL)
             .py(tokens::space::L)
@@ -207,16 +218,18 @@ impl RenderOnce for PageHeader {
             .child(
                 v_flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(tokens::layout::HEADER_TITLE)
                     .gap(tokens::space::XXS)
                     .child(div().title().child(self.title))
                     .when_some(self.note, |this, note| {
-                        this.child(div().small().text_color(c.muted).child(note))
+                        let line = div().w_full().small().text_color(c.muted);
+                        this.child(line.when(self.one_line, |d| d.truncate()).child(note))
                     }),
             )
             .child(
                 h_flex()
                     .flex_none()
+                    .ml_auto()
                     .gap(tokens::space::S)
                     .children(self.actions),
             )
@@ -252,6 +265,7 @@ impl RenderOnce for ScrollArea {
             .read(cx)
             .clone();
         div()
+            .debug_selector(|| "scroll-area".into())
             .relative()
             .flex_1()
             .min_h_0()

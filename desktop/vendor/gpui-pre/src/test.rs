@@ -27,9 +27,10 @@
 //! ```
 use crate::{Entity, Subscription, TestAppContext, TestDispatcher, calculate_seeds};
 use futures::StreamExt as _;
+// HyperOx: the property tests need the feature "proptest".
+#[cfg(feature = "proptest")]
 use proptest::prelude::{Just, Strategy, any};
 use std::{
-    env,
     panic::{self, RefUnwindSafe, UnwindSafe},
     pin::Pin,
 };
@@ -40,6 +41,7 @@ use std::{
 ///
 /// Note: this function is not intended to be used directly. Rather, it is
 /// public so that it can be used from the `property_test` macro.
+#[cfg(feature = "proptest")]
 pub fn seed_strategy() -> impl Strategy<Value = u64> {
     match std::env::var("SEED") {
         Ok(val) => Just(val.parse().unwrap()).boxed(),
@@ -54,10 +56,11 @@ pub fn seed_strategy() -> impl Strategy<Value = u64> {
 ///
 /// Note: this function is not intended to be used directly. Rather, it is
 /// public so that it can be used from the `property_test` macro.
+#[cfg(feature = "proptest")]
 pub fn apply_seed_to_proptest_config(
     mut config: proptest::test_runner::Config,
 ) -> proptest::test_runner::Config {
-    let seed = env::var("SEED")
+    let seed = std::env::var("SEED")
         .ok()
         .and_then(|val| val.parse::<u64>().ok())
         .unwrap_or(0);

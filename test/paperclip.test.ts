@@ -102,7 +102,7 @@ const broken: RunEvent[] = [built[0]!, { type: 'failed', actor: system, attempt,
 describe('paperclip', { concurrency: 4 }, () => {
   test('not installed: missing, and nothing to switch', async (t) => {
     const m = await connect(t, join(tempDir(t), 'data-without'));
-    assert.deepEqual((await m.app('/api/paperclip')).json, { state: 'missing', url: null, version: null, detail: 'Paperclip is not installed.' });
+    assert.deepEqual((await m.app('/api/paperclip')).json, { state: 'missing', url: null, version: null, detail: 'Paperclip is not installed.', install: null });
     assert.equal((await m.app('/api/paperclip/on', {})).status, 409);
     assert.equal((await m.app('/api/paperclip/off', {})).status, 409);
     assert.equal(await m.raw('POST', {}, '{}'), 503);
@@ -114,7 +114,7 @@ describe('paperclip', { concurrency: 4 }, () => {
   test('switched on: its own environment, our agent, and a call route that only its secret opens', async (t) => {
     const data = dataFolder(t);
     const m = await connect(t, data);
-    assert.deepEqual((await m.app('/api/paperclip')).json, { state: 'off', url: null, version: '1.2.3', detail: null });
+    assert.deepEqual((await m.app('/api/paperclip')).json, { state: 'off', url: null, version: '1.2.3', detail: null, install: null });
     const events = await fetch(`${m.address}/api/events`, { headers: { authorization: `Bearer ${token}` } });
     const reader = events.body!.pipeThrough(new TextDecoderStream()).getReader();
     await m.on();
@@ -752,7 +752,7 @@ describe('paperclip', { concurrency: 4 }, () => {
     await eventually('all gone', WAIT, () => left(data).length === 0);
   });
 
-  test('the service: starts it when the switch is on, and stops it when it stops', { skip: process.platform !== 'darwin' }, async (t) => {
+  test('the service: starts it when the switch is on, and stops it when it stops', async (t) => {
     const data = dataFolder(t);
     noneLeft(t, data);
     const root = dirname(data);

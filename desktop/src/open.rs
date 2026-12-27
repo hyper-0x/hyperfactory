@@ -103,7 +103,10 @@ impl App {
                 app.looking = false;
                 match result {
                     Ok(reply) => done(app, reply, window, cx),
-                    Err(refused) => app.refused = Some(refused),
+                    Err(refused) => {
+                        app.refused = Some(refused);
+                        app.reveal_refusal.set(true);
+                    }
                 }
                 cx.notify();
             };
@@ -271,6 +274,8 @@ impl App {
     fn open(&mut self, found: Project, cx: &mut Context<Self>) {
         self.options.config = found.config.clone();
         self.options.data_dir = found.data();
+        // Installed once for all projects.
+        self.options.tools_dir = self.data.join("tools");
         self.failures = Default::default();
         self.seen_end.clear();
         self.open_logs.clear();

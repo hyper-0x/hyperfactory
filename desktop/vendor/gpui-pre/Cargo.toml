@@ -73,7 +73,6 @@ test-support = [
     "http_client/test-support",
     "wayland",
     "x11",
-    "proptest",
 ]
 wayland = []
 windows-manifest = ["dep:embed-resource"]

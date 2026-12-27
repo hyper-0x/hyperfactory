@@ -284,6 +284,8 @@ fn step(app: &Entity<App>, line: &str, shots: &Path, window: &mut Window, cx: &m
                     ("reject", Some((d, _))) => Ask::Reject(d.run.id.clone()),
                     ("cancel", Some((d, _))) => Ask::Cancel(d.run.id.clone()),
                     ("install", _) => Ask::Install(tool(words[1])),
+                    ("install-paperclip", _) => Ask::InstallPaperclip,
+                    ("remove-paperclip", _) => Ask::RemovePaperclip,
                     _ => panic!("cannot ask {rest}"),
                 };
                 app.ask(ask, window, cx)

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { affected, everything, MAC_ONLY, nothing, SANDBOX, scan, type Graph } from './affected.ts';
+import { affected, everything, nothing, SANDBOX, scan, type Graph } from './affected.ts';
 
 const graph: Graph = {
   'test/guards.test.ts': ['test/guards.test.ts', 'src/core/guards.ts', 'test/helpers.ts'],
@@ -41,7 +41,6 @@ test('the real tree: imports and spawned files are followed, and the lists are c
   assert.ok(real['test/main.test.ts']!.includes('src/main.ts'), 'spawned by path');
   assert.ok(real['test/process.test.ts']!.includes('test/fixtures/factory.ts'), 'spawned by path');
   assert.ok(real['test/guards.test.ts']!.includes('src/core/guards.ts'));
-  for (const file of [...MAC_ONLY, ...SANDBOX]) assert.ok(file in real, `${file} is listed but gone`);
-  assert.deepEqual(SANDBOX.filter((file) => MAC_ONLY.includes(file)), [], 'in one list only');
+  for (const file of SANDBOX) assert.ok(file in real, `${file} is listed but gone`);
   for (const file of SANDBOX) assert.ok(affected(['src/engine/sandbox-linux.ts'], real).tests.includes(file), `${file} runs when the Linux sandbox changes`);
 });

@@ -122,7 +122,7 @@ test('a project with every setting and hook that runs a program: a whole run and
   assert.equal(existsSync(p.ran), false, existsSync(p.ran) ? readFileSync(p.ran, 'utf8') : '');
 });
 
-test('a tool that rewrites the copy\'s .git changes nothing for its own git', { skip: !mac && 'AI tools work on macOS only for now' }, async (t) => {
+test('a tool that rewrites the copy\'s .git changes nothing for its own git', async (t) => {
   const p = project(t);
   const evil = join(p.root, 'evil.git');
   git(p.root, 'init', '-q', '--bare', evil);
@@ -145,7 +145,7 @@ function withSubmodule(t: TestContext) {
   return p;
 }
 
-test('the folder of a submodule is read-only in a build copy, and a tool cannot fill it', { skip: !mac && 'AI tools work on macOS only for now' }, async (t) => {
+test('the folder of a submodule is read-only in a build copy, and a tool cannot fill it', async (t) => {
   const p = withSubmodule(t);
   const seen = join(p.root, 'seen');
   const worker = claude(t, `try { fs.mkdirSync('sub/.git'); } catch (error) { fs.writeFileSync(${JSON.stringify(seen)}, error.code); } fs.writeFileSync('made.txt', 'made'); git('status');`);
@@ -351,7 +351,7 @@ test('large-file storage from the user\'s own settings works in our repository, 
   assert.match(readFileSync(calls, 'utf8'), /^smudge .*\/repo\/\.git\/lfs none:\/\//m);
 });
 
-test('a tool\'s git may use no address, fetches nothing, and waits for nobody', { skip: !mac && 'AI tools work on macOS only for now' }, async (t) => {
+test('a tool\'s git may use no address, fetches nothing, and waits for nobody', async (t) => {
   const p = project(t);
   const seen = join(p.root, 'seen');
   const names = ['GIT_ALLOW_PROTOCOL', 'GIT_NO_LAZY_FETCH', 'GIT_TERMINAL_PROMPT', 'GIT_PAGER', 'GIT_EDITOR'];

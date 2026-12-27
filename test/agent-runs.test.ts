@@ -1,12 +1,12 @@
 // Whole stages and runs of an agent tool: its key stays out of sight, and a run that cannot go on says why.
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { openStore } from '../src/store/store.ts';
 import { makeFactory } from './factory.ts';
-import { eventually, goodReview, marker, processes, sh, withMarker } from './helpers.ts';
-import { clean, contents, KEY, keyed, ready, workshop, type Shop } from './tools.ts';
+import { eventually, goodReview, marker, processes, sh, withMarker, mac, linux } from './helpers.ts';
+import { clean, contents, KEY, keyed, ready, workshop, type Shop, signingIn } from './tools.ts';
 
 describe('a saved key', () => {
   for (const [tool] of keyed) test(`${tool}: is taken out of everything the tool prints, also in pieces and in an error`, async (t) => {
@@ -54,8 +54,9 @@ describe('a saved key', () => {
     replies.push(await w.connections.list());
     clean('a reply', replies);
     clean('the data folder', contents(w.dataDir));
-    clean('the arguments of `security`', w.log('security.log'));
-    assert.match(w.log('security.log'), /^-i$/m);
+    const asked = w.log(mac ? 'security.log' : 'secret-tool.log');
+    clean('the arguments of the key store\'s program', asked);
+    assert.match(asked, mac ? /^-i$/m : /^store /m);
   });
 });
 
@@ -85,14 +86,15 @@ describe('a run that cannot go on says why', () => {
   });
   test('tool missing', async (t) => {
     const w = workshop(t, { tools: ['claude'] });
-    await w.choose('codex');
+    if (mac) await w.choose('codex');
+    else await w.withKey('codex', 'openai');
     await plain(w, /not found/i);
     for (const tool of ['codex', 'opencode', 'pi'] as const) { await w.withKey(tool, 'openai'); await plain(w, /not found/i); }
   });
   test('signed out', async (t) => {
     const w = workshop(t);
     w.behave({ signedOut: true });
-    for (const tool of ['claude', 'codex'] as const) { await w.choose(tool); await plain(w, /signed out/i); }
+    for (const tool of signingIn) { await w.choose(tool); await plain(w, /signed out/i); }
   });
   test('key missing', async (t) => {
     const w = workshop(t, { keychain: true });
@@ -142,7 +144,7 @@ test('which agents hold a key, and which run commands', async (t) => {
   assert.deepEqual(flags(), [false, false], 'nothing selected');
   await w.choose('demo', { auth: 'none' });
   assert.deepEqual(flags(), [false, false], 'demo');
-  for (const tool of ['claude', 'codex'] as const) { await w.choose(tool); assert.deepEqual(flags(), [false, tool === 'codex'], tool); }
+  for (const tool of signingIn) { await w.choose(tool); assert.deepEqual(flags(), [false, tool === 'codex'], tool); }
   for (const tool of ['codex', 'opencode', 'pi'] as const) { await w.withKey(tool, 'openai'); assert.deepEqual(flags(), [true, tool === 'codex'], `${tool} with a key`); }
 });
 
@@ -159,4 +161,16 @@ for (const tool of ['pi', 'opencode'] as const) test(`${tool}: abort ends it, it
   assert.notEqual(await building, 0);
   await eventually('all gone', 6000, () => withMarker(word).length === 0);
   assert.deepEqual(readdirSync(join(w.dataDir, 'state', tool)), []);
+});
+
+// The sandbox's words are only words: a tool that prints them has still run, and its stage fails as any other.
+test('a tool cannot pass for a sandbox that did not start', { skip: !linux && 'Linux only' }, async (t) => {
+  const w = await ready(t, 'pi', 'key');
+  w.behave({ make: { 'made.txt': 'it ran' }, code: [`process.stdout.write('bwrap: Creating new namespace failed: Operation not permitted\\n'); process.exit(1)`] });
+  const built = await w.build();
+  assert.equal(built.exitCode, 1, built.log);
+  assert.equal(readFileSync(join(w.work, 'made.txt'), 'utf8'), 'it ran');
+  assert.match(built.log, /the sandbox is up\nbwrap: /);
+  const reviewed = await w.review();
+  assert.equal(reviewed.exitCode, 1);
 });

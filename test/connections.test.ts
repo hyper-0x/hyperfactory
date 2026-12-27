@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { put, script } from './helpers.ts';
+import { put, script, mac } from './helpers.ts';
 import { workshop } from './tools.ts';
 
 const KEY = 'sk-"q\\uo\'te$&-0123456789abcdef';
@@ -18,7 +18,7 @@ describe('keys', () => {
     const w = workshop(t, { keychain: true });
     const quiet = (error: Error & { status: number }) => !`${error.message}${error.stack}`.includes(SECRET) && error.status === 400;
     const has = async () => (await w.connections.list()).providers.filter((p) => p.hasKey).map((p) => p.id);
-    const saved = () => w.security('find-generic-password', '-s', 'factory-app', '-a', 'openai', '-w', w.keychain).trimEnd();
+    const saved = () => w.saved('openai');
     assert.deepEqual(await has(), []);
     for (const key of ['12345678', 'deadbeef00', KEY, '~'.repeat(512)]) {
       await w.connections.saveKey('openai', key);
@@ -35,7 +35,7 @@ describe('keys', () => {
     await w.connections.deleteKey('openai');
     assert.deepEqual(await has(), []);
   });
-  test('a keychain that fails gives an error without the key', async (t) => {
+  test('a keychain that fails gives an error without the key', { skip: !mac && 'secret-store.test.ts has this' }, async (t) => {
     const w = workshop(t);
     // Not a missing keychain file: the real `security` may ask the user about that in a window.
     script(join(w.side, 'security'), '#!/bin/sh\n/bin/cat >&2\necho "failed: $*"\nexit 1\n');
@@ -53,8 +53,8 @@ describe('finding tools', () => {
       return got;
     };
     const all = await list();
-    assert.deepEqual(all.tools.map((x) => [x.id, x.version, x.signIn]), [['demo', null, 'not-needed'], ['claude', 'claude 1.2.3', 'in'], ['codex', 'codex 1.2.3', 'in'], ['opencode', 'opencode 1.2.3', 'not-needed'], ['pi', 'pi 1.2.3', 'not-needed']]);
-    assert.deepEqual(all.tools.slice(0, 3).map((x) => x.billing), ['none', 'plan', 'plan']);
+    assert.deepEqual(all.tools.map((x) => [x.id, x.version, x.signIn]), [['demo', null, 'not-needed'], ['claude', 'claude 1.2.3', 'in'], ['codex', 'codex 1.2.3', mac ? 'in' : 'not-needed'], ['opencode', 'opencode 1.2.3', 'not-needed'], ['pi', 'pi 1.2.3', 'not-needed']]);
+    assert.deepEqual(all.tools.slice(0, 3).map((x) => x.billing), ['none', 'plan', mac ? 'plan' : 'unknown']);
     const detail = (id: string) => all.tools.find((x) => x.id === id)!.detail ?? '';
     for (const id of ['opencode', 'pi']) assert.ok(detail(id), id);
     for (const word of [/internet/, /sign-in/, /key/, /environment/, /process/]) assert.match(detail('codex'), word, 'the known limits of codex');
@@ -62,7 +62,7 @@ describe('finding tools', () => {
     assert.equal(all.tools.find((x) => x.id === 'claude')!.install, null);
     w.behave({ signedOut: true });
     const out = await list();
-    assert.deepEqual(out.tools.filter((x) => ['claude', 'codex'].includes(x.id)).map((x) => x.signIn), ['out', 'out']);
+    assert.deepEqual(out.tools.filter((x) => ['claude', 'codex'].includes(x.id)).map((x) => x.signIn), mac ? ['out', 'out'] : ['out', 'not-needed']);
     assert.doesNotMatch(JSON.stringify([all, out]), /someone@example|org-1/);
   });
   test('slow or failing is found, with version null', async (t) => {
@@ -173,7 +173,7 @@ describe('installing', () => {
   });
 });
 
-test('signing in opens the maker\'s own command, unchanged, also from an odd folder; opencode and pi have none', async (t) => {
+test('signing in opens the maker\'s own command, unchanged, also from an odd folder; opencode and pi have none', { skip: !mac && 'signin.test.ts has the terminals of Linux' }, async (t) => {
   const w = workshop(t, { folder: 'it\'s "b" $HOME `x`' });
   for (const [tool, args] of [['claude', ['auth', 'login']], ['codex', ['login']]] as const) {
     script(join(w.bin, tool), '#!/bin/sh\necho "RAN $0"\nfor a in "$@"; do echo "$a"; done\n');
