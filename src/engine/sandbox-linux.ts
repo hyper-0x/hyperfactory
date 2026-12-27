@@ -27,7 +27,7 @@ const MACHINES: Record<string, Machine> = {
 };
 /** CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET. */
 const NEW_NAMESPACE = 0x7e020000;
-const [AF_UNIX, AF_INET, AF_INET6, AF_NETLINK, SOCK_STREAM] = [1, 2, 10, 16, 1];
+const [AF_UNIX, AF_INET, AF_INET6, AF_NETLINK, SOCK_STREAM, SOCK_SEQPACKET] = [1, 2, 10, 16, 1, 5];
 const [EPERM, ENOSYS] = [1, 38];
 const RLIMIT_CORE = 4;
 
@@ -85,12 +85,15 @@ export function filter(arch: string = process.arch): Buffer {
   code.push([0x15, AF_INET, 3, 0], [0x15, AF_INET6, 2, 0], [0x15, AF_NETLINK, 1, 0]);
   refuse();
   allow();
-  // A pair of datagram sockets could still send to a socket file. Node uses a stream pair for its children.
-  unless(machine.socketpair, 7);
+  // A pair of datagram sockets could still send to a socket file. Stream and seqpacket pairs cannot: they are
+  // connected, the kernel ignores an address on what they send and lets them connect nowhere else. Node uses a
+  // stream pair for its children; Rust's standard library, and so cargo, a seqpacket pair.
+  unless(machine.socketpair, 8);
   load(first);
-  unless(AF_UNIX, 4);
+  unless(AF_UNIX, 5);
   load(second);
   code.push([0x54, 0xf]); // the kind without its flags
+  code.push([0x15, SOCK_SEQPACKET, 1, 0]);
   unless(SOCK_STREAM, 1);
   allow();
   refuse();

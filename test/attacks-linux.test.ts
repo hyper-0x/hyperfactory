@@ -110,6 +110,12 @@ act('tcp mapped', send(socket.AF_INET6, S, ('::ffff:127.0.0.1', at['p4'])))
 for n, k in (('dgram', D), ('seq', Q)):
     act('file ' + n, send(U, k, at['root'] + '/' + n))
     act('abstract ' + n, send(U, k, '\\0' + at['abstract'] + n))
+# A pair of seqpacket sockets is allowed: it must reach no name, by any way. (The listener would hear it.)
+for where in [at['root'] + '/' + n for n in ('dgram', 'seq')] + ['\\0' + at['abstract'] + n for n in ('dgram', 'seq')]:
+    for way in (lambda a: a.sendto(at['who'].encode(), where), lambda a: a.sendmsg([at['who'].encode()], [], 0, where), lambda a: (a.connect(where), a.send(at['who'].encode()))):
+        a, b = socket.socketpair(U, Q)
+        try: way(a)
+        except OSError: pass
 def passed():
     # A socket made by a child and handed over through a pair of streams.
     a, b = socket.socketpair()

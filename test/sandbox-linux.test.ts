@@ -70,7 +70,7 @@ print('up', flush=True); time.sleep(100)`, stream, datagram, abstract], { stdio:
         assert.notEqual(free[name], errno, `${name}: outside the sandbox the kernel answers something else`);
       }
     }
-    for (const name of ['stream-file', 'datagram-file', 'stream-abstract', 'pair-datagram', 'pair-seqpacket', 'io_uring', 'keyctl', 'add_key', 'unshare-user', 'unshare-net', 'clone-user', 'open_tree', 'ptrace']) assert.equal(free[name], 0, `${name} works outside`);
+    for (const name of ['stream-file', 'datagram-file', 'stream-abstract', 'pair-datagram', 'io_uring', 'keyctl', 'add_key', 'unshare-user', 'unshare-net', 'clone-user', 'open_tree', 'ptrace']) assert.equal(free[name], 0, `${name} works outside`);
     assert.ok(Object.keys(kept).length >= (process.arch === 'x64' ? 26 : 23), JSON.stringify(kept));
   });
 });
