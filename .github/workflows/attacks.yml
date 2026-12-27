@@ -1,0 +1,45 @@
+name: attacks
+
+on:
+  push:
+    branches: [linux-attacks]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: attacks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: 26.6.0
+
+jobs:
+  attacks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
+    name: attacks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - run: sudo apt-get update -q && sudo apt-get install -y -q bubblewrap libsecret-tools
+      - if: matrix.os != 'ubuntu-22.04'
+        run: |
+          sudo apt-get install -y -q apparmor-profiles
+          sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+      # The sandbox hides /tmp and the home folder; the tests' files must be seen in it (test/helpers.ts).
+      - run: sudo install -d -o "$USER" /srv/factory-tests && echo TMPDIR=/srv/factory-tests >> "$GITHUB_ENV"
+      - env:
+          FACTORY_TEST_THROWAWAY: 1
+        run: node --test --test-force-exit test/attacks-round8-linux.test.ts
