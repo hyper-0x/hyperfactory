@@ -48,9 +48,8 @@ jobs:
     needs: build
     strategy:
       fail-fast: false
-      max-parallel: 3 # with the ARM job, four Windows machines
       matrix:
-        part: [walls, faults, inside] # scripts/windows/trial.mjs; summary.test.ts holds the two together
+        part: [to-full-disk, after-full-disk] # scripts/windows/trial.mjs; summary.test.ts holds the two together
     name: windows-2025 (${{ matrix.part }})
     runs-on: windows-2025
     timeout-minutes: 45

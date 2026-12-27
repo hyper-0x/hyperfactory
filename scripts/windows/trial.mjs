@@ -15,7 +15,8 @@ const local = process.env.LOCALAPPDATA;
 const WSL = 'C:\\Program Files\\WSL\\wsl.exe';
 const env = { ...process.env, WSL_UTF8: '1' };
 delete env.PSModulePath;
-const PARTS = ['walls', 'faults', 'inside'];
+// Cut once, after the full disk: up to there the machine has been through what it has in the whole trial.
+const PARTS = ['to-full-disk', 'after-full-disk'];
 const only = process.env.TRIAL_PART || undefined;
 if (only && !PARTS.includes(only)) throw new Error(`no part named ${only}`);
 const runs = (part) => !only || only === part;
@@ -46,11 +47,6 @@ const show = (done) => console.log(done.out.trim().split('\n').map((line) => `  
 const data = join(local, 'Hyperfactory', 'linux');
 const size = (path) => `${Math.round(statSync(path).size / 1048576)} MB`;
 const control = 'hf-control';
-const disk = (name, mb, letter) => {
-  const file = join(temp, `${name}.vhdx`);
-  must('diskpart.exe', ['/s', (writeFileSync(join(temp, 'disk.txt'), `create vdisk file="${file}" maximum=${mb} type=expandable\nattach vdisk\ncreate partition primary\nformat fs=ntfs quick\nassign letter=${letter}\n`), join(temp, 'disk.txt'))]);
-  return `${letter}:\\local`;
-};
 
 function project(name, test) {
   const folder = join(temp, name);
@@ -102,13 +98,18 @@ const wslconfig = join(process.env.USERPROFILE, '.wslconfig');
 const before = { wslconfig: existsSync(wslconfig), systems: systems() };
 note(`systems registered before: ${before.systems || 'none'}`);
 
-if (runs('walls')) {
+if (runs('to-full-disk')) {
 title('Asked before anything is changed');
 const asked = hf(['setup']);
 show(asked);
 check(asked.code === 3 && asked.out.includes('WSL') && asked.out.includes('Nothing was changed') && !existsSync(WSL) && !existsSync(data) && !registered('hyperfactory'), 'without agreement: what is needed is said, and nothing is changed');
 
 title('A disk with little room');
+const disk = (name, mb, letter) => {
+  const file = join(temp, `${name}.vhdx`);
+  must('diskpart.exe', ['/s', (writeFileSync(join(temp, 'disk.txt'), `create vdisk file="${file}" maximum=${mb} type=expandable\nattach vdisk\ncreate partition primary\nformat fs=ntfs quick\nassign letter=${letter}\n`), join(temp, 'disk.txt'))]);
+  return `${letter}:\\local`;
+};
 const small = hf(['setup', '--agree'], { vars: { LOCALAPPDATA: disk('small', 1000, 'S') } });
 show(small);
 check(small.code === 1 && small.out.includes('GB of free disk space') && !existsSync(WSL) && !registered('hyperfactory'), 'set-up on a small disk: one sentence, nothing installed');
@@ -203,14 +204,6 @@ for (const user of ['factory', 'root']) {
   must(WSL, ['--terminate', 'hyperfactory']);
 }
 
-} // walls
-
-if (runs('faults')) {
-// What this part needs of the part before it: our system, and the other one beside it, made in that order.
-if (only) {
-  setUp('set up for this part', '--agree');
-  must(WSL, ['--import', control, join(temp, 'control'), join(app, 'files', 'debian.wsl'), '--version', '2']);
-}
 title('The self-test refuses what it must');
 const awake = () => spawn(WSL, ['-d', 'hyperfactory', '--exec', 'sleep', '300'], { env, stdio: 'ignore' });
 let held = awake();
@@ -294,6 +287,15 @@ check(after.code === 0, 'with the space freed, our system starts again as it was
 demo('a run after that', onIt);
 check(hf(['remove'], onIt).code === 0 && !registered('hyperfactory'), 'removed after it');
 
+} // to-full-disk
+
+if (runs('after-full-disk')) {
+// What this part needs of the one before it: WSL and our system, the other system beside it, and a project.
+if (only) {
+  setUp('set up for this part', '--agree');
+  must(WSL, ['--import', control, join(temp, 'control'), join(app, 'files', 'debian.wsl'), '--version', '2']);
+  project('project', "require('node:test')('one', () => {});\n");
+}
 title('Our system, renamed by the person');
 setUp('set up');
 const rename = (from, to) => powershell(`Get-ChildItem HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss | Where-Object { $_.GetValue('DistributionName') -eq '${from}' } | ForEach-Object { Set-ItemProperty $_.PSPath DistributionName '${to}' }`);
@@ -332,11 +334,8 @@ check(!!registered(control) && existsSync(WSL), 'the other system and WSL stay')
 check(existsSync(wslconfig) === before.wslconfig && defaultSystem() === others, '.wslconfig and the default system are as they were');
 sh(WSL, ['--unregister', control]);
 
-} // faults
-
-if (runs('inside')) {
 title('Our tests of the Linux sandbox and the service, inside our system');
-setUp('set up for the tests', ...(only ? ['--agree'] : []));
+setUp('set up for the tests');
 const tar = join(temp, 'tests.tar');
 must('C:\\Windows\\System32\\tar.exe', ['-cf', tar, 'src', 'test', 'package.json', 'tsconfig.json']);
 const packed = readFileSync(tar);
@@ -353,7 +352,7 @@ console.log(tests.out.split('\n').filter((line) => /^\s*(not ok|# (tests|pass|fa
 if (tests.code !== 0) console.log(tests.out.slice(-12000));
 check(tests.code === 0, `our tests pass inside our system (${tests.ms} ms)`);
 check(hf(['remove']).code === 0 && !registered('hyperfactory'), 'removed at the end');
-} // inside
+} // after-full-disk
 
 console.log(failed ? `\n${failed} FAILED` : '\nall passed');
 process.exit(failed ? 1 : 0);
