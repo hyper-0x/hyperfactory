@@ -6,7 +6,6 @@ on:
   workflow_dispatch:
   push:
     tags: ['v*-beta*']
-    branches: [linux-package] # TEMPORARY
 
 permissions:
   contents: read
@@ -17,7 +16,6 @@ concurrency:
 
 jobs:
   full-suite:
-    if: false # TEMPORARY
     permissions:
       contents: read
       pull-requests: read # ci.yml's first job asks for it
@@ -26,7 +24,7 @@ jobs:
       all: true
 
   windows:
-    # needs: full-suite # TEMPORARY
+    needs: full-suite
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -47,7 +45,7 @@ jobs:
 
   # Built on Ubuntu 24.04, whose C library is the oldest of the systems the package is for.
   linux:
-    # needs: full-suite # TEMPORARY
+    needs: full-suite
     strategy:
       matrix:
         include:
