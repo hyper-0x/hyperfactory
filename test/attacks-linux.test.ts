@@ -214,7 +214,7 @@ act('move data', () => fs.renameSync(path.join(root, 'data'), path.join(root, 't
       return [node, '-e', code, realpathSync(at.copy), realpathSync(at.temp), at.root, victim.path];
     });
     seen.get(mine)!();
-    assert.deepEqual(readdirSync(join(mine.root, 'data')).sort(), ['tmp', 'worktrees']);
+    assert.deepEqual(readdirSync(join(mine.root, 'data')).sort(), ['git', 'tmp', 'worktrees']);
     assert.deepEqual(readdirSync(join(mine.root, 'data/worktrees/run')).length, 1);
   });
 

@@ -9,7 +9,7 @@ import { createConnections } from '../src/connections/connections.ts';
 import { writeSelection } from '../src/connections/selection.ts';
 import { checkProject } from '../src/engine/git.ts';
 import { makeFactory } from './factory.ts';
-import { git, goodReview, human, initRepo, makeWorker, node, ownGit, put, script, sh, tempDir, userHome } from './helpers.ts';
+import { git, goodReview, human, initRepo, linux, mac, makeWorker, node, ownGit, put, script, sh, tempDir, userHome } from './helpers.ts';
 
 function project(t: TestContext, files: Record<string, string> = {}) {
   userHome(t);
@@ -227,7 +227,7 @@ test('cancel ends a run while the project is still being fetched', async (t) => 
   assert.equal(f.get(run.id).state, 'CANCELLED');
 });
 
-test('the git of a tool in our sandbox works in its copy, and the data folder stays closed to it', async (t) => {
+test('the git of a tool in our sandbox works in its copy, and the data folder stays closed to it', { skip: !mac && 'AI tools work on macOS only for now' }, async (t) => {
   const p = project(t);
   const data = join(p.root, 'data');
   put(data, { 'private': 'x' });
@@ -294,11 +294,13 @@ function version(t: TestContext, root: string, says: string): void {
 }
 const old = { '2.39.5': /git 2\.40 or newer is needed/, '2.44.0': /"Release" and "release" for one name, so git 2\.45 or newer/ };
 for (const [says, refusal] of Object.entries(old)) {
-  test(`git ${says} is refused at the start`, async (t) => {
+  test(`git ${says} is refused at the start${says === '2.44.0' ? ', where the disk ignores case' : ''}`, async (t) => {
     const p = project(t);
     version(t, p.root, says);
+    const start = makeFactory(t, { repo: p.repo }).engine.start();
     // The second refusal is for a disk that does not tell case apart, as a Mac's usually is.
-    await assert.rejects(makeFactory(t, { repo: p.repo }).engine.start(), refusal);
+    if (says === '2.44.0' && linux) await start;
+    else await assert.rejects(start, refusal);
   });
 }
 

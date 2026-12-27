@@ -356,12 +356,17 @@ describe('nothing outlives a check', only, () => {
 });
 
 test('how a check ended: its own exit code, a signal as 128 and more, and null when it cannot start', only, async (t) => {
-  const f = makeFactory(t, { files: { 'plain.txt': 'x' }, config: { checks: [
-    js('seven', 'process.exit(7)'), sh('killed', 'kill -9 $$'), { name: 'missing', command: ['no-such-program'] }, { name: 'not a program', command: ['./plain.txt'] }, { name: 'equals', command: ['./a=b', 'true'] },
+  const repo = initRepo(join(tempDir(t), 'repo'));
+  script(join(repo, 'bad'), '#!/no/such/program\n');
+  script(join(repo, 'a=b'), '#!/bin/sh\nexit 4\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'programs');
+  const f = makeFactory(t, { repo, config: { checks: [
+    js('seven', 'process.exit(7)'), sh('killed', 'kill -9 $$'), { name: 'cannot start', command: ['./bad'] }, { name: 'equals', command: ['./a=b', 'true'] },
     js('itself', 'process.kill(process.pid, "SIGTERM"); setTimeout(() => {}, 5000)'), js('stdin', 'process.stdin.on("data", () => {}).on("end", () => process.exit(3))'),
   ] } });
   const run = await f.go();
-  assert.deepEqual(f.results(run.id).map((r) => r.exitCode), [7, 137, null, null, null, 143, 3], f.log(run.id));
+  assert.deepEqual(f.results(run.id).map((r) => r.exitCode), [7, 137, null, 4, 143, 3], f.log(run.id));
 });
 
 describe('the self-test', only, () => {

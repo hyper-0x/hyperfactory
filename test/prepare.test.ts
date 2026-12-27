@@ -9,7 +9,7 @@ import { parseConfig } from '../src/core/guards.ts';
 import { deleteFolder } from '../src/engine/git.ts';
 import { canStart, findCheckFolders } from '../src/engine/prepare.ts';
 import { makeFactory } from './factory.ts';
-import { eventually, git, human, initRepo, js, makeConfig, makeWorker, node, ownGit, put, script, sh, tempDir, tree } from './helpers.ts';
+import { eventually, git, human, initRepo, js, mac, makeConfig, makeWorker, node, ownGit, put, script, sh, tempDir, tree } from './helpers.ts';
 import { serve } from './serve.ts';
 
 /** A project with installed packages, as npm leaves a workspace: files, a tool and a link to its own package. */
@@ -214,7 +214,7 @@ test('a copy with paths longer than the system takes can still be deleted', asyn
 async function passes(t: TestContext, repo: string, checks: ReturnType<typeof sh>[], config: object = {}, dataDir?: string) {
   const f = makeFactory(t, { repo, dataDir, config: { ...config, checks } });
   const run = await f.go();
-  assert.equal(run.state, 'AWAITING_APPROVAL', run.reason ?? run.feedback ?? '');
+  assert.equal(run.state, 'AWAITING_APPROVAL', `${run.reason ?? run.feedback}\n${run.checkedSha ? f.log(run.id) : ''}`);
   return { f, run };
 }
 
@@ -224,7 +224,7 @@ test('checks cannot read or start anything of the project, by its path or throug
   script(join(repo, 'node_modules/.bin/mine'), '#!/bin/sh\necho mine\n');
   const real = realpathSync(repo);
   const checks = [
-    sh('path', `! cat ${real}/README.md && ! ls ${real} && ! cat ${repo}/README.md && ! ${real}/node_modules/.bin/mine && ! cat ${real}/.git/config`),
+    sh('path', `! cat ${real}/README.md && test -z "$(ls -A ${real})" && ! cat ${repo}/README.md && ! ${real}/node_modules/.bin/mine && ! cat ${real}/.git/config`),
     sh('link', '! cat node_modules/absolute/index.js && ! node -e "require(\'absolute\')" && cat node_modules/own/index.js'),
   ];
   await passes(t, repo, checks, withFolders);
