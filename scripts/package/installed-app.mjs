@@ -66,7 +66,8 @@ const actions = {
       for (now = await api('/api/paperclip'); !done(now); now = await api('/api/paperclip')) await sleep(500);
       return now;
     };
-    assert.equal((await api('/api/paperclip')).install?.folder, folder, 'the folder all projects share');
+    // The folder all projects share.
+    assert.equal((await api('/api/paperclip')).install?.folder, folder);
     await api('/api/paperclip/install', {});
     const installed = await until((now) => !now.install?.running);
     assert.deepEqual([installed.state, installed.install?.error ?? null], ['off', null]);
