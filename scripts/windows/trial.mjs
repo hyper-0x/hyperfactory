@@ -162,18 +162,34 @@ check(age(), 'our system, made to look older');
 setUp('a new system takes its place');
 check(replaced(), 'it is new, and the projects and their runs came over');
 check(age(), 'older again');
-const open = spawn(join(app, 'hyperfactory-wsl.exe'), ['demo', project('project', "require('node:test')('one', () => {});\n").folder], { env });
-let heard = '';
-const finished = new Promise((done) => open.on('close', done));
-open.stdout.on('data', (d) => { heard += d; });
-for (let i = 0; i < 90 && !heard.includes('Type yes'); i++) await pause(1000);
-const waits = hf(['setup', '--delete-runs']);
-show(waits);
-check(waits.code === 5 && waits.out.includes('1 of your runs are not finished') && mark() === 'older' && inside('test -e /root/older\n').code === 0, 'with a run not finished, the old system stays, --delete-runs or not');
-open.stdin.end('yes\n');
-check(await finished === 0, 'and that run goes on to its end');
+const tiny = "require('node:test')('one', () => {});\n";
+/** A demo held at its run's approval. */
+async function atApproval(what) {
+  const child = spawn(join(app, 'hyperfactory-wsl.exe'), ['demo', project('project', tiny).folder], { env });
+  let heard = '';
+  const ended = new Promise((done) => child.on('close', done));
+  child.stdout.on('data', (d) => { heard += d; });
+  for (let i = 0; i < 90 && !heard.includes('Type yes'); i++) await pause(1000);
+  check(heard.includes('Type yes'), what);
+  return { child, ended };
+}
+const stays = (what, sentence) => {
+  const done = hf(['setup', '--delete-runs']);
+  show(done);
+  check(done.code === 5 && done.out.includes(sentence) && mark() === 'older' && inside('test -e /root/older\n').code === 0, `${what}: the old system stays, --delete-runs or not`);
+};
+const open = await atApproval('a run is open in the older system');
+stays('with the program open in it', 'Close it');
+open.child.stdin.end('yes\n');
+check(await open.ended === 0, 'and that run goes on to its end');
 setUp('after it, the new system takes its place');
 check(replaced(), 'it is new, with the projects');
+const left1 = await atApproval('another run');
+left1.child.stdin.end('no\n');
+await left1.ended;
+check(age(), 'older once more, with a run left unfinished');
+stays('with a run not finished', '1 of your runs are not finished');
+inside(`echo ${current} > /opt/hyperfactory/ready\n`);
 
 title('Escape acts, in our sandbox in our system, and without it in an ordinary system beside');
 const control = 'hf-control';
@@ -320,7 +336,7 @@ const stopped = await Promise.race([made, pause(600_000).then(() => 'still runni
 show({ out: progress });
 check(stopped === 1 && progress.includes('The disk became almost full'), `a disk that fills during set-up: set-up stops and says so (${stopped})`);
 note(`after it: ${registered('hyperfactory') ? 'a whole system' : 'no system'}; ${powershell("'' + [int]((New-Object IO.DriveInfo 'R:\\').AvailableFreeSpace / 1MB)")} MB free`);
-check(!registered('hyperfactory') || inside('test -f /opt/hyperfactory/ready\n').code === 0, 'nothing half made stays');
+check(!registered('hyperfactory'), 'nothing half made stays');
 rmSync('R:\\fill', { force: true });
 const roomy = hf(['setup'], onIt);
 show(roomy);

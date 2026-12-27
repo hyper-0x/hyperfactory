@@ -69,6 +69,14 @@ impl Watch {
     fn full(&self) -> bool {
         self.full.load(Ordering::SeqCst)
     }
+
+    fn still_room(&self) -> Result<(), String> {
+        if self.full() {
+            Err(DISK_FULL.into())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl Drop for Watch {
@@ -110,7 +118,7 @@ pub enum Setup {
     NeedsAgreement(String),
     /// Our system holds runs and can only be made again, which deletes them: ask first.
     RunsInTheWay(&'static str),
-    /// This version brings a new system, and runs in the old one are not finished. Nothing was changed.
+    /// This version brings a new system, and the old one is still needed. Nothing was changed.
     RunsUnfinished(String),
     NeedsRestart(&'static str),
 }
@@ -419,10 +427,19 @@ impl Places {
             Holds::Unfinished
         };
         if holds == Holds::Older {
-            let unfinished = self.unfinished()?;
-            if unfinished > 0 {
+            let why = match self.unfinished()? {
+                Some(0) => None,
+                Some(count) => Some(format!(
+                    "{count} of your runs are not finished. Finish or cancel them, then set up again."
+                )),
+                None => Some(
+                    "Hyperfactory is open and working in the old one. Close it, then set up again."
+                        .into(),
+                ),
+            };
+            if let Some(why) = why {
                 return Ok(Setup::RunsUnfinished(format!(
-                    "This version of Hyperfactory brings a new Linux system, and {unfinished} of your runs are not finished. Finish or cancel them, then set up again. Nothing was changed."
+                    "This version of Hyperfactory brings a new Linux system. {why} Nothing was changed."
                 )));
             }
         }
@@ -441,13 +458,13 @@ impl Places {
             if holds == Holds::Runs {
                 self.forget_projects()?;
             }
-            self.watched(|| {
+            self.watched(|watch| {
                 if holds == Holds::Older {
                     self.room(SETUP_NEEDS)?;
                     say("Keeping your projects for the new Linux system.");
                     self.keep_projects()?;
                 }
-                self.make(system, say)
+                self.make(system, watch, say)
             })?;
         }
         run(&mut wsl(&["--terminate", NAME]), Input::None, QUICK)?;
@@ -455,9 +472,9 @@ impl Places {
     }
 
     /// Work that fills the disk, watched: a disk that fills under our system damages it.
-    fn watched(&self, work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    fn watched(&self, work: impl FnOnce(&Watch) -> Result<(), String>) -> Result<(), String> {
         let watch = Watch::over(&self.data)?;
-        let done = work();
+        let done = work(&watch);
         if !watch.full() {
             return done;
         }
@@ -510,8 +527,9 @@ impl Places {
         fs::rename(&part.0, self.kept_projects()).map_err(|e| e.to_string())
     }
 
-    /// Runs in our system that are neither done nor cancelled.
-    fn unfinished(&self) -> Result<u32, String> {
+    /// Runs in our system that are neither done nor cancelled. None: a service holds them, so they cannot
+    /// be counted.
+    fn unfinished(&self) -> Result<Option<u32>, String> {
         let done = does(
             "factory",
             &["/usr/local/bin/node", "-"],
@@ -519,8 +537,12 @@ impl Places {
             "looking for unfinished runs",
         )?;
         let said = done.text();
+        if said.trim() == "open" {
+            return Ok(None);
+        }
         said.trim()
             .parse()
+            .map(Some)
             .map_err(|_| format!("cannot tell whether runs are unfinished: {said}"))
     }
 
@@ -561,7 +583,7 @@ impl Places {
     }
 
     /// Our system from the finished one beside the program. Nothing is downloaded.
-    fn make(&self, system: &str, say: &dyn Fn(&str)) -> Result<(), String> {
+    fn make(&self, system: &str, watch: &Watch, say: &dyn Fn(&str)) -> Result<(), String> {
         let image = windows::pinned(&self.files.join("system.tar.xz"), system)?;
         say("Making our private Linux system.");
         let disk = self.disk();
@@ -593,6 +615,7 @@ impl Places {
                 });
             }
         }
+        watch.still_room()?;
         let id = systems()?
             .into_iter()
             .find(|s| s.name.eq_ignore_ascii_case(NAME))
@@ -617,6 +640,7 @@ impl Places {
                 "bringing your projects back",
             )?;
         }
+        watch.still_room()?;
         put(
             "root",
             "/opt/hyperfactory/ready",
