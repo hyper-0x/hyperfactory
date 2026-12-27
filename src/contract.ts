@@ -252,4 +252,23 @@ export interface PaperclipStatus {
   version: string | null;
   /** One plain sentence, or null. */
   detail: string | null;
+  /**
+   * Installing it from the app. Null when an installed one is there.
+   * POST /api/paperclip/install {} -> 202; 409 when running or already installed (or too little disk space).
+   * POST /api/paperclip/install/cancel {} -> 202; 409 when none is running.
+   * POST /api/paperclip/remove {} -> 200; 409 unless an installed one is there and Paperclip is off.
+   *   Deletes the program folder only, never Paperclip's data.
+   * All reply with `PaperclipStatus`. GET /api/events tells when an install starts or ends.
+   */
+  install: {
+    /** The version that would be installed. */
+    version: string;
+    /** Where it goes. */
+    folder: string;
+    /** Disk space the installed program takes, about. */
+    megabytes: number;
+    running: boolean;
+    /** Why the last one failed (several lines at most), or null. A cancelled one is not a failure. */
+    error: string | null;
+  } | null;
 }
