@@ -176,3 +176,113 @@ fn wrapped_and_tabbed_lines_are_copied_as_they_were(cx: &mut TestAppContext) {
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied, Some(lines.join("\n")));
 }
+
+#[gpui::test]
+fn an_empty_diff_without_the_builds_event_is_said_too(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx, SHORT);
+    app.update(cx, |app, cx| {
+        let mut bare = detail();
+        bare.events.clear();
+        app.detail = Some(Ok((bare, String::new())));
+        cx.notify();
+    });
+    settle(cx);
+    ask(&app, cx, approve());
+    assert!(
+        !answerable(&app, cx) || drawn(cx, "approve-cut"),
+        "no change, no list of files, no word about it, and Approve can be pressed"
+    );
+}
+
+#[gpui::test]
+fn a_run_that_cannot_be_read_can_still_be_cancelled(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx, SHORT);
+    let waiting = |run_state: &str| {
+        let mut known = state();
+        let mut run = detail().run;
+        run.state = serde_json::from_value(json!(run_state)).unwrap();
+        known.runs.push(run);
+        known
+    };
+    for (run_state, offered) in [("AWAITING_APPROVAL", true), ("PUBLISHING", false)] {
+        app.update(cx, |app, cx| {
+            app.state = Some(Ok(waiting(run_state)));
+            app.detail = Some(Err("a reply that cannot be read".into()));
+            cx.notify();
+        });
+        cx.update(|window, _| window.refresh());
+        settle(cx);
+        assert_eq!(drawn(cx, "cancel-run"), offered, "{run_state}");
+        assert!(!drawn(cx, "approve") && !drawn(cx, "reject"));
+    }
+    ask(&app, cx, Ask::Cancel("r".into()));
+    assert!(answerable(&app, cx));
+}
+
+#[gpui::test]
+fn any_order_of_failing_and_late_answers(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx, "+a\n[diff cut: too long]");
+    app.update(cx, |app, _| app.seen_end.clear());
+    let next = || {
+        let mut d = detail();
+        d.run.head_sha = Some("2".repeat(40));
+        d
+    };
+    let mut n = 7u32;
+    ask(&app, cx, approve());
+    app.update(cx, |app, _| app.seen_end.clear());
+    for _ in 0..400 {
+        n = n.wrapping_mul(1103515245).wrapping_add(12345);
+        let which = (n >> 16) % 8;
+        app.update(cx, |app, cx| {
+            let good = "+a\n[diff cut: too long]".to_owned();
+            match which {
+                0 => app.detail = Some(Err("late".into())),
+                1 => app.detail = None,
+                2 => app.detail = Some(Ok((next(), good))),
+                3 | 4 => app.detail = Some(Ok((detail(), good))),
+                5 => app.state = Some(Err("late".into())),
+                6 => app.state = None,
+                _ => app.state = Some(Ok(state())),
+            }
+            cx.notify();
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let warned = ["approve-unseen", "approve-cut", "approve-packages"]
+            .iter()
+            .all(|w| cx.debug_bounds(w).is_some());
+        assert_eq!(answerable(&app, cx), warned, "step {which}");
+    }
+}
+
+/// Reject and Cancel do not need what Approve needs.
+#[gpui::test]
+fn open_questions_to_reject_or_cancel_survive_failed_reloads(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx, SHORT);
+    for question in [Ask::Reject("r".into()), Ask::Cancel("r".into())] {
+        ask(&app, cx, question);
+        app.update_in(cx, |app, window, cx| {
+            app.comment
+                .update(cx, |s, cx| s.set_value("no", window, cx));
+            app.state = Some(Err("late".into()));
+            app.detail = Some(Err("late".into()));
+            cx.notify();
+        });
+        settle(cx);
+        assert!(answerable(&app, cx));
+        app.update(cx, |app, cx| app.dismiss(cx));
+        assert!(app.read_with(cx, |app, _| app.ask.is_none()));
+    }
+}
+
+#[gpui::test]
+fn a_line_of_10_mb_is_drawn(cx: &mut TestAppContext) {
+    let diff = format!("@@ -0,0 +1 @@\n+{}\n", "x".repeat(10_000_000));
+    let at = std::time::Instant::now();
+    let (app, cx) = up(cx, &diff);
+    eprintln!("10 MB drawn in {:?}", at.elapsed());
+    assert!(drawn(cx, "text-1"));
+    ask(&app, cx, approve());
+    assert!(drawn(cx, "approve-unseen"));
+}

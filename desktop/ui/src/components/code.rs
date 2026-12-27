@@ -480,10 +480,12 @@ fn row_element(
     let skip = row.sign_len();
     let shown = if row.text.len() == skip {
         SharedString::from(" ")
-    } else if skip == 0 {
-        row.text.clone()
     } else {
-        SharedString::from(row.text[skip..].to_owned())
+        // A tab far into a line can be drawn as no width at all: there it is
+        // drawn as a space. One byte either way, and copying uses `row.text`.
+        let drawn = row.text[skip..].char_indices();
+        let drawn = drawn.map(|(at, c)| if c == '\t' && at >= 12 { ' ' } else { c });
+        SharedString::from(drawn.collect::<String>())
     };
     let text = RowText {
         number,

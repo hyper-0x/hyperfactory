@@ -164,9 +164,10 @@ pub fn offer(state: RunState) -> Offer {
     Offer {
         decide: state == RunState::AwaitingApproval,
         retry: state == RunState::NeedsAttention,
+        // A run being published cannot be cancelled: the service refuses.
         cancel: !matches!(
             state,
-            RunState::Done | RunState::Cancelled | RunState::Other
+            RunState::Publishing | RunState::Done | RunState::Cancelled | RunState::Other
         ),
     }
 }
@@ -373,10 +374,10 @@ pub fn left_out(diff: &str, branch: Option<&str>) -> Option<String> {
 /// `left_out`, or that nothing at all is shown of files that were changed.
 pub fn not_shown(detail: &RunDetail, diff: &str) -> Option<String> {
     let branch = detail.run.branch.as_deref();
-    if diff.trim().is_empty() && !changed_files(detail).is_empty() {
+    // Whatever the events say: there is nothing here to approve from.
+    if diff.trim().is_empty() {
         return Some(format!(
-            "None of the change is shown, although files were changed. \
-             Read it on branch {} before you approve.",
+            "None of the change is shown. Read it on branch {} before you approve.",
             factory_ui::visible_line(branch.unwrap_or("of this run"))
         ));
     }
@@ -611,6 +612,7 @@ mod tests {
         assert_eq!(of(RunState::AwaitingApproval), (true, false, true));
         assert_eq!(of(RunState::NeedsAttention), (false, true, true));
         assert_eq!(of(RunState::Building), (false, false, true));
+        assert_eq!(of(RunState::Publishing), (false, false, false));
         assert_eq!(of(RunState::Done), (false, false, false));
         assert_eq!(of(RunState::Cancelled), (false, false, false));
     }

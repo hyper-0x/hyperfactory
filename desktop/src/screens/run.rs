@@ -44,11 +44,30 @@ impl App {
         let (detail, diff) = match &self.detail {
             None => return loading(PageHeader::new("Run").back(back), "Loading the run"),
             Some(Err(error)) => {
-                return page(
-                    "run-error",
-                    PageHeader::new("Run").back(back),
-                    vec![failed(&me, error)],
-                );
+                // The list still knows the run, so it can be given up.
+                let mut header = PageHeader::new("Run").back(back);
+                if let Some(Ok(state)) = &self.state
+                    && state
+                        .runs
+                        .iter()
+                        .any(|run| run.id == id && model::offer(run.state).cancel)
+                {
+                    let id = id.to_owned();
+                    header = header.action(marked(
+                        "cancel-run",
+                        Button::new("cancel-run", "Cancel run")
+                            .kind(ButtonKind::Quiet)
+                            .busy(self.busy)
+                            .on_click(on(&me, move |app, window, cx| {
+                                app.ask(Ask::Cancel(id.clone()), window, cx)
+                            })),
+                    ));
+                }
+                let mut body = vec![failed(&me, error)];
+                if let Some(error) = self.failures.get(&self.screen) {
+                    body.push(ErrorNote::new(error.to_owned()).into_any_element());
+                }
+                return page("run-error", header, body);
             }
             Some(Ok(both)) => both,
         };
@@ -64,11 +83,19 @@ impl App {
             .one_line()
             .back(back);
         let ask = |button: Button, ask: Ask| {
-            button
-                .busy(self.busy)
-                .on_click(on(&me, move |app, window, cx| {
-                    app.ask(ask.clone(), window, cx)
-                }))
+            // Named, so that a test can find it.
+            let name = match &ask {
+                Ask::Cancel(_) => "cancel-run",
+                Ask::Reject(_) => "reject",
+                _ => "approve",
+            };
+            div().debug_selector(move || name.into()).child(
+                button
+                    .busy(self.busy)
+                    .on_click(on(&me, move |app, window, cx| {
+                        app.ask(ask.clone(), window, cx)
+                    })),
+            )
         };
         if offer.cancel {
             header = header.action(ask(

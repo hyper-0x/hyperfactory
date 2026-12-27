@@ -101,10 +101,7 @@ impl PlatformAtlas for Atlas {
             },
             tile_id: TileId(tile),
             padding: 0,
-            bounds: Bounds::new(
-                Default::default(),
-                size(DevicePixels(4), DevicePixels(8)),
-            ),
+            bounds: Bounds::new(Default::default(), size(DevicePixels(4), DevicePixels(8))),
         }))
     }
     fn remove(&self, _: &AtlasKey) {}
@@ -163,11 +160,13 @@ fn the_text_starts_beside_the_column_and_every_line_of_it_has_its_mark() {
     // Long enough to wrap, and the last long enough to be two rows.
     let wrapped = "w".repeat(150);
     let long = "j".repeat(CHUNK + 100);
-    let text = format!("@@ -1,2 +1,2 @@\n context\n-{wrapped}\n+{long}\n");
+    // Far into a line a tab can be drawn as no width at all.
+    let text = format!("@@ -1,3 +1,3 @@\n context\n a\tbcccccccccccc\td\n-{wrapped}\n+{long}\n");
     // Each row: the mark on its first line, and what it says.
     let want = [
-        ("", "@@ -1,2 +1,2 @@".to_string()),
+        ("", "@@ -1,3 +1,3 @@".to_string()),
         ("", "context".to_string()),
+        ("", "a\tbcccccccccccc d".to_string()),
         ("-", wrapped),
         ("+", long[..CHUNK - 1].to_string()),
         (CONTINUED, long[CHUNK - 1..].to_string()),
