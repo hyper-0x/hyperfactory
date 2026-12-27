@@ -31,7 +31,7 @@ Name ("Hyperfactory"), short name, bundle id, logo and icon file, default theme 
 ## Components
 Version 1 builds only those the first window needs; the rest come with the screen that needs them.
 
-Button (primary, plain, quiet, danger; sizes; busy, disabled), IconButton, Input, TextArea, Checkbox, Switch, Select, Tabs, Badge, StatusBadge, Card, ListRow, Dialog, Toast, Tooltip, EmptyState, ErrorNote, Spinner, CodeBlock, DiffView, Sidebar, PageHeader, KeyValue, ScrollArea. Built on `gpui-base`, which gives behaviour, focus and keyboard use; ours give the look. Every control has a visible focus ring, works from the keyboard. Give an accessible name wherever `gpui-base` offers one; whether screen readers see it is not yet tested.
+Button (primary, plain, quiet, danger; sizes; busy, disabled), IconButton, Input, TextArea, Checkbox, Switch, Select, Tabs, Badge, StatusBadge, Card, ListRow, Dialog, Toast, Tooltip, EmptyState, ErrorNote, Spinner, CodeBlock, DiffView, Sidebar, PageHeader, KeyValue, ScrollArea. Built on `gpui-base`, which gives behaviour, focus and keyboard use; ours give the look. Every control has a visible focus ring, works from the keyboard. A page or dialog scrolls to what Tab goes to; Tab leaves a text area. Where a page's actions would squeeze its title, they go under it. Give an accessible name wherever `gpui-base` offers one; whether screen readers see it is not yet tested.
 
 ## First window
 Sidebar (brand, Runs, Connections, Settings) and content.

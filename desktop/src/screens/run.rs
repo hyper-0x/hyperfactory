@@ -44,12 +44,14 @@ impl App {
         };
         let run = &detail.run;
         let offer = model::offer(run.state);
+        // The branch below has the whole id.
         let mut header = PageHeader::new(run.title.clone())
             .note(format!(
                 "Run {} · updated {}",
                 run.id,
                 model::when(&run.updated_at)
             ))
+            .one_line()
             .back(back);
         let ask = |button: Button, ask: Ask| {
             button
@@ -68,7 +70,11 @@ impl App {
             let run = id.to_owned();
             header = header.action(
                 Button::new("retry", "Retry")
-                    .kind(ButtonKind::Primary)
+                    .kind(if model::needs_new_run(detail.run.reason.as_deref()) {
+                        ButtonKind::Plain
+                    } else {
+                        ButtonKind::Primary
+                    })
                     .busy(self.busy)
                     .on_click(on(&me, move |app, _, cx| {
                         app.act(run.clone(), factory_client::Action::Retry, cx)

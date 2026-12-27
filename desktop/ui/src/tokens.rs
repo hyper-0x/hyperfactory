@@ -42,6 +42,10 @@ pub mod layout {
     pub const READING: Pixels = px(760.);
     pub const LABEL: Pixels = px(120.);
     pub const TEXT_AREA: Pixels = px(96.);
+    /// Narrower than this, a page's actions go under its title.
+    pub const HEADER_TITLE: Pixels = px(380.);
+    /// What a dialog and its margin take besides its body.
+    pub const DIALOG_FRAME: Pixels = px(200.);
 }
 
 pub mod icon {

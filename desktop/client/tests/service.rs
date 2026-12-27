@@ -18,6 +18,7 @@ fn options(mode: &str) -> Options {
         service_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake"),
         config: dir.join("config.json"),
         data_dir: dir,
+        tools_dir: PathBuf::new(),
         node: None,
     }
 }
@@ -215,6 +216,14 @@ fn paperclip() {
         client.paperclip_off().unwrap_err(),
         Error::Refused("already off".into())
     );
+    let install = client.paperclip_install().unwrap().install.unwrap();
+    assert!(install.running && install.megabytes == 500.0 && install.error.is_none());
+    assert_eq!(
+        client.paperclip_cancel_install().unwrap_err(),
+        Error::Refused("none is running".into())
+    );
+    // A service that says nothing about installing.
+    assert_eq!(client.paperclip_remove().unwrap().install, None);
 }
 
 #[test]
@@ -261,6 +270,7 @@ fn claude_variables_reach_the_service_by_name_only() {
         let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "claude_variables_reach_the_service_by_name_only"])
             .env("FACTORY_TEST_CHILD", "1")
+            .env("FACTORY_TOOLS", "/the-persons-own")
             .envs(CLAUDE_NAMES.map(|name| (name, "SECRET-VALUE")))
             // The three ways of saying off.
             .env("ANTHROPIC_PROFILE", "")
@@ -291,6 +301,18 @@ fn claude_variables_reach_the_service_by_name_only() {
         "{env}"
     );
     assert!(!env.contains("SECRET-VALUE"));
+    assert!(!env.contains("FACTORY_TOOLS"), "{env}");
+
+    // The app's own choice is handed on.
+    let options = Options {
+        tools_dir: options.data_dir.join("tools"),
+        ..options
+    };
+    let service = Service::start(options.clone()).unwrap();
+    let env = std::fs::read_to_string(options.data_dir.join("env.json")).unwrap();
+    drop(service);
+    let tools = serde_json::to_string(&options.tools_dir).unwrap();
+    assert!(env.contains(&format!("\"FACTORY_TOOLS\":{tools}")), "{env}");
     for name in CLAUDE_NAMES {
         assert!(!env.contains(&format!("\"{name}\":")), "{name} got through");
     }

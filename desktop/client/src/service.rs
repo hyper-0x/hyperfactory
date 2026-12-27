@@ -70,6 +70,9 @@ pub struct Options {
     pub config: PathBuf,
     /// Empty: the service's own default.
     pub data_dir: PathBuf,
+    /// Where installed programs go, shared by all projects. Empty: the
+    /// service's own default, inside its data folder.
+    pub tools_dir: PathBuf,
     pub node: Option<PathBuf>,
 }
 
@@ -109,6 +112,8 @@ impl Options {
             service_dir: path("FACTORY_SERVICE_DIR").unwrap_or_default(),
             config: path("FACTORY_CONFIG").unwrap_or_default(),
             data_dir: path("FACTORY_DATA").unwrap_or_default(),
+            // The app's to choose, never taken from the environment.
+            tools_dir: PathBuf::new(),
             node: path("FACTORY_NODE"),
         }
     }
@@ -175,6 +180,10 @@ impl Service {
             .env("FACTORY_CONFIG", config);
         if !options.data_dir.as_os_str().is_empty() {
             command.env("FACTORY_DATA", absolute(&options.data_dir, "FACTORY_DATA")?);
+        }
+        if !options.tools_dir.as_os_str().is_empty() {
+            let tools = absolute(&options.tools_dir, "FACTORY_TOOLS")?;
+            command.env("FACTORY_TOOLS", tools);
         }
         let mut child = command
             .stdin(Stdio::piped())

@@ -89,6 +89,12 @@ const server = http.createServer((req, res) => {
       return body === '{}' ? send(202, paperclip('starting')) : send(400, { error: 'empty object' });
     }
     if (path === 'POST /api/paperclip/off') return send(409, { error: 'already off' });
+    if (path === 'POST /api/paperclip/install') {
+      const install = { version: '1.2.3', folder: '/f', megabytes: 500, running: true, error: null };
+      return body === '{}' ? send(202, { ...paperclip('missing'), install }) : send(400, { error: 'empty object' });
+    }
+    if (path === 'POST /api/paperclip/install/cancel') return send(409, { error: 'none is running' });
+    if (path === 'POST /api/paperclip/remove') return send(200, paperclip('missing'));
     if (path === 'GET /api/connections') return send(200, connections(null));
     if (req.method === 'POST' && req.url!.startsWith('/api/connections/')) {
       const sent = JSON.parse(body);

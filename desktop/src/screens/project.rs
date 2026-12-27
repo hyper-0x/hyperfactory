@@ -7,7 +7,7 @@ use factory_ui::{
 };
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div,
+    StatefulInteractiveElement as _, Styled as _, canvas, div,
 };
 
 use super::{on, page};
@@ -199,16 +199,31 @@ impl App {
             } else {
                 row
             };
+            let why = about.as_ref().filter(|(at, _)| *at == i);
+            let reveal = self.reveal_refusal.clone();
+            let refused_here = why.is_some();
             v_flex()
+                .debug_selector(move || match refused_here {
+                    true => "refused-check".to_owned(),
+                    false => format!("check-{i}"),
+                })
+                .relative()
                 .w_full()
                 .gap(tokens::space::XS)
                 .child(row)
-                .children(
-                    about
-                        .as_ref()
-                        .filter(|(at, _)| *at == i)
-                        .map(|(_, why)| ErrorNote::new(why.clone())),
-                )
+                .children(why.map(|(_, why)| ErrorNote::new(why.clone())))
+                // Lies over the field and its note, to scroll to both.
+                .children(why.map(|_| {
+                    let shown = canvas(
+                        move |bounds, window, _| {
+                            if reveal.take() {
+                                window.request_autoscroll(bounds);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    );
+                    shown.absolute().inset_0()
+                }))
         });
         let checks = Card::new()
             .title("Checks")

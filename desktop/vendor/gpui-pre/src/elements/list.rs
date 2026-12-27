@@ -1560,6 +1560,8 @@ impl Element for List {
         let padding = style
             .padding
             .to_pixels(bounds.size.into(), window.rem_size());
+        // HyperOx: a request from outside, for a box around the list, survives it.
+        let outside = window.take_autoscroll();
         let layout =
             match state.prepaint_items(bounds, padding, true, &mut self.render_item, window, cx) {
                 Ok(layout) => layout,
@@ -1570,6 +1572,10 @@ impl Element for List {
                         .unwrap()
                 }
             };
+
+        if let Some(outside) = outside {
+            window.request_autoscroll(outside);
+        }
 
         state.last_layout_bounds = Some(bounds);
         state.last_padding = Some(padding);
