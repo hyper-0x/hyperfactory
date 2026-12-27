@@ -131,10 +131,13 @@ test('every reason not to start, and the way out of each', { skip: (!linux || !p
     cleanup(t, () => { root(`ip route del local ${address} dev lo`); });
     // It is on no interface, and yet it is this computer: a server here answers there.
     assert.ok(!Object.values(networkInterfaces()).flat().some((one) => one!.address === address));
-    const server = createServer((socket) => socket.end()).listen(0, '0.0.0.0');
+    // Both ends are dropped at once: nothing may still be saying goodbye when the route goes.
+    const server = createServer((socket) => socket.destroy()).listen(0, '0.0.0.0');
     await once(server, 'listening');
     cleanup(t, () => { server.close(); });
-    await once(connect((server.address() as AddressInfo).port, address).resume(), 'end');
+    const client = connect((server.address() as AddressInfo).port, address);
+    await once(client, 'connect');
+    client.destroy();
     assert.equal(await why(), 'an address of this computer');
   });
   await t.test('lookups that never answer do not stop a check folder from being prepared', hungLookups);
