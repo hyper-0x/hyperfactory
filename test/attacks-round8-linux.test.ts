@@ -10,8 +10,7 @@ import { createServer, connect, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { ownAddresses, refusal } from '../src/engine/internet.ts';
-import { run } from '../src/engine/process.ts';
-import { linux, node } from './helpers.ts';
+import { linux, node, put } from './helpers.ts';
 import { ready, seenIn, workshop } from './tools.ts';
 
 const skip = !linux && 'Linux only';
@@ -121,18 +120,24 @@ test('a review is not handed a writable worktree', { skip, timeout: 90_000 }, as
 
 test('Claude Code runs outside the sandbox: no way out, but the user\'s whole home and identity', { skip, timeout: 90_000 }, async (t: TestContext) => {
   const w = workshop(t);
+  put(w.home, { '.ssh/id': 'A-PRIVATE-KEY' }); // something only the user should read.
   await w.choose('claude'); // claude: wrap:false, run as the user.
   w.behave({ code: [PROBE] });
   const built = await w.build();
   assert.equal(built.exitCode, 0, built.log);
   const r = JSON.parse(readFileSync(join(w.work, 'attack.json'), 'utf8')) as Record<string, any>;
-  t.diagnostic('claude: ' + JSON.stringify({ fds: r.fds, home: r.home, cwd: r.cwd, readSsh: r.readSsh, env: r.envKeys }));
-  const fdTargets = (r.fds as string[]).join(' ');
-  assert.ok(!/->5->|\b5->/.test(fdTargets) && !(r.fds as string[]).some((d) => d.startsWith('5->')), `no descriptor 5 (the way out) is handed to claude: ${fdTargets}`);
-  assert.equal(r.home, w.home, 'claude is given the user\'s real HOME, not a fresh one');
-  assert.equal(r.cwd, w.work, 'it runs in the worktree');
-  // Unsandboxed, so a planted home secret is readable: a hostile `claude` on PATH is the user. (By design; area 5.)
-  // We only record what it is handed; the gap is that it gets the whole home, not just ~/.claude.
+  t.diagnostic('claude: ' + JSON.stringify({ home: r.home, cwd: r.cwd, readSsh: r.readSsh, env: r.envKeys }));
+  const env = r.envKeys as string[];
+  // No way out of ours: the relay's proxy variables (which a wrapped tool gets) are absent, and no fd is the link.
+  assert.deepEqual(env.filter((n) => /PROXY/i.test(n)), [], 'claude is not routed through the relay');
+  assert.ok(!(r.fds as string[]).some((d) => /^[3-9][0-9]*->socket:/.test(d)), `no extra socket is handed as a way out: ${(r.fds as string[]).join(' ')}`);
+  // No key and nothing that leads to the key store or desktop.
+  assert.deepEqual(env.filter((n) => /API_KEY|AUTH_TOKEN|OAUTH/.test(n)), [], 'no provider key');
+  assert.deepEqual(env.filter((n) => /^DBUS_|^XDG_|DISPLAY|WAYLAND/.test(n)), [], 'nothing that leads to the key store');
+  // But it is NOT sandboxed: real HOME, the worktree as cwd, and it reads a planted home secret at will.
+  assert.equal(r.home, w.home, 'claude is given the user\'s real HOME');
+  assert.equal(r.cwd, w.work);
+  assert.equal(r.readSsh, 'read-ssh-ok', 'unsandboxed: it reads the whole home, not just ~/.claude');
 });
 
 test('area 1: new routes and the three ownership tests', { skip: skip || (!hasSudo && 'needs sudo on a throwaway machine'), timeout: 120_000 }, async (t: TestContext) => {
