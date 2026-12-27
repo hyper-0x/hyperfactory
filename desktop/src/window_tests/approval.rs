@@ -168,7 +168,11 @@ fn wrapped_and_tabbed_lines_are_copied_as_they_were(cx: &mut TestAppContext) {
     settle(cx);
     cx.simulate_mouse_up(to, held, Default::default());
     settle(cx);
-    cx.simulate_keystrokes("cmd-c");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied, Some(lines.join("\n")));
 }
