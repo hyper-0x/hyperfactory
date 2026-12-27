@@ -533,7 +533,7 @@ pub fn packages_untried(detail: &RunDetail, check_folders: &[String]) -> Option<
             let name = path.rsplit('/').next().unwrap_or(path);
             PACKAGE_LISTS.contains(&name)
         })
-        .map(|path| factory_ui::visible_line(path).to_string())
+        .map(|path| middle(&factory_ui::visible_line(path)))
         .collect();
     (!check_folders.is_empty() && !edited.is_empty()).then(|| {
         // Changes lists every file; a question with all of them is not read.
@@ -550,6 +550,18 @@ pub fn packages_untried(detail: &RunDetail, check_folders: &[String]) -> Option<
              now, not with changed ones."
         )
     })
+}
+
+/// A long path with its middle left out. Changes shows it whole.
+fn middle(path: &str) -> String {
+    const START: usize = 16;
+    const END: usize = 28;
+    let all: Vec<char> = path.chars().collect();
+    if all.len() <= START + END + 1 {
+        return path.to_owned();
+    }
+    let part = |range: std::ops::Range<usize>| all[range].iter().collect::<String>();
+    format!("{}…{}", part(0..START), part(all.len() - END..all.len()))
 }
 
 /// The rows of `THIRD_PARTY.md`'s table: file, source, licence, changes.
@@ -820,6 +832,12 @@ mod tests {
             )
         );
         assert_eq!(packages_untried(&other, &folders), None);
+        let long = format!("packages/{}/package.json", "a".repeat(80));
+        let said = packages_untried(&changed(&[&long]), &folders).unwrap();
+        assert!(
+            said.contains("packages/aaaaaaa…aaaaaaaaaaaaaaa/package.json."),
+            "{said}"
+        );
         assert_eq!(packages_untried(&changed(&["package.json"]), &[]), None);
     }
 

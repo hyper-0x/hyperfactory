@@ -201,7 +201,12 @@ impl App {
             };
             let why = about.as_ref().filter(|(at, _)| *at == i);
             let reveal = self.reveal_refusal.clone();
+            let refused_here = why.is_some();
             v_flex()
+                .debug_selector(move || match refused_here {
+                    true => "refused-check".to_owned(),
+                    false => format!("check-{i}"),
+                })
                 .relative()
                 .w_full()
                 .gap(tokens::space::XS)

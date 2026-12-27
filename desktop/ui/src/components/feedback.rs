@@ -2,11 +2,13 @@ use std::rc::Rc;
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Transformation, Window, div, percentage,
-    prelude::FluentBuilder as _, svg,
+    prelude::FluentBuilder as _, px, svg,
 };
-use gpui_base::{DialogBackdrop, DialogPopup, DialogTitle, h_flex, v_flex};
+use gpui_base::{
+    DialogBackdrop, DialogPopup, DialogTitle, Scrollbar, ScrollbarMode, h_flex, v_flex,
+};
 
 use crate::{Button, Icon, IconName, theme, tokens, tokens::Type as _};
 
@@ -206,6 +208,11 @@ impl RenderOnce for Dialog {
             }
         }
 
+        let scroll = window
+            .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let keys = scroll.clone();
         let close = self.on_close.clone();
         gpui_base::Dialog::new(cx)
             .open(self.open)
@@ -229,6 +236,23 @@ impl RenderOnce for Dialog {
                         .id(self.id)
                         .key_context(DIALOG)
                         .track_focus(&inner)
+                        // A field or a list in the box takes these keys first.
+                        .on_key_down(move |event, window, _| {
+                            let page = keys.bounds().size.height;
+                            let by = match event.keystroke.key.as_str() {
+                                "up" => -tokens::space::XXL,
+                                "down" => tokens::space::XXL,
+                                "pageup" => -page,
+                                "pagedown" => page,
+                                "home" => -keys.max_offset().y,
+                                "end" => keys.max_offset().y,
+                                _ => return,
+                            };
+                            let mut offset = keys.offset();
+                            offset.y = (offset.y - by).min(px(0.)).max(-keys.max_offset().y);
+                            keys.set_offset(offset);
+                            window.refresh();
+                        })
                         .occlude()
                         .w(tokens::layout::DIALOG)
                         .gap(tokens::space::L)
@@ -255,12 +279,23 @@ impl RenderOnce for Dialog {
                         // What does not fit a small window scrolls; the
                         // question and its answers stay.
                         .child(
-                            v_flex()
-                                .id("dialog-body")
-                                .max_h(window.viewport_size().height - tokens::layout::DIALOG_FRAME)
-                                .overflow_y_scroll()
-                                .gap(tokens::space::L)
-                                .children(self.body),
+                            div()
+                                .relative()
+                                .child(
+                                    v_flex()
+                                        .id("dialog-body")
+                                        .debug_selector(|| "dialog-body".into())
+                                        .max_h(
+                                            window.viewport_size().height
+                                                - tokens::layout::DIALOG_FRAME,
+                                        )
+                                        .overflow_y_scroll()
+                                        .track_scroll(&scroll)
+                                        .pr(tokens::space::L)
+                                        .gap(tokens::space::L)
+                                        .children(self.body),
+                                )
+                                .child(Scrollbar::vertical(&scroll).mode(ScrollbarMode::Always)),
                         )
                         .when(!self.actions.is_empty(), |this| {
                             this.child(

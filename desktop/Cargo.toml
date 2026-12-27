@@ -35,6 +35,10 @@ serde_json.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 
+[dev-dependencies]
+# A window that is never shown, for tests.
+gpui = { workspace = true, features = ["test-support"] }
+
 [patch.crates-io]
 # Copies from h0x/app (see ../THIRD_PARTY.md). The macOS one lets an idle
 # window stop waking every vsync. They are one set: the patched gpui-pre has

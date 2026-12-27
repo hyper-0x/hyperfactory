@@ -305,16 +305,14 @@ fn claude_variables_reach_the_service_by_name_only() {
 
     // The app's own choice is handed on.
     let options = Options {
-        tools_dir: "/the/app/tools".into(),
+        tools_dir: options.data_dir.join("tools"),
         ..options
     };
     let service = Service::start(options.clone()).unwrap();
     let env = std::fs::read_to_string(options.data_dir.join("env.json")).unwrap();
     drop(service);
-    assert!(
-        env.contains("\"FACTORY_TOOLS\":\"/the/app/tools\""),
-        "{env}"
-    );
+    let tools = serde_json::to_string(&options.tools_dir).unwrap();
+    assert!(env.contains(&format!("\"FACTORY_TOOLS\":{tools}")), "{env}");
     for name in CLAUDE_NAMES {
         assert!(!env.contains(&format!("\"{name}\":")), "{name} got through");
     }

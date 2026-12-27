@@ -1,13 +1,25 @@
 //! The questions asked before something is done.
 
 use factory_ui::{Button, ButtonKind, Dialog, ErrorNote, KeyValue, TextArea, TextInput};
-use gpui::{AnyElement, Context, Focusable as _, IntoElement, ParentElement as _};
+use gpui::{
+    AnyElement, Context, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled as _, div,
+};
 
 use super::on;
 use crate::{
     app::{App, Ask},
     model,
 };
+
+/// Named, so that a test can see where it is drawn.
+fn marked(name: &'static str, child: impl IntoElement) -> impl IntoElement {
+    div()
+        .flex_none()
+        .w_full()
+        .debug_selector(move || name.to_owned())
+        .child(child)
+}
 
 impl App {
     pub(super) fn dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -66,30 +78,32 @@ impl App {
                     .child(TextArea::new("Description", &self.description));
             }
             Ask::Approve { run, sha } => {
-                if let Some(Ok((detail, diff))) = &self.detail
-                    && detail.run.id == *run
-                    && let Some(warning) = model::left_out(diff, detail.run.branch.as_deref())
-                {
-                    dialog = dialog.child(ErrorNote::new(warning));
-                }
-                if let Some(Ok((detail, _))) = &self.detail
-                    && detail.run.id == *run
-                    && let Some(note) = self.packages_untried(detail)
-                {
-                    dialog = dialog.child(ErrorNote::new(note));
-                }
-                let branch = match &self.detail {
-                    Some(Ok((d, _))) if d.run.id == *run => d.run.branch.clone(),
+                let shown = match &self.detail {
+                    Some(Ok((detail, diff))) if detail.run.id == *run => Some((detail, diff)),
                     _ => None,
                 };
+                let branch = shown.and_then(|(detail, _)| detail.run.branch.clone());
+                // What must be known first, so that it is seen without scrolling.
+                let diff = shown.is_some_and(|(_, diff)| !diff.is_empty());
+                if diff && !self.seen_end.contains(sha) {
+                    dialog = dialog.child(marked(
+                        "approve-unseen",
+                        "You have not scrolled to the end of the change.",
+                    ));
+                }
+                if let Some((_, diff)) = shown
+                    && let Some(warning) = model::left_out(diff, branch.as_deref())
+                {
+                    dialog = dialog.child(marked("approve-cut", ErrorNote::new(warning)));
+                }
+                if let Some((detail, _)) = shown
+                    && let Some(note) = self.packages_untried(detail)
+                {
+                    dialog = dialog.child(marked("approve-packages", ErrorNote::new(note)));
+                }
                 dialog = dialog
                     .child(model::approving(branch.as_deref()))
                     .child(KeyValue::new("Change id", sha.clone()).mono());
-                let diff = matches!(&self.detail, Some(Ok((d, diff)))
-                    if d.run.id == *run && !diff.is_empty());
-                if diff && !self.seen_end.contains(sha) {
-                    dialog = dialog.child("You have not scrolled to the end of the change.");
-                }
             }
             Ask::Reject(run) => {
                 if let (Some(Ok(state)), Some(Ok((detail, _)))) = (&self.state, &self.detail)

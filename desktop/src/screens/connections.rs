@@ -6,7 +6,7 @@ use factory_ui::{
     TextInput, brand, h_flex, theme, tokens, tokens::Type as _, v_flex,
 };
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _, div,
+    AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _, canvas, div,
     prelude::FluentBuilder as _,
 };
 
@@ -201,7 +201,7 @@ impl App {
                 .child("Paperclip is not installed, so it cannot be used yet.")
                 .into_any_element();
         }
-        let card = Card::new()
+        let mut card = Card::new()
             .title("Paperclip")
             .child(div().child(
                 format!("Assign a task to {} in Paperclip and it becomes a run here. Only you can approve it, here.", brand::SHORT_NAME),
@@ -209,6 +209,26 @@ impl App {
             .child(div().child(
                 "While it is on, other programs on this computer can use Paperclip too, and could ask for runs.",
             ));
+        // Why what was asked for here was not done.
+        if let Some(why) = &self.paperclip_refused {
+            let reveal = self.reveal_refusal.clone();
+            let shown = canvas(
+                move |bounds, window, _| {
+                    if reveal.take() {
+                        window.request_autoscroll(bounds);
+                    }
+                },
+                |_, _, _, _| {},
+            );
+            card = card.child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w_full()
+                    .child(ErrorNote::new(why.clone()))
+                    .child(shown.absolute().inset_0()),
+            );
+        }
         let status = match &self.paperclip {
             None => {
                 return card
@@ -255,6 +275,7 @@ impl App {
             actions = actions.child(
                 Button::new("paperclip-remove", "Remove…")
                     .kind(ButtonKind::Danger)
+                    .busy(self.busy)
                     .on_click(on(&me, |app, window, cx| {
                         app.ask(Ask::RemovePaperclip, window, cx)
                     })),
@@ -281,21 +302,19 @@ impl App {
         let me = cx.entity();
         if install.running {
             return card
-                .child(
-                    h_flex()
-                        .gap(tokens::space::S)
-                        .child(Spinner::new())
-                        .child("Installing. This may take several minutes."),
-                )
+                .child(h_flex().gap(tokens::space::S).child(Spinner::new()).child(
+                    if self.cancelling {
+                        "Cancelling"
+                    } else {
+                        "Installing. This may take several minutes."
+                    },
+                ))
                 .child(
                     h_flex().child(
                         Button::new("paperclip-cancel", "Cancel")
                             .busy(self.busy)
-                            .on_click(on(&me, |app, _, cx| {
-                                app.change_paperclip(cx, "The install was not cancelled", |c| {
-                                    c.paperclip_cancel_install()
-                                })
-                            })),
+                            .disabled(self.cancelling)
+                            .on_click(on(&me, |app, _, cx| app.cancel_paperclip_install(cx))),
                     ),
                 )
                 .into_any_element();

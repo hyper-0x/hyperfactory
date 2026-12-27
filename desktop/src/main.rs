@@ -12,6 +12,8 @@ mod open;
 mod projects;
 mod screens;
 mod settings;
+#[cfg(test)]
+mod window_tests;
 
 use factory_ui::{Assets, Copy, Cut, Paste, SelectAll, brand, tokens};
 use gpui::{

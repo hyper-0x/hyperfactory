@@ -265,6 +265,7 @@ impl RenderOnce for ScrollArea {
             .read(cx)
             .clone();
         div()
+            .debug_selector(|| "scroll-area".into())
             .relative()
             .flex_1()
             .min_h_0()

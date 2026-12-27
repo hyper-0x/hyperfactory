@@ -133,6 +133,10 @@ pub struct App {
     pub detail: Option<Result<(RunDetail, String), String>>,
     pub connections: Option<Result<Connections, String>>,
     pub paperclip: Option<Result<PaperclipStatus, String>>,
+    /// Why the last thing asked of Paperclip was not done.
+    pub paperclip_refused: Option<String>,
+    /// Cancel was pressed, and the install has not ended yet.
+    pub cancelling: bool,
     /// The choice the cards were last set to.
     shown_choice: Option<Selection>,
     pub ask: Option<Ask>,
@@ -227,7 +231,17 @@ impl App {
         {
             options.service_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/..").into();
         }
-        let data = settings::folder();
+        Self::with(options, settings::folder(), resources, window, cx)
+    }
+
+    /// `new` with its surroundings given, so that a test chooses them.
+    pub(crate) fn with(
+        options: Options,
+        data: PathBuf,
+        resources: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut library = Library::shipped();
         let theme_errors = library.load_folder(&data.join("themes"));
         let (choice, damaged) = settings::theme(&data);
@@ -280,6 +294,8 @@ impl App {
             detail: None,
             connections: None,
             paperclip: None,
+            paperclip_refused: None,
+            cancelling: false,
             shown_choice: None,
             ask: None,
             asked: 0,
@@ -344,6 +360,8 @@ impl App {
         self.detail = None;
         self.connections = None;
         self.paperclip = None;
+        self.paperclip_refused = None;
+        self.cancelling = false;
         self.shown_choice = None;
         self.close_question();
         self.busy = false;
@@ -593,13 +611,35 @@ impl App {
             cx,
             |client| client.paperclip(),
             |app, result, cx| {
-                app.paperclip = Some(result);
+                app.paperclip_is(result);
                 app.paperclip_slot.loading = false;
                 if std::mem::take(&mut app.paperclip_slot.again) {
                     app.refresh_paperclip(cx);
                 }
             },
         );
+    }
+
+    fn paperclip_is(&mut self, now: Result<PaperclipStatus, String>) {
+        // The install question was about what has changed since.
+        if matches!(self.ask, Some(Ask::InstallPaperclip))
+            && !self.busy
+            && self.paperclip.as_ref() != Some(&now)
+        {
+            self.close_question();
+        }
+        if !matches!(&now, Ok(s) if s.install.as_ref().is_some_and(|i| i.running)) {
+            self.cancelling = false;
+        }
+        self.paperclip = Some(now);
+    }
+
+    /// Stops the install that is running.
+    pub fn cancel_paperclip_install(&mut self, cx: &mut Context<Self>) {
+        self.cancelling = true;
+        self.change_paperclip(cx, "The install was not cancelled", |c| {
+            c.paperclip_cancel_install()
+        });
     }
 
     /// Switches Paperclip on or off.
@@ -622,15 +662,19 @@ impl App {
         let asked = self.asked;
         self.busy = true;
         self.error = None;
-        self.failures.forget(&Screen::Connections);
+        self.paperclip_refused = None;
         self.request(cx, work, move |app, result, cx| {
             app.busy = false;
             if app.asked == asked {
                 app.close_question();
             }
-            if let Err(error) = result {
-                app.failures
-                    .put(Screen::Connections, format!("{failed}: {error}"));
+            match result {
+                Ok(status) => app.paperclip_is(Ok(status)),
+                Err(error) => {
+                    app.cancelling = false;
+                    app.paperclip_refused = Some(format!("{failed}: {error}"));
+                    app.reveal_refusal.set(true);
+                }
             }
             // It may have moved on since the reply was made.
             app.refresh_paperclip(cx);
@@ -655,6 +699,9 @@ impl App {
             };
         if shown && screen != self.screen {
             self.failures.forget(&self.screen);
+        }
+        if self.screen == Screen::Connections && screen != self.screen {
+            self.paperclip_refused = None;
         }
         self.screen = screen;
         self.error = None;
