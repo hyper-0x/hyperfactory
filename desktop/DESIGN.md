@@ -35,6 +35,8 @@ Button (primary, plain, quiet, danger; sizes; busy, disabled), IconButton, Input
 
 **New look:** Shell, Panel, Block (was Card), RunRow, StatePill (was StatusBadge), Chip (was Badge), StageTrack, DecisionBar, GroupHeading, TimelineLine, Tabs with counts. They take plain data. The decision bar draws every fact it is given and shortens none. What failed (a check, the review, a cut change) is in `blocked`, a hint (not scrolled to the end, packages not tried) in `foreground`, both with an icon; gold is for waiting alone. Where the facts do not fit, they and the buttons scroll as one, the buttons after the last fact; the buttons stand beside the facts only where all of them are short good news. In a narrow window the run id at the end of the tabs is the first thing left out, never the state. The gallery's pages "Run parts", "Run blocks" and "Frame" show them; `--narrow` is the smallest window and `--facts` every warning at once.
 
+**Controls:** only the main button is filled; a plain or a danger button is its border, a quiet one has none. A focused button or field has a ring of 2 px in `ring`, 1 px outside it, which takes no room. Left and right move between tabs and choose. A code box or a diff inside a block is `bare()`: no border of its own.
+
 ## First window
 Sidebar (brand, Runs, Connections, Settings) and content.
 - **Runs:** list from `GET /api/state`, kept current through `GET /api/events`; new request dialog (title, description). While a run is queued, the service's reason for not starting it (`waiting`) is above the list.

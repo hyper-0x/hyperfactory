@@ -307,7 +307,7 @@ impl Gallery {
                 .info("3 files, Claude Code, attempt 1")
                 .end(StatePill::new(Status::Done, "Passed"))
                 .flush()
-                .child(CodeBlock::new("flush-code", "$ npm test"))
+                .child(CodeBlock::new("flush-code", "$ npm test").bare())
                 .into_any_element(),
             Block::new().title("A heading alone").into_any_element(),
             decision(false).into_any_element(),
@@ -331,6 +331,7 @@ impl Gallery {
             .child(
                 div().px(tokens::ring::GAP).child(
                     Button::new("new", "New request")
+                        .start()
                         .icon(IconName::Plus)
                         .size(ControlSize::Large),
                 ),
@@ -434,16 +435,19 @@ impl Gallery {
                     .title("Changes")
                     .info("3 files, Claude Code, attempt 1")
                     .flush()
-                    .child(DiffView::new(
-                        "frame-diff",
-                        "@@ -14,4 +14,5 @@
+                    .child(
+                        DiffView::new(
+                            "frame-diff",
+                            "@@ -14,4 +14,5 @@
  export function total(cart: Cart): Money {
    const goods = sum(cart.lines.map(price));
 -  return goods + shipping(cart);
 +  const off = cart.coupon ? discount(cart.coupon, goods) : 0;
 +  return Math.max(0, goods - off) + shipping(cart);
  }",
-                    )),
+                        )
+                        .bare(),
+                    ),
             )
             .child(Block::new().title("Events").child(timeline()));
         Shell::new()

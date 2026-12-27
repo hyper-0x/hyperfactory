@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
-    Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, ElementId, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_base::{
     InputBase, SwitchThumb, SwitchTrack, h_flex,
@@ -11,6 +11,7 @@ use gpui_base::{
     v_flex,
 };
 
+use super::button::focus_ring;
 use crate::{theme, tokens, tokens::Type as _};
 
 /// A label over a field. The edge turns to the ring colour while typing.
@@ -28,6 +29,19 @@ fn labelled(label: SharedString, field: impl IntoElement) -> impl IntoElement {
         .child(field)
 }
 
+/// The focus ring round a field, outside it, so that the field keeps its
+/// place.
+fn ringed(focused: bool, field: impl IntoElement, cx: &App) -> impl IntoElement {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .child(field)
+        .when(focused, |wrap| {
+            wrap.child(focus_ring(theme::colors(cx).ring))
+        })
+}
+
 fn frame(id: ElementId, focused: bool, cx: &App) -> InputBase {
     let c = theme::colors(cx);
     InputBase::new(id)
@@ -35,7 +49,6 @@ fn frame(id: ElementId, focused: bool, cx: &App) -> InputBase {
         .px(tokens::space::S)
         .rounded(tokens::radius::M)
         .border_1()
-        .when(focused, |f| f.border_2())
         .border_color(if focused { c.ring } else { c.input })
         .bg(c.surface)
         .text_color(c.foreground)
@@ -62,15 +75,13 @@ impl RenderOnce for TextInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
         let state = self.state.clone();
-        labelled(
-            self.label,
-            frame(("input", self.state.entity_id()).into(), focused, cx)
-                .h(tokens::control::L)
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    state.update(cx, |state, cx| state.focus(window, cx))
-                })
-                .child(Input::new(&self.state)),
-        )
+        let field = frame(("input", self.state.entity_id()).into(), focused, cx)
+            .h(tokens::control::L)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                state.update(cx, |state, cx| state.focus(window, cx))
+            })
+            .child(Input::new(&self.state));
+        labelled(self.label, ringed(focused, field, cx))
     }
 }
 
@@ -94,27 +105,25 @@ impl RenderOnce for TextArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
         let state = self.state.clone();
-        labelled(
-            self.label,
-            frame(("textarea", self.state.entity_id()).into(), focused, cx)
-                .h(tokens::layout::TEXT_AREA)
-                .py(tokens::space::S)
-                .overflow_hidden()
-                // Tab goes on to the next control, as everywhere else: these
-                // are sentences and lists, not code to indent.
-                .capture_action(|_: &IndentInline, window, cx| {
-                    cx.stop_propagation();
-                    window.focus_next(cx);
-                })
-                .capture_action(|_: &OutdentInline, window, cx| {
-                    cx.stop_propagation();
-                    window.focus_prev(cx);
-                })
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    state.update(cx, |state, cx| state.focus(window, cx))
-                })
-                .child(div().size_full().child(Textarea::new(&self.state))),
-        )
+        let field = frame(("textarea", self.state.entity_id()).into(), focused, cx)
+            .h(tokens::layout::TEXT_AREA)
+            .py(tokens::space::S)
+            .overflow_hidden()
+            // Tab goes on to the next control, as everywhere else: these
+            // are sentences and lists, not code to indent.
+            .capture_action(|_: &IndentInline, window, cx| {
+                cx.stop_propagation();
+                window.focus_next(cx);
+            })
+            .capture_action(|_: &OutdentInline, window, cx| {
+                cx.stop_propagation();
+                window.focus_prev(cx);
+            })
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                state.update(cx, |state, cx| state.focus(window, cx))
+            })
+            .child(div().size_full().child(Textarea::new(&self.state)));
+        labelled(self.label, ringed(focused, field, cx))
     }
 }
 
@@ -159,10 +168,12 @@ impl RenderOnce for Switch {
                     .checked(on)
                     .accessibility_label(self.label.clone())
                     .flex_none()
+                    .p(tokens::ring::GAP)
                     .rounded_full()
                     .border_2()
                     .border_color(gpui::transparent_black())
                     .cursor_pointer()
+                    .hover(|s| s.bg(c.hover))
                     .focus_visible(|s| s.border_color(c.ring))
                     .on_change(move |next, _, window, cx| on_change(next, window, cx))
                     .child(
@@ -231,10 +242,23 @@ impl Tabs {
 }
 
 impl RenderOnce for Tabs {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = theme::colors(cx);
         let (selected, on_select, counts) = (self.selected, self.on_select, self.counts);
         let of = self.labels.len();
+        // The kit's tab takes no focus of its own; these are kept, so that
+        // left and right can move it.
+        let handles: Vec<FocusHandle> = (0..of)
+            .map(|i| {
+                window
+                    .use_keyed_state((self.id.clone(), i.to_string()), cx, |_, cx| {
+                        cx.focus_handle().tab_stop(true)
+                    })
+                    .read(cx)
+                    .clone()
+            })
+            .collect();
+        let (keys, choose) = (handles.clone(), on_select.clone());
         let end = self.end;
         // The ring and its gap round a tab.
         let height = tokens::row::TAB + (tokens::ring::GAP + tokens::ring::WIDTH) * 2.;
@@ -261,8 +285,7 @@ impl RenderOnce for Tabs {
                     .selected(current)
                     .accessibility_label(said)
                     .set_position(i + 1, of)
-                    // The kit's tab takes no focus of its own.
-                    .tab_index(0)
+                    .track_focus(&handles[i])
                     .on_click(move |_, window, cx| on_select(i, window, cx))
                     .group(group.clone())
                     .flex()
@@ -304,6 +327,19 @@ impl RenderOnce for Tabs {
             .w_full()
             .h(height)
             .overflow_hidden()
+            .on_key_down(move |event, window, cx| {
+                let step = match event.keystroke.key.as_str() {
+                    "left" => of - 1,
+                    "right" => 1,
+                    _ => return,
+                };
+                if let Some(at) = keys.iter().position(|tab| tab.is_focused(window)) {
+                    let next = (at + step) % of;
+                    keys[next].focus(window, cx);
+                    choose(next, window, cx);
+                }
+                cx.stop_propagation();
+            })
             .child(tabs)
             .children(end.map(|end| {
                 div()

@@ -125,12 +125,14 @@ pub mod layout {
     }
 }
 
-/// The focus ring of a row or a tab: its width is GPUI's `border_2`.
+/// The focus ring of a control: its width is GPUI's `border_2`.
 pub mod ring {
     use gpui::{Pixels, px};
     /// Between the ring and what it rings.
     pub const GAP: Pixels = px(1.);
     pub const WIDTH: Pixels = px(2.);
+    /// How far the ring of a button or a field reaches outside it.
+    pub const OUT: Pixels = px(3.);
 }
 
 /// The small squares that stand for stages and events.

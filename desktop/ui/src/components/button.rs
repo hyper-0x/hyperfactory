@@ -1,9 +1,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, prelude::FluentBuilder as _, transparent_black,
+    App, ClickEvent, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, transparent_black,
 };
+use gpui_base::h_flex;
 
 use crate::{Icon, IconName, Spinner, theme, tokens, tokens::Type as _};
 
@@ -26,6 +28,20 @@ pub enum ControlSize {
     Large,
 }
 
+/// The focus ring of a button or a field: outside it with a gap, and taking no
+/// room, so that nothing moves.
+pub(crate) fn focus_ring(color: Hsla) -> Div {
+    div()
+        .absolute()
+        .top(-tokens::ring::OUT)
+        .bottom(-tokens::ring::OUT)
+        .left(-tokens::ring::OUT)
+        .right(-tokens::ring::OUT)
+        .rounded(tokens::radius::L)
+        .border_2()
+        .border_color(color)
+}
+
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A button with words, an icon, or both. Without words it needs `name`.
@@ -39,6 +55,7 @@ pub struct Button {
     size: ControlSize,
     busy: bool,
     disabled: bool,
+    start: bool,
     on_click: Option<Handler>,
 }
 
@@ -53,6 +70,7 @@ impl Button {
             size: ControlSize::default(),
             busy: false,
             disabled: false,
+            start: false,
             on_click: None,
         }
     }
@@ -86,6 +104,12 @@ impl Button {
         self
     }
 
+    /// Its content at the left, for one that fills a column.
+    pub fn start(mut self) -> Self {
+        self.start = true;
+        self
+    }
+
     /// Shows a spinner and ignores clicks.
     pub fn busy(mut self, busy: bool) -> Self {
         self.busy = busy;
@@ -107,53 +131,84 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = theme::colors(cx);
+        let focus = window
+            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
         let off = self.disabled || self.busy;
-        let (fill, text, hover) = match self.kind {
-            ButtonKind::Primary => (c.accent, c.accent_foreground, c.accent.opacity(0.85)),
-            ButtonKind::Plain => (c.raised, c.foreground, c.selected),
-            ButtonKind::Quiet => (transparent_black(), c.foreground, c.hover),
-            ButtonKind::Danger => (c.raised, c.blocked, c.selected),
-        };
-        // A ring in the button's own colour would not show on the button.
-        let ring = if self.kind == ButtonKind::Primary {
-            c.foreground
-        } else {
-            c.ring
+        // The face, its words, its edge, and the face under the pointer and
+        // pressed. A control that is not the main one shows where it is by its
+        // edge.
+        let none = transparent_black();
+        let (fill, text, edge, hover, pressed) = match self.kind {
+            ButtonKind::Primary => (
+                c.accent,
+                c.accent_foreground,
+                c.accent,
+                c.accent.opacity(0.85),
+                c.accent.opacity(0.7),
+            ),
+            ButtonKind::Plain => (c.surface, c.foreground, c.input, c.raised, c.selected),
+            ButtonKind::Quiet => (none, c.foreground, none, c.hover, c.selected),
+            ButtonKind::Danger => (none, c.blocked, c.input, c.hover, c.selected),
         };
         let height = match self.size {
             ControlSize::Small => tokens::control::S,
             ControlSize::Medium => tokens::control::M,
             ControlSize::Large => tokens::control::L,
         };
+        let group: SharedString = format!("button-{}", self.id).into();
 
+        let face = h_flex()
+            .id("face")
+            .debug_selector(|| "button-face".into())
+            // Its own width is the button's; in a wider button it fills it.
+            .flex_auto()
+            .h(height)
+            .when(self.label.is_none(), |f| f.w(height))
+            .when(self.label.is_some(), |f| f.px(tokens::space::M))
+            .map(|f| {
+                if self.start {
+                    f.justify_start()
+                } else {
+                    f.justify_center()
+                }
+            })
+            .gap(tokens::space::S)
+            .rounded(tokens::radius::M)
+            .border_1()
+            .border_color(edge)
+            .bg(fill)
+            .when(!off, |f| {
+                f.group_hover(group.clone(), move |s| s.bg(hover))
+                    .group_active(group.clone(), move |s| s.bg(pressed))
+            })
+            .when(self.busy, |f| f.child(Spinner::new().color(text)))
+            .when_some(self.icon.filter(|_| !self.busy), |f, icon| {
+                f.child(Icon::new(icon).color(text))
+            })
+            .when_some(self.label, |f, label| f.child(label));
+
+        let ringed = focus.is_focused(window) && window.last_input_was_keyboard();
         gpui_base::Button::new(self.id)
+            .track_focus(&focus)
             .disabled(off)
             .when_some(self.name, |b, name| b.accessibility_label(name))
             .when_some(self.on_click, |b, handler| {
                 b.on_click(move |event, window, cx| handler(event, window, cx))
             })
+            .group(group)
+            .flex()
             .flex_none()
-            .h(height)
-            .when(self.label.is_none(), |b| b.w(height))
-            .when(self.label.is_some(), |b| b.px(tokens::space::M))
-            .gap(tokens::space::S)
-            .rounded(tokens::radius::M)
-            // The edge shows only as the focus ring.
-            .border_2()
-            .border_color(transparent_black())
-            .bg(fill)
+            .relative()
             .text_color(text)
             .body()
             .font_weight(gpui::FontWeight::MEDIUM)
             .when(off, |b| b.opacity(0.5))
-            .when(!off, |b| b.cursor_pointer().hover(|s| s.bg(hover)))
-            .focus_visible(|s| s.border_color(ring))
-            .when(self.busy, |b| b.child(Spinner::new().color(text)))
-            .when_some(self.icon.filter(|_| !self.busy), |b, icon| {
-                b.child(Icon::new(icon).color(text))
-            })
-            .when_some(self.label, |b, label| b.child(label))
+            .when(!off, |b| b.cursor_pointer())
+            .child(face)
+            .when(ringed, |b| b.child(focus_ring(c.ring)))
     }
 }

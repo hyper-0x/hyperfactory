@@ -684,6 +684,7 @@ fn block(
     id: ElementId,
     text: SharedString,
     diff: bool,
+    bare: bool,
     reached: Option<Reached>,
     window: &mut Window,
     cx: &mut App,
@@ -756,8 +757,13 @@ fn block(
         .flex_none()
         .w_full()
         .py(tokens::space::S)
-        .rounded(tokens::radius::M)
-        .border_1()
+        .map(|d| {
+            if bare {
+                d.border_t_1()
+            } else {
+                d.rounded(tokens::radius::M).border_1()
+            }
+        })
         .border_color(c.border)
         .bg(c.background)
         .text_color(c.code_foreground)
@@ -782,9 +788,15 @@ fn block(
         .w_full()
         .gap(tokens::space::XS)
         .when(scrolls, |d| {
-            d.child(div().small().text_color(c.muted).child(format!(
-                "{lines} lines. Scroll inside the box to read all of it."
-            )))
+            d.child(
+                div()
+                    .when(bare, |d| d.px(tokens::space::L))
+                    .small()
+                    .text_color(c.muted)
+                    .child(format!(
+                        "{lines} lines. Scroll inside the box to read all of it."
+                    )),
+            )
         })
         .child(boxed)
 }
@@ -794,6 +806,7 @@ fn block(
 pub struct CodeBlock {
     id: ElementId,
     text: SharedString,
+    bare: bool,
 }
 
 impl CodeBlock {
@@ -801,13 +814,20 @@ impl CodeBlock {
         Self {
             id: id.into(),
             text: text.into(),
+            bare: false,
         }
+    }
+
+    /// No border of its own, for the inside of a block.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
     }
 }
 
 impl RenderOnce for CodeBlock {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        block(self.id, self.text, false, None, window, cx)
+        block(self.id, self.text, false, self.bare, None, window, cx)
     }
 }
 
@@ -817,6 +837,7 @@ impl RenderOnce for CodeBlock {
 pub struct DiffView {
     id: ElementId,
     text: SharedString,
+    bare: bool,
     reached: Option<Reached>,
 }
 
@@ -825,8 +846,15 @@ impl DiffView {
         Self {
             id: id.into(),
             text: text.into(),
+            bare: false,
             reached: None,
         }
+    }
+
+    /// No border of its own, for the inside of a block.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
     }
 
     /// Called once the last row has been wholly on screen.
@@ -838,7 +866,15 @@ impl DiffView {
 
 impl RenderOnce for DiffView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        block(self.id, self.text, true, self.reached, window, cx)
+        block(
+            self.id,
+            self.text,
+            true,
+            self.bare,
+            self.reached,
+            window,
+            cx,
+        )
     }
 }
 

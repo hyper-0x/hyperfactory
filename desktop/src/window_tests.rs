@@ -2,8 +2,8 @@
 
 use factory_client::{Options, PaperclipStatus, RunDetail, State};
 use factory_ui::{
-    Button, CodeBlock, DecisionBar, Dialog, Panel, ScrollArea, Shell, StatePill, Status, Tabs,
-    TextArea, TextareaState, tokens,
+    Button, CodeBlock, DecisionBar, Dialog, PageHeader, Panel, ScrollArea, Shell, StatePill,
+    Status, Tabs, TextArea, TextareaState, tokens,
     tokens::layout::{Place, width_of},
     v_flex, window_root,
 };
@@ -324,6 +324,31 @@ fn the_decision_bar_shows_every_fact_in_the_smallest_window(cx: &mut TestAppCont
     assert!(height(cx, GATE_FACTS[2]) > height(cx, GATE_FACTS[3]));
 }
 
+/// A page whose action stands at the right of its title.
+struct Titled;
+
+impl Render for Titled {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(PageHeader::new("Runs").action(Button::new("new", "New request")))
+    }
+}
+
+/// A button is as wide as what it shows, so nothing beside it is covered and
+/// it does not reach out of the window.
+#[gpui::test]
+fn a_button_at_the_right_stays_in_the_window(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx, |_, _| Titled);
+    settle(cx);
+    let face = cx.debug_bounds("button-face").expect("the button");
+    assert!(face.size.width > tokens::space::XXL * 2., "{face:?}");
+    assert!(
+        face.right() <= tokens::layout::MIN_WIDTH - tokens::space::L,
+        "{face:?}"
+    );
+}
+
 struct Views(usize);
 
 impl Render for Views {
@@ -361,6 +386,17 @@ fn a_tab_is_reached_and_chosen_from_the_keyboard(cx: &mut TestAppContext) {
     stroke(cx, "space");
     settle(cx);
     assert_eq!(views.read_with(cx, |views, _| views.0), 0);
+    for (key, chosen) in [("right", 1), ("right", 0), ("left", 1), ("left", 0)] {
+        cx.simulate_keystrokes(key);
+        settle(cx);
+        assert_eq!(views.read_with(cx, |views, _| views.0), chosen, "{key}");
+    }
+    // The focus went along: Enter chooses the tab it is on.
+    cx.simulate_keystrokes("right tab");
+    cx.simulate_keystrokes("shift-tab");
+    stroke(cx, "enter");
+    settle(cx);
+    assert_eq!(views.read_with(cx, |views, _| views.0), 1);
 }
 
 /// A page with a button and a text box far down, and a long diff after them.
