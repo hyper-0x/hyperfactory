@@ -30,12 +30,15 @@ const isFinding = (f: unknown): f is Finding =>
 export const TEXT_LIMIT = 2000;
 export const REASON_LIMIT = 8000;
 export const FINDINGS_LIMIT = 100;
+/** Of `maxAttempts` and `maxActiveRuns`. */
+const MOST = 20;
 
-/** The start of a long text, saying how much is not there. Cut between characters. */
+/** The start of a long text, saying how much is not there, `max` long at most: cut again, it stays. Between characters. */
 export function cut(text: string, max: number): string {
   if (text.length <= max) return text;
-  // A character outside the basic plane is two units long: its first stays with its second.
-  const end = max - (/[\ud800-\udbff]/.test(text[max - 1]!) ? 1 : 0);
+  // Room for the words about the cut. A character outside the basic plane is two units long and is not split.
+  const room = max - 40;
+  const end = room - (/[\ud800-\udbff]/.test(text[room - 1]!) ? 1 : 0);
   return `${text.slice(0, end)} [cut: ${text.length - end} more characters]`;
 }
 
@@ -106,12 +109,14 @@ export function parseConfig(value: unknown): { ok: true; config: FactoryConfig }
     odd(p) || folders[i]!.split('/').includes(fold('.git')) || folders.some((other, j) => i !== j && `${folders[i]}/`.startsWith(`${other}/`)),
   );
   if (bad !== undefined) return fail(`check folder must be a folder inside the project, listed once and not inside another: ${bad}`);
-  // Every attempt is kept with its run, and the app reads a run in one reply.
-  if (!isCount(maxAttempts, 1) || (maxAttempts as number) > 20) return fail('maxAttempts must be an integer from 1 to 20');
-  if (!isCount(maxActiveRuns, 1) || (maxActiveRuns as number) > 20) return fail('maxActiveRuns must be an integer from 1 to 20');
+  if (!isCount(maxAttempts, 1)) return fail('maxAttempts must be an integer >= 1');
+  if (!isCount(maxActiveRuns, 1)) return fail('maxActiveRuns must be an integer >= 1');
   // A timer set longer than about 24 days fires at once; a day is plenty.
   if (!isCount(stageTimeoutMs, 1000) || (stageTimeoutMs as number) > 86_400_000) {
     return fail('stageTimeoutMs must be an integer from 1000 to 86400000');
   }
-  return { ok: true, config: value as unknown as FactoryConfig };
+  // Every attempt is kept with its run, and the app reads a run in one reply. A saved setup that
+  // asks for more still works: it counts as the most there is, and its file stays as it is.
+  const most = (n: unknown) => Math.min(n as number, MOST);
+  return { ok: true, config: { ...(value as unknown as FactoryConfig), maxAttempts: most(maxAttempts), maxActiveRuns: most(maxActiveRuns) } };
 }
