@@ -67,8 +67,13 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
     path: options.path ?? process.env.PATH ?? '',
   };
   mkdirSync(places.dataDir, { recursive: true });
-  // There before an agent runs, so that the sandbox can close it wherever it is.
-  mkdirSync(places.tools!, { recursive: true });
+  // There before an agent runs, so that the sandbox can close it wherever it is. A folder that cannot be
+  // used must not stop the service: an install then says why.
+  try {
+    mkdirSync(places.tools!, { recursive: true });
+  } catch (error) {
+    console.error(`factory: programs cannot be installed: ${error instanceof Error ? error.message : error}`);
+  }
   const programs = options.programs ?? {};
   const keychain = openKeychain({
     security: programs.security ?? '/usr/bin/security',

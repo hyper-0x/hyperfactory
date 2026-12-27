@@ -101,11 +101,16 @@ export function createPaperclip(options: {
 
   function status(): PaperclipStatus {
     const missing = (phase === 'off' || phase === 'failed') && !existsSync(program);
+    const have = version();
+    // Said, never done by itself: removing and installing are the user's to ask for.
+    const older = have !== null && have !== installer.version && existsSync(program)
+      ? `Hyperfactory now comes with Paperclip ${installer.version}. Remove and install it to update.`
+      : null;
     return {
       state: missing ? 'missing' : phase,
       url: phase === 'on' ? session!.url! : null,
-      version: version(),
-      detail: missing ? 'Paperclip is not installed.' : detail,
+      version: have,
+      detail: missing ? 'Paperclip is not installed.' : detail ?? older,
       install: installer.info(),
     };
   }

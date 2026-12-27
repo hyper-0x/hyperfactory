@@ -62,6 +62,7 @@ function check(t: TestContext, options: Options = {}) {
       malware: options.malware,
       [url]: bytes.toString('base64'),
       'https://registry.npmjs.org/@x%2fhidden': base64({ time: {} }),
+      'https://registry.npmjs.org/ghost': base64({ time: { '2.0.0': published } }),
       'https://registry.npmjs.org/outer': base64({ time: { '1.0.0': published } }),
       'https://registry.npmjs.org/inner': base64({ time: Object.fromEntries(['2.0.0', '3.0.0'].map((v) => [v, options.young?.includes(v) ? new Date().toISOString() : published])) }),
     }),
@@ -100,4 +101,14 @@ test('a carrying file must match its checksum', (t) => {
   const swapped = check(t, { integrity: `sha512-${createHash('sha512').update('other').digest('base64')}` });
   assert.match(swapped.said, /does not match the checksum/);
   assert.equal(swapped.status, 1);
+});
+
+test('a package marked as carried: its address is checked, and without one its carrier must have it', (t) => {
+  const evil = check(t, { listed: { 'node_modules/ghost': { version: '2.0.0', resolved: 'https://evil.example/ghost.tgz' } } });
+  assert.match(evil.said, /PROBLEM: npm ghost@2\.0\.0: not its own file from the official registry, or no checksum/);
+  const ghost = check(t, { listed: { 'node_modules/ghost': { version: '2.0.0' } } });
+  assert.match(ghost.said, /PROBLEM: npm outer@1\.0\.0: does not carry node_modules\/ghost@2\.0\.0/);
+  const other = check(t, { listed: { 'node_modules/inner': { version: '3.0.0' } } });
+  assert.match(other.said, /does not carry node_modules\/inner@3\.0\.0/);
+  assert.deepEqual([evil.status, ghost.status, other.status], [1, 1, 1]);
 });

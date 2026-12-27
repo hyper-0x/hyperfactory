@@ -40,7 +40,7 @@ export async function lockSoon(file: string, how: 'shared' | 'alone', ms: number
  * Before a temporary folder `<name>.tmp-*` is made: the mark that one is in use, to be released when it is
  * gone. Leftovers of earlier ones are deleted first, unless another service has one in use right now.
  */
-export async function startWork(tools: string, name: string): Promise<() => void> {
+export async function startWork(tools: string, name: string, signal?: AbortSignal): Promise<() => void> {
   mkdirSync(tools, { recursive: true });
   const mark = join(tools, `${name}.installing`);
   const alone = lock(mark, 'alone');
@@ -54,7 +54,7 @@ export async function startWork(tools: string, name: string): Promise<() => void
     }
   }
   // Another service may be deleting leftovers, which takes a while for a big one.
-  const held = await lockSoon(mark, 'shared', 120_000);
+  const held = await lockSoon(mark, 'shared', 120_000, signal);
   if (!held) throw new Error(`${tools} is busy; try again in a minute`);
   return held;
 }

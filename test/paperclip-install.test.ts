@@ -11,6 +11,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import type { Engine, PaperclipStatus } from '../src/contract.ts';
+import { createConnections } from '../src/connections/connections.ts';
 import { lock } from '../src/connections/shared-tools.ts';
 import { createPaperclip } from '../src/paperclip/paperclip.ts';
 import type { InstallerOptions } from '../src/paperclip/install.ts';
@@ -204,6 +205,58 @@ describe('installing Paperclip', { concurrency: 4 }, () => {
     assert.equal(m.paperclip.status().install!.running, false);
   });
 
+  test('the answer comes before the work: another service is deleting leftovers', async (t) => {
+    const m = await connect(t, { npm: standInNpm(t, 'install').npm });
+    mkdirSync(m.tools, { recursive: true });
+    const theirs = lock(join(m.tools, 'paperclip.installing'), 'alone')!;
+    const started = await m.app('/api/paperclip/install');
+    assert.deepEqual([started.status, started.json.install!.running], [202, true]);
+    theirs();
+    await m.done();
+    assert.equal(m.paperclip.status().state, 'off');
+  });
+
+  test('too little room with leftovers there: accepted, and said after they are deleted', async (t) => {
+    const fake = standInNpm(t, 'install');
+    const m = await connect(t, { npm: fake.npm, freeBytes: () => 1e9 });
+    put(m.tools, { 'paperclip.tmp-old/x': 'x' });
+    assert.equal((await m.app('/api/paperclip/install')).status, 202);
+    await m.done();
+    assert.match(m.paperclip.status().install!.error!, /Free now: 1\.0 GB\.$/);
+    assert.deepEqual(m.inTools(), []);
+    assert.ok(!existsSync(fake.seen));
+  });
+
+  test('a tools folder that cannot be used: the service runs, and installing says why', async (t) => {
+    const file = join(tempDir(t), 'a-file');
+    put(dirname(file), { 'a-file': 'x' });
+    const unusable = join(file, 'tools');
+    const m = await connect(t, {}, undefined, unusable);
+    assert.equal(m.paperclip.status().state, 'missing');
+    const reply = await m.app('/api/paperclip/install');
+    assert.equal(reply.status, 409);
+    assert.ok(reply.json.error!.startsWith(`Paperclip cannot be installed into ${unusable}: `), reply.json.error);
+    const connections = createConnections({ dataDir: join(tempDir(t), 'data'), tools: unusable });
+    assert.ok((await connections.list()).tools.length > 1);
+  });
+
+  test('a lock that cannot be opened while deleting does not end the service', async (t) => {
+    const m = await connect(t);
+    fakeInstalled(m.folder);
+    mkdirSync(join(m.tools, 'paperclip.installing'));
+    assert.equal((await m.app('/api/paperclip/remove')).status, 200);
+    await new Promise((done) => setTimeout(done, 100));
+    assert.equal(m.paperclip.status().state, 'missing');
+  });
+
+  test('an older Paperclip than the one we now install is said, not replaced', async (t) => {
+    const m = await connect(t);
+    fakeInstalled(m.folder);
+    put(m.folder, { 'node_modules/paperclipai/package.json': `{"version":"${VERSION}"}` });
+    const status = m.paperclip.status();
+    assert.deepEqual([status.state, status.install, status.detail], ['off', null, 'Hyperfactory now comes with Paperclip 2026.1221.0. Remove and install it to update.']);
+  });
+
   test('one at a time; cancel ends npm and leaves nothing', async (t) => {
     const fake = standInNpm(t, 'wait');
     const m = await connect(t, { npm: fake.npm });
@@ -393,7 +446,7 @@ test('the package list the app installs from: pinned, and every file the registr
   assert.deepEqual(Object.keys(packages).filter((path) => path.endsWith('node_modules/zod') && packages[path].version !== '4.6.7'), []);
   assert.equal(packages['node_modules/paperclipai'].version, '2026.1221.0');
   for (const [path, entry] of Object.entries(packages)) {
-    if (!path || entry.inBundle) continue; // carried inside another's file: scripts/deps-check.ts compares it
+    if (!path || (entry.inBundle && !entry.resolved)) continue; // carried inside another's file: scripts/deps-check.ts reads it
     assert.match(entry.resolved ?? '', /^https:\/\/registry\.npmjs\.org\/.+\.tgz$/, path);
     assert.match(entry.integrity ?? '', /^sha512-/, path);
   }

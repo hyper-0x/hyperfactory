@@ -27,7 +27,7 @@ const deps = new Map<string, Dep>();
 const add = (dep: Dep) => deps.set(`${dep.ecosystem}:${dep.name}@${dep.version}`, dep);
 
 /** Locked packages that carry others inside their own file: those are read from the file, below. */
-const carriers = new Map<string, any>();
+const carriers = new Map<string, { entry: any; listed: Map<string, string> }>();
 const needReason = (name: string) => {
   if (!allow.installScripts[name]) problems.push(`npm ${name}: has an install script with no written reason`);
 };
@@ -35,19 +35,27 @@ for (const lock of ['package-lock.json', 'src/paperclip/package/package-lock.jso
   if (!existsSync(new URL(lock, root))) continue;
   const packages: Record<string, any> = JSON.parse(read(lock)).packages;
   const nameOf = (path: string) => packages[path].name ?? path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
-  const carry = (path: string) => carriers.set(`${nameOf(path)}@${packages[path].version}`, packages[path]);
+  const carry = (path: string) => {
+    const id = `${nameOf(path)}@${packages[path].version}`;
+    const carrier = carriers.get(id) ?? { entry: packages[path], listed: new Map<string, string>() };
+    carriers.set(id, carrier);
+    return carrier;
+  };
   for (const [path, entry] of Object.entries(packages)) {
     if (!path) continue;
     const name: string = nameOf(path);
     if (entry.bundleDependencies) carry(path);
     if (entry.inBundle) {
-      // It has no file of its own: the one that carries it has the checksum.
       let parent = path;
       do parent = parent.slice(0, Math.max(0, parent.lastIndexOf('/node_modules/')));
       while (packages[parent]?.inBundle);
-      if (parent) carry(parent);
-      else problems.push(`npm ${name}@${entry.version}: bundled, but in no package of ${lock}`);
-    } else {
+      if (!parent) problems.push(`npm ${name}@${entry.version}: bundled, but in no package of ${lock}`);
+      // Without a file of its own it must be in the carrier's file, whose checksum then covers it.
+      else if (!entry.resolved) carry(parent).listed.set(path.slice(parent.length + 1), entry.version);
+      else carry(parent);
+    }
+    // npm may fetch a file that is named, also for a package marked as carried.
+    if (!entry.inBundle || entry.resolved || entry.integrity) {
       // Exactly the registry's own file for this name and version, not merely something on the registry.
       const file = `https://registry.npmjs.org/${name}/-/${name.split('/').pop()}-${entry.version}.tgz`;
       if (entry.resolved !== file || !entry.integrity) {
@@ -109,7 +117,7 @@ async function eachLimit<T>(items: T[], limit: number, work: (item: T) => Promis
  * npm takes what a package carries from its file, whatever the lockfile says is in there. So the file is
  * opened, and everything in it is checked like a locked package.
  */
-async function carried([id, entry]: [string, any]): Promise<void> {
+async function carried([id, { entry, listed }]: [string, { entry: any; listed: Map<string, string> }]): Promise<void> {
   // Without its own file and checksum it is reported above.
   if (!entry.resolved?.startsWith('https://registry.npmjs.org/') || !entry.integrity?.startsWith('sha512-')) return;
   const folder = mkdtempSync(join(tmpdir(), 'deps-check-'));
@@ -125,10 +133,15 @@ async function carried([id, entry]: [string, any]): Promise<void> {
     const members = tar('-tzf', file).split('\n')
       .filter((name) => /^[^/]+\/(node_modules\/(@[^/]+\/)?[^/@]+\/)+package\.json$/.test(name));
     if (members.length) tar('-xzf', file, '-C', folder, ...members);
+    const found = new Map<string, string>();
     for (const member of members) {
       const { name, version, scripts } = JSON.parse(readFileSync(join(folder, member), 'utf8'));
       if (['preinstall', 'install', 'postinstall'].some((script) => scripts?.[script])) needReason(name);
       add({ ecosystem: 'npm', name, version, local: false });
+      found.set(member.slice(member.indexOf('/') + 1, -'/package.json'.length), version);
+    }
+    for (const [path, version] of listed) {
+      if (found.get(path) !== version) problems.push(`npm ${id}: does not carry ${path}@${version}, which the lockfile marks as carried`);
     }
   } finally {
     rmSync(folder, { recursive: true, force: true });

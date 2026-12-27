@@ -1,7 +1,7 @@
 // Installs exactly the Paperclip we checked: the packages in ./package/package-lock.json, with `npm ci`
 // (SPEC.md, "Paperclip").
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, statfsSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statfsSync, unlinkSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, relative, resolve, sep } from 'node:path';
@@ -57,8 +57,9 @@ export function createInstaller(options: InstallerOptions) {
   async function throwAway(away: string): Promise<void> {
     deleting++;
     // While this is held, an install does not stop to delete it itself.
-    const held = lock(join(tools, 'paperclip.installing'), 'shared');
+    let held: (() => void) | null = null;
     try {
+      held = lock(join(tools, 'paperclip.installing'), 'shared');
       await deleteFolder(away);
     } catch (failure) {
       console.error('factory paperclip: the removed program is not all deleted yet:', failure);
@@ -68,6 +69,14 @@ export function createInstaller(options: InstallerOptions) {
     }
   }
 
+  /** Why there is not room enough, or null. */
+  function tooLittle(): string | null {
+    const free = freeBytes(tools);
+    if (free >= NEEDED_BYTES) return null;
+    const waiting = deleting ? ' The removed Paperclip is still being deleted: try again in a minute.' : '';
+    return `Installing Paperclip needs ${NEEDED_BYTES / 1e9} GB of free disk space. Free now: ${(free / 1e9).toFixed(1)} GB.${waiting}`;
+  }
+
   /** Null when it worked or was cancelled, otherwise why not. */
   async function work(current: NonNullable<typeof job>, npm: string): Promise<string | null> {
     const limit = options.timeoutMs ?? TIMEOUT_MS;
@@ -75,7 +84,12 @@ export function createInstaller(options: InstallerOptions) {
     const signal = AbortSignal.any([current.abort.signal, timeout]);
     let temporary: string | undefined;
     let placed = false;
+    let done: (() => void) | undefined;
     try {
+      // Leftovers first: deleting them, or waiting for a service that does, takes a while.
+      done = await startWork(tools, 'paperclip', signal);
+      const short = tooLittle();
+      if (short) return short;
       temporary = await mkdtemp(join(tools, TEMPORARY));
       // Only `app` is kept. npm's downloads and home are beside it, and go.
       const app = join(temporary, 'app');
@@ -129,17 +143,21 @@ export function createInstaller(options: InstallerOptions) {
         const swept = rm(temporary, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
         if (!placed) await swept; // after a success nothing waits for it
       }
+      done?.();
     }
   }
 
   return {
+    /** The version we install. */
+    version,
+
     /** Null when the installed program is there. */
     info() {
       if (existsSync(program)) return null;
       return { version, folder, megabytes: MEGABYTES, running: job !== undefined, error };
     },
 
-    /** Returns why not, or null once it has started. */
+    /** Returns why not, or null once it has started. It answers at once: nothing is waited for here. */
     async start(): Promise<string | null> {
       if (job) return 'Paperclip is already being installed';
       if (existsSync(program)) return 'Paperclip is already installed';
@@ -147,28 +165,19 @@ export function createInstaller(options: InstallerOptions) {
       const beside = join(dirname(process.execPath), 'npm');
       const npm = options.npm ?? (executable(beside) ? beside : findProgram('npm', { dataDir: tools, home: homedir(), path: process.env.PATH ?? '' }));
       if (!npm) return 'npm was not found';
-      // Set before the first await, so two requests cannot both start.
+      try {
+        mkdirSync(tools, { recursive: true });
+        // Leftovers that nobody is deleting yet may be what takes the room: then it is looked at again after them.
+        const short = tooLittle();
+        if (short && (deleting || !readdirSync(tools).some((name) => name.startsWith(TEMPORARY)))) return short;
+      } catch (failure) {
+        return `Paperclip cannot be installed into ${tools}: ${failure instanceof Error ? failure.message : failure}`;
+      }
       const current = { abort: new AbortController(), step: Promise.resolve() as Promise<unknown> };
       job = current;
-      let done: (() => void) | undefined;
-      try {
-        done = await startWork(tools, 'paperclip');
-        const free = freeBytes(tools);
-        if (free < NEEDED_BYTES) {
-          job = undefined;
-          done();
-          const waiting = deleting ? ' The removed Paperclip is still being deleted: try again in a minute.' : '';
-          return `Installing Paperclip needs ${NEEDED_BYTES / 1e9} GB of free disk space. Free now: ${(free / 1e9).toFixed(1)} GB.${waiting}`;
-        }
-      } catch (failure) {
-        job = undefined;
-        done?.();
-        throw failure;
-      }
       error = null;
       options.changed();
       void work(current, npm).then((why) => {
-        done();
         job = undefined;
         error = why;
         options.changed();

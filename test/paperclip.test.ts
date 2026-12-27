@@ -27,7 +27,7 @@ function dataFolder(t: TestContext, fake: object = {}): string {
   const data = join(tempDir(t), 'data');
   const fixture = pathToFileURL(join(import.meta.dirname, 'fixtures/fake-paperclip.ts')).href;
   script(join(data, 'tools/paperclip/node_modules/.bin/paperclipai'), `#!/usr/bin/env node\nimport(${JSON.stringify(fixture)});\n`);
-  put(data, { 'tools/paperclip/node_modules/paperclipai/package.json': '{"version":"1.2.3"}', 'fake.json': JSON.stringify(fake) });
+  put(data, { 'tools/paperclip/node_modules/paperclipai/package.json': '{"version":"2026.1221.0"}', 'fake.json': JSON.stringify(fake) });
   return data;
 }
 /** Every process started from this data folder. */
@@ -116,7 +116,7 @@ describe('paperclip', { concurrency: 4 }, () => {
   test('switched on: its own environment, our agent, and a call route that only its secret opens', async (t) => {
     const data = dataFolder(t);
     const m = await connect(t, data);
-    assert.deepEqual((await m.app('/api/paperclip')).json, { state: 'off', url: null, version: '1.2.3', detail: null, install: null });
+    assert.deepEqual((await m.app('/api/paperclip')).json, { state: 'off', url: null, version: '2026.1221.0', detail: null, install: null });
     const events = await fetch(`${m.address}/api/events`, { headers: { authorization: `Bearer ${token}` } });
     const reader = events.body!.pipeThrough(new TextDecoderStream()).getReader();
     await m.on();
