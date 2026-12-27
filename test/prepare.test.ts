@@ -214,7 +214,7 @@ test('a copy with paths longer than the system takes can still be deleted', asyn
 async function passes(t: TestContext, repo: string, checks: ReturnType<typeof sh>[], config: object = {}, dataDir?: string) {
   const f = makeFactory(t, { repo, dataDir, config: { ...config, checks } });
   const run = await f.go();
-  assert.equal(run.state, 'AWAITING_APPROVAL', `${run.reason ?? run.feedback}\n${run.checkedSha ? f.log(run.id) : ''}`);
+  assert.equal(run.state, 'AWAITING_APPROVAL', `${run.reason ?? run.feedback}\n${f.store.events(run.id).some((e) => e.event.type === 'checks_done') ? f.log(run.id) : ''}`);
   return { f, run };
 }
 
@@ -254,8 +254,14 @@ test('npm, workspaces, make, cargo and git work in a check, also with the data f
     sh('npm', 'npm test && npm run test --workspaces --if-present'),
     sh('make', 'make'),
     sh('git', 'git status --short && git log -1 --format=%s && git diff HEAD~0 --stat'),
-    ...(spawnSync('cargo', ['--version']).status === 0 ? [sh('cargo', 'cargo test --offline')] : []),
+    // On Linux rustup's tools are in the home folder, which checks do not see (SPEC.md, "Limits").
+    ...(mac && spawnSync('cargo', ['--version']).status === 0 ? [sh('cargo', 'cargo test --offline')] : []),
   ];
+  if (!mac) {
+    const f = makeFactory(t, { repo, config: { ...withFolders, checks: [sh('cargo', 'command -v cargo; cargo test --offline')] } });
+    const run = await f.go();
+    t.diagnostic(`CARGO ${run.state} ${JSON.stringify(f.results(run.id))}`);
+  }
   await passes(t, repo, checks, withFolders, join(repo, 'data'));
   await passes(t, repo, checks, withFolders);
 });

@@ -54,15 +54,13 @@ export function tempDir(t: TestContext): string {
 export function userHome(t: TestContext, settings = ''): string {
   const dir = tempDir(t);
   writeFileSync(join(dir, '.gitconfig'), settings);
-  const { HOME, XDG_CONFIG_HOME, PATH, GIT_CONFIG_NOSYSTEM } = process.env;
+  const { HOME, XDG_CONFIG_HOME, PATH } = process.env;
   cleanup(t, () => {
     Object.assign(process.env, { HOME, PATH });
     if (XDG_CONFIG_HOME !== undefined) process.env.XDG_CONFIG_HOME = XDG_CONFIG_HOME;
-    if (GIT_CONFIG_NOSYSTEM === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
   });
   process.env.HOME = dir;
   delete process.env.XDG_CONFIG_HOME;
-  process.env.GIT_CONFIG_NOSYSTEM ??= '1'; // the system's may name the real git-lfs
   return dir;
 }
 

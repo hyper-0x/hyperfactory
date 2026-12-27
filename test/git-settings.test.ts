@@ -340,7 +340,8 @@ test('a project with hooks of its own, as husky makes them, keeps working', asyn
 
 test('large-file storage from the user\'s own settings works in our repository, and keeps its files in the project', async (t) => {
   const p = project(t, { '.gitattributes': '*.bin filter=lfs -text\n', 'big.bin': 'content\n', '.lfsconfig': '[lfs]\n\turl = https://example.invalid/theirs\n' });
-  userHome(t, '[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\trequired = true\n');
+  userHome(t, '[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess =\n\trequired = true\n');
+  // "process" is emptied because the system's own settings may name the real git-lfs there.
   const bin = join(p.root, 'bin');
   const calls = join(p.root, 'calls');
   script(join(bin, 'git-lfs'), `#!/bin/sh\necho "$1 $(git config lfs.storage) $(git config lfs.url)" >> '${calls}'\nexec cat\n`);
