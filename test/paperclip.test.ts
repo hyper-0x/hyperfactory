@@ -591,6 +591,7 @@ describe('paperclip', { concurrency: 4 }, () => {
     await m.reaches('failed');
     assert.equal(m.paperclip.status().detail, 'Paperclip did not get ready in time.');
     await eventually('all gone', WAIT, () => left(data).length === 0);
+    await eventually('its output is shown', WAIT, () => said.some((line) => /did not get ready in time; its last output:[^]*Server listener/.test(line)));
   });
 
   test('a description and a label are well-formed, and the label is cut', async (t) => {
@@ -829,4 +830,18 @@ describe('paperclip', { concurrency: 4 }, () => {
     assert.deepEqual(await ended, [0, null]);
     assert.deepEqual(left(data).filter((p) => p.pid !== child.pid), []);
   });
+});
+
+// Outside the suite, so alone: it changes every server of this process while it runs.
+test('an address family that is not there does not count as a taken port', async (t) => {
+  const listen = net.Server.prototype.listen as (this: Server, ...args: unknown[]) => Server;
+  // As on a Linux that was started with ipv6.disable=1.
+  t.mock.method(net.Server.prototype, 'listen', function (this: Server, ...args: unknown[]) {
+    if (!String(args[1]).includes(':')) return listen.apply(this, args);
+    process.nextTick(() => this.emit('error', Object.assign(new Error('no IPv6'), { code: 'EAFNOSUPPORT' })));
+    return this;
+  });
+  const claims: Server[] = [];
+  cleanup(t, () => { for (const claim of claims) claim.close(); });
+  assert.ok(await freePort(claims));
 });
