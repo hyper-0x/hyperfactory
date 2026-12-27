@@ -58,7 +58,8 @@ for (const lock of ['package-lock.json', 'src/paperclip/package/package-lock.jso
     if (!entry.inBundle || entry.resolved || entry.integrity) {
       // Exactly the registry's own file for this name and version, not merely something on the registry.
       const file = `https://registry.npmjs.org/${name}/-/${name.split('/').pop()}-${entry.version}.tgz`;
-      if (entry.resolved !== file || !entry.integrity) {
+      // sha512 only: a carrier is opened against nothing weaker.
+      if (entry.resolved !== file || !entry.integrity?.startsWith('sha512-')) {
         problems.push(`npm ${name}@${entry.version}: not its own file from the official registry, or no checksum`);
       }
     }
