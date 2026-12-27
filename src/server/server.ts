@@ -81,6 +81,18 @@ export function createServer({ engine, store, config, connections, paperclip, to
         strings(await readJson(req), []);
         return send(res, 202, path.endsWith('/on') ? paperclip.on() : paperclip.off());
       }
+      if (path === '/api/paperclip/install') {
+        strings(await readJson(req), []);
+        return send(res, 202, await paperclip.install());
+      }
+      if (path === '/api/paperclip/install/cancel') {
+        strings(await readJson(req), []);
+        return send(res, 202, paperclip.cancelInstall());
+      }
+      if (path === '/api/paperclip/remove') {
+        strings(await readJson(req), []);
+        return send(res, 200, await paperclip.remove());
+      }
       if (path === '/api/runs') {
         const input = newRun(await readJson(req));
         const unready = engine.unready();

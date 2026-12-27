@@ -110,11 +110,13 @@ try {
   mkdirSync(dataDir, { recursive: true });
   const store = openStore(join(dataDir, 'factory.db'));
   if (process.platform === 'linux') await selfTest(dataDir);
-  const connections = createConnections({ dataDir });
+  // Installed programs, which several projects may share.
+  const tools = process.env.FACTORY_TOOLS;
+  const connections = createConnections({ dataDir, tools });
   // Runs on Windows are not offered yet: only a build of the Windows program made for tests asks for them.
   const closed = onWsl() && process.env.FACTORY_TEST_RUNS !== '1' ? 'runs are not available on Windows yet' : null;
   const engine = createEngine({ store, config, worker: connections.worker(), dataDir, closed });
-  const paperclip = createPaperclip({ dataDir, engine, store });
+  const paperclip = createPaperclip({ dataDir, tools, engine, store });
   // Kept in memory only: whoever started the service reads it from the line printed below.
   const token = randomBytes(32).toString('hex');
   const server = createServer({ engine, store, config, connections, paperclip, token });

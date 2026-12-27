@@ -2,6 +2,7 @@ import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { run } from '../engine/process.ts';
 import { claudeEnvNames } from './claude-env.ts';
+import { toolsFolder } from './shared-tools.ts';
 import type { Ask, Sign, ToolAdapter } from './tools/adapter.ts';
 import { unsupported } from './tools/claude.ts';
 
@@ -15,11 +16,13 @@ const SHORT_ENV = [
 
 export interface Places {
   dataDir: string;
+  /** Where we install programs; without it `<dataDir>/tools`. */
+  tools?: string;
   home: string;
   path: string;
 }
 
-export const installFolder = (places: Places, tool: ToolAdapter) => join(places.dataDir, 'tools', tool.id);
+export const installFolder = (places: Places, tool: ToolAdapter) => join(toolsFolder(places.dataDir, places.tools), tool.id);
 
 /** PATH without relative entries: those would be looked up inside the untrusted worktree. */
 const searchPath = (path: string) => path.split(delimiter).filter(isAbsolute);

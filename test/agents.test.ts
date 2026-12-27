@@ -112,6 +112,47 @@ describe('what an agent can reach', () => {
     }
   });
 
+  test('a shared tools folder outside the home and data folders: an agent sees only the program it runs', async (t) => {
+    const w = workshop(t, { keychain: true });
+    const tools = join(w.home, '../shared-tools');
+    const bin = join(tools, 'codex/node_modules/.bin');
+    mkdirSync(bin, { recursive: true });
+    renameSync(join(w.bin, 'codex'), join(bin, 'codex'));
+    put(tools, { 'codex/node_modules/.bin/behave.json': '{}', 'codex/node_modules/.bin/package.json': '{}', 'codex/beside': 'FAKE', 'pi/node_modules/x': 'FAKE', 'paperclip/node_modules/x': 'FAKE', 'paperclip.lock': '' });
+    const connections = createConnections({ dataDir: w.dataDir, tools, home: w.home, path: `${w.bin}:/usr/bin:/bin`, keychain: w.keychain, programs: { secretTool: join(w.side, 'secret-tool') } });
+    if (mac) {
+      put(w.home, { [signInFile]: 'FAKE' });
+      await connections.select({ tool: 'codex', auth: 'own', provider: null, model: null });
+    } else {
+      await connections.saveKey('openai', KEY);
+      await connections.select({ tool: 'codex', auth: 'key', provider: 'openai', model: 'm' });
+    }
+    const others = ['codex/beside', 'pi/node_modules/x', 'paperclip/node_modules/x', 'paperclip.lock'].map((name) => join(tools, name));
+    // The lock under which codex renews its sign-in (Linux) is closed too.
+    put(w.home, { '.cache/hyperfactory/codex-renewal.lock': '' });
+    others.push(join(w.home, '.cache/hyperfactory/codex-renewal.lock'));
+    const names = [...others, join(bin, 'codex'), join(tools, 'new')];
+    put(tools, { 'codex/node_modules/.bin/behave.json': JSON.stringify({ read: others, write: names, code: [tools, join(tools, 'pi')].map((folder) => `if (!fs.readdirSync(${JSON.stringify(folder)}).some((name) => ['pi', 'paperclip', 'paperclip.lock', 'node_modules'].includes(name))) throw 1`) }) });
+    // The stand-in notes its starts beside itself; the renewal before a stage is one, outside the sandbox.
+    const starts = ['codex/node_modules/.bin/app.log'];
+    const before = tree(tools, starts);
+    const built = await connections.worker().pin().build({ run: w.run, worktreePath: w.work }, new AbortController().signal);
+    assert.equal(built.exitCode, 0, built.log);
+    const { read, wrote, done } = seenIn(built.log);
+    assert.deepEqual([read, wrote, done], [[], [], []]);
+    assert.deepEqual(tree(tools, starts), before);
+  });
+
+  test('a tools folder that could not be made does not stop an agent', async (t) => {
+    const w = workshop(t, { keychain: true });
+    put(w.home, { '../not-a-folder': '' });
+    const connections = createConnections({ dataDir: w.dataDir, tools: join(w.home, '../not-a-folder/tools'), home: w.home, path: `${w.bin}:/usr/bin:/bin`, keychain: w.keychain, programs: { secretTool: join(w.side, 'secret-tool') } });
+    await connections.saveKey('openai', KEY);
+    await connections.select({ tool: 'pi', auth: 'key', provider: 'openai', model: 'm' });
+    const built = await connections.worker().pin().build({ run: w.run, worktreePath: w.work }, new AbortController().signal);
+    assert.equal(built.exitCode, 0, built.log);
+  });
+
   test('a tool that is found through links in the home folder starts, in its own place', async (t) => {
     const w = workshop(t, { keychain: true });
     const place = join(w.home, '.codex/packages/standalone');

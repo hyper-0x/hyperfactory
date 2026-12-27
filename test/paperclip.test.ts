@@ -27,7 +27,7 @@ function dataFolder(t: TestContext, fake: object = {}): string {
   const data = join(tempDir(t), 'data');
   const fixture = pathToFileURL(join(import.meta.dirname, 'fixtures/fake-paperclip.ts')).href;
   script(join(data, 'tools/paperclip/node_modules/.bin/paperclipai'), `#!/usr/bin/env node\nimport(${JSON.stringify(fixture)});\n`);
-  put(data, { 'tools/paperclip/node_modules/paperclipai/package.json': '{"version":"1.2.3"}', 'fake.json': JSON.stringify(fake) });
+  put(data, { 'tools/paperclip/node_modules/paperclipai/package.json': '{"version":"2026.1221.0"}', 'fake.json': JSON.stringify(fake) });
   return data;
 }
 /** Every process started from this data folder. */
@@ -101,8 +101,10 @@ const broken: RunEvent[] = [built[0]!, { type: 'failed', actor: system, attempt,
 
 describe('paperclip', { concurrency: 4 }, () => {
   test('not installed: missing, and nothing to switch', async (t) => {
-    const m = await connect(t, join(tempDir(t), 'data-without'));
-    assert.deepEqual((await m.app('/api/paperclip')).json, { state: 'missing', url: null, version: null, detail: 'Paperclip is not installed.', install: null });
+    const data = join(tempDir(t), 'data-without');
+    const m = await connect(t, data);
+    const install = { version: '2026.1221.0', folder: join(data, 'tools', 'paperclip'), megabytes: 2900, running: false, error: null };
+    assert.deepEqual((await m.app('/api/paperclip')).json, { state: 'missing', url: null, version: null, detail: 'Paperclip is not installed.', install });
     assert.equal((await m.app('/api/paperclip/on', {})).status, 409);
     assert.equal((await m.app('/api/paperclip/off', {})).status, 409);
     assert.equal(await m.raw('POST', {}, '{}'), 503);
@@ -113,8 +115,14 @@ describe('paperclip', { concurrency: 4 }, () => {
 
   test('switched on: its own environment, our agent, and a call route that only its secret opens', async (t) => {
     const data = dataFolder(t);
+    // The service on Linux has the desktop's variables; Paperclip must not.
+    for (const name of ['DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']) {
+      const before = process.env[name];
+      process.env[name] = '/nowhere';
+      cleanup(t, () => { if (before === undefined) delete process.env[name]; else process.env[name] = before; });
+    }
     const m = await connect(t, data);
-    assert.deepEqual((await m.app('/api/paperclip')).json, { state: 'off', url: null, version: '1.2.3', detail: null, install: null });
+    assert.deepEqual((await m.app('/api/paperclip')).json, { state: 'off', url: null, version: '2026.1221.0', detail: null, install: null });
     const events = await fetch(`${m.address}/api/events`, { headers: { authorization: `Bearer ${token}` } });
     const reader = events.body!.pipeThrough(new TextDecoderStream()).getReader();
     await m.on();
@@ -230,6 +238,52 @@ describe('paperclip', { concurrency: 4 }, () => {
     m.move(m.runs()[0]!, ...built);
     await eventually('noted', WAIT, () => /approval/.test(m.saved().told[m.runs()[0]!.id] ?? ''));
     assert.equal(m.runs()[0]!.state, 'AWAITING_APPROVAL');
+  });
+
+  test('a run found published after it needed attention, or cancelled unchecked: its card ends, said once, also over a restart', async (t) => {
+    const data = dataFolder(t);
+    const db = join(data, '../runs.db');
+    let m = await connect(t, data, { db });
+    await m.on();
+    const cards: string[] = [];
+    for (const title of ['found while on', 'found while off', 'cancelled']) {
+      const { issueId } = await m.assign({ title, description: '' });
+      await m.handedOver(issueId);
+      cards.push(issueId);
+    }
+    const [seen, later, dropped] = cards.map((id) => m.runs().find((r) => r.source!.taskId === id)!);
+    const approved: RunEvent[] = [...built, { type: 'approve', actor: human, sha: 'head' }];
+    for (const run of [seen!, later!, dropped!]) m.move(run, ...approved);
+    // A run being published cannot be cancelled: nothing changes, and nothing is said.
+    assert.equal(m.store.apply(seen!.id, { type: 'cancel', actor: human }, transition, makeConfig('/unused'), new Date().toISOString()).ok, false);
+    for (const [i, run] of [seen!, later!, dropped!].entries()) {
+      m.move(run, { type: 'failed', actor: system, attempt, reason: 'publishing timed out' });
+      await m.told(cards[i]!, 'in_review');
+    }
+    const late: RunEvent = { type: 'published', actor: system, sha: 'head', ref: 'r' };
+    m.move(seen!, late);
+    m.move(dropped!, { type: 'cancel', actor: human, unchecked: 'Cancelled. It could not be checked at /somewhere/project.' });
+    await m.told(cards[0]!, 'done');
+    await m.told(cards[2]!, 'cancelled');
+
+    await m.paperclip.stop();
+    assert.ok(m.store.apply(later!.id, late, transition, makeConfig('/unused'), new Date().toISOString()).ok);
+    m.store.close();
+    m = await connect(t, data, { db });
+    await m.reaches('on');
+    await m.told(cards[1]!, 'done');
+    await m.paperclip.stop();
+    m.store.close();
+    m = await connect(t, data, { db });
+    await m.reaches('on');
+    await new Promise((done) => setTimeout(done, 500));
+    for (const [i, end] of ['done', 'done', 'cancelled'].entries()) {
+      const card = await m.issue(cards[i]!);
+      assert.deepEqual([card.status, card.assigneeAgentId, card.assigneeUserId], [end, null, 'local-board']);
+      const said = (await m.patches(cards[i]!)).map((p: any) => p.comment).filter(Boolean);
+      assert.deepEqual(said.slice(-2), ['Factory: this run needs your attention in Hyperfactory.', `Factory: ${end}.`]);
+      assert.equal(said.filter((text: string) => text === `Factory: ${end}.`).length, 1);
+    }
   });
 
   test('a failed write is tried again, and an end is told before a new run', async (t) => {

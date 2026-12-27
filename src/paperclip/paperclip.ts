@@ -7,10 +7,12 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Engine, PaperclipStatus, Store } from '../contract.ts';
 import { redact } from '../connections/redact.ts';
+import { lockSoon, toolsFolder } from '../connections/shared-tools.ts';
 import { LOG_LIMIT, run } from '../engine/process.ts';
 import { onWsl } from '../engine/sandbox-linux.ts';
 import { api, ID, id, ok, type Api } from './api.ts';
 import { setDatabasePort } from './config.ts';
+import { createInstaller, SYSTEM_PATH, type InstallerOptions } from './install.ts';
 import { openState } from './state.ts';
 import { createTasks, type Link } from './tasks.ts';
 
@@ -21,8 +23,6 @@ const PORTS = [20_000, 26_000] as const;
 const CLAIM = 6_000;
 /** What Paperclip writes once it listens: its own words, so check them again at each upgrade. */
 const LISTENING = /Server listener bound on 127\.0\.0\.1:(\d{1,5});/;
-/** Where Paperclip finds the system's programs; the user's own PATH is not its business. */
-const SYSTEM_PATH = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 /** How much of its output is shown when it stops by itself. */
 const LAST_LINES = 20;
 const UNREADABLE = 'The file paperclip.json in the data folder cannot be read.';
@@ -41,6 +41,11 @@ export interface PaperclipService {
   status(): PaperclipStatus;
   on(): PaperclipStatus;
   off(): PaperclipStatus;
+  /** Starts installing the Paperclip we checked. */
+  install(): Promise<PaperclipStatus>;
+  cancelInstall(): PaperclipStatus;
+  /** Deletes the program, never its data. */
+  remove(): Promise<PaperclipStatus>;
   /** Called when the status changes. Returns unsubscribe. */
   subscribe(listener: () => void): () => void;
   /** Our own address, once we listen; starts Paperclip if the user left it on. */
@@ -53,11 +58,25 @@ export interface PaperclipService {
   call(body: unknown): void;
 }
 
-export function createPaperclip(options: { dataDir: string; engine: Engine; store: Store; startMs?: number; handoverMs?: number; wsl?: boolean }): PaperclipService {
+const NOT_ON_WINDOWS = 'Paperclip does not work on Windows yet.';
+
+export function createPaperclip(options: {
+  dataDir: string;
+  /** FACTORY_TOOLS: where installed programs go, shared between projects. Without it `<dataDir>/tools`. */
+  tools?: string;
+  engine: Engine;
+  store: Store;
+  startMs?: number;
+  handoverMs?: number;
+  wsl?: boolean;
+  /** For tests. */
+  installer?: Omit<InstallerOptions, 'dataDir' | 'tools' | 'changed'>;
+}): PaperclipService {
   const dataDir = resolve(options.dataDir);
+  const tools = toolsFolder(dataDir, options.tools);
   // Paperclip runs agents and keeps their keys, which the Windows user's programs could read in WSL.
   const wsl = options.wsl ?? onWsl();
-  const installed = join(dataDir, 'tools', 'paperclip', 'node_modules');
+  const installed = join(tools, 'paperclip', 'node_modules');
   const program = join(installed, '.bin', 'paperclipai');
   const folder = join(dataDir, 'paperclip');
   const state = openState(dataDir);
@@ -66,6 +85,12 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
   const listeners = new Set<() => void>();
   let phase: 'off' | 'starting' | 'on' | 'stopping' | 'failed' = 'off';
   let detail: string | null = null;
+  const installer = createInstaller({
+    ...options.installer,
+    dataDir,
+    tools,
+    changed: () => { for (const listener of listeners) listener(); },
+  });
   let address = '';
   /** The current start: its end, its secret, and once on, its link and address. */
   let session: { abort: AbortController; secret: string; link?: Link; url?: string } | undefined;
@@ -88,12 +113,18 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
 
   function status(): PaperclipStatus {
     const missing = (phase === 'off' || phase === 'failed') && !existsSync(program);
+    const have = version();
+    // Said, never done by itself: removing and installing are the user's to ask for.
+    const older = have !== null && have !== installer.version && existsSync(program)
+      ? `Hyperfactory now comes with Paperclip ${installer.version}. Remove and install it to update.`
+      : null;
     return {
       state: missing ? 'missing' : phase,
       url: phase === 'on' ? session!.url! : null,
-      version: version(),
-      detail: missing ? 'Paperclip is not installed.' : detail,
-      install: null, // installing from the app is not built yet
+      version: have,
+      detail: missing ? 'Paperclip is not installed.' : detail ?? older,
+      // Null: there is nothing to offer.
+      install: wsl ? null : installer.info(),
     };
   }
 
@@ -142,9 +173,14 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       late = !abort.signal.aborted;
       fail('Paperclip did not get ready in time.');
     }, options.startMs ?? START_MS);
+    /** Held while the program runs from the shared folder, so that no service removes it. */
+    let release: (() => void) | null = null;
     try {
       await gone;
       abort.signal.throwIfAborted();
+      release = await lockSoon(join(tools, 'paperclip.lock'), 'shared', 5000, abort.signal);
+      abort.signal.throwIfAborted();
+      if (!release || !existsSync(program)) return fail(release ? 'Paperclip is not installed.' : 'Paperclip is being removed or replaced.');
       // A first start that was cut off can leave a database that never starts again. It is kept, not deleted.
       if (!saved.companyId && existsSync(folder)) {
         renameSync(folder, `${folder}-unfinished-${new Date().toISOString().replace(/[:.]/g, '-')}`);
@@ -177,13 +213,15 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
         said = said.slice(-200); // the line may come in two pieces
       };
       // Its own process group, with its database in it; the watchdog kills the group if we are killed.
+      const letGo = release;
+      release = null; // from here on it goes when the program has
       gone = run(command, { cwd: folder, replaceEnv: env, signal: abort.signal, onStdout }).then(({ log }) => {
         if (abort.signal.aborted && !late) return;
         const lines = redact(log, current.secret).trimEnd().split('\n');
         if (log.length >= LOG_LIMIT) lines.shift(); // cut in the middle, so perhaps in the middle of the secret
         console.error(`factory paperclip: it ${late ? 'did not get ready in time' : 'stopped by itself'}; its last output:\n${lines.slice(-LAST_LINES).join('\n')}`);
         fail('Paperclip stopped by itself.');
-      });
+      }).finally(letGo);
 
       // Nothing is asked and no secret sent before it says so: until then, another program may answer there.
       while (!listening) await sleep(100, undefined, { signal: abort.signal });
@@ -204,6 +242,7 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       console.error('factory paperclip:', error instanceof Error ? error.message : error);
       fail('Paperclip could not be set up.');
     } finally {
+      release?.();
       clearTimeout(timer);
       for (const claim of claims) claim.close(); // by now Paperclip listens on the ports, or never will
     }
@@ -222,7 +261,7 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
     status,
 
     on() {
-      if (wsl) throw new PaperclipError(409, 'Paperclip does not work on Windows yet.');
+      if (wsl) throw new PaperclipError(409, NOT_ON_WINDOWS);
       const { state: now } = status();
       if (now !== 'off' && now !== 'failed') throw new PaperclipError(409, `Paperclip is ${now === 'missing' ? 'not installed' : now}`);
       saved.enabled = true;
@@ -243,6 +282,30 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       return status();
     },
 
+    async install() {
+      if (wsl) throw new PaperclipError(409, NOT_ON_WINDOWS);
+      const refused = await installer.start();
+      if (refused) throw new PaperclipError(409, refused);
+      return status();
+    },
+
+    cancelInstall() {
+      if (!installer.cancel()) throw new PaperclipError(409, 'Paperclip is not being installed');
+      return status();
+    },
+
+    async remove() {
+      const running = () => phase === 'starting' || phase === 'on' || phase === 'stopping';
+      const refuse = () => { if (running()) throw new PaperclipError(409, 'Switch Paperclip off first'); };
+      refuse();
+      await gone; // after a failed start its program may still be ending
+      refuse();
+      const refused = await installer.remove();
+      if (refused) throw new PaperclipError(409, refused);
+      if (phase === 'failed') set('off');
+      return status();
+    },
+
     subscribe(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -253,7 +316,9 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       if (!wsl && (saved.enabled || state.unreadable) && existsSync(program)) void start();
     },
 
-    stop: end,
+    async stop() {
+      await Promise.all([end(), installer.stop()]);
+    },
 
     authorize(secret) {
       if (phase !== 'on') throw new PaperclipError(503, 'Paperclip is not on');

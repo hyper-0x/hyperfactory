@@ -1,5 +1,21 @@
 {
-  "installScripts": {},
+  "installScripts": {
+    "esbuild": "Downloads or checks its own binary. Scripts are off; it works without because the binary comes as its own package.",
+    "fsevents": "Optional file watcher of tsx, which Paperclip uses. Scripts are off; the package ships a ready-made binary.",
+    "@embedded-postgres/darwin-arm64": "Makes the database libraries' short names, from the package's own list. Scripts are off; the installer makes those links itself (src/paperclip/install.ts).",
+    "@embedded-postgres/darwin-x64": "Makes the database libraries' short names, from the package's own list. Scripts are off; the installer makes those links itself (src/paperclip/install.ts).",
+    "@embedded-postgres/linux-arm": "Makes the database libraries' short names, from the package's own list. Scripts are off; the installer makes those links itself (src/paperclip/install.ts).",
+    "@embedded-postgres/linux-arm64": "Makes the database libraries' short names, from the package's own list. Scripts are off; the installer makes those links itself (src/paperclip/install.ts).",
+    "@embedded-postgres/linux-ia32": "Makes the database libraries' short names, from the package's own list. Scripts are off; the installer makes those links itself (src/paperclip/install.ts).",
+    "@embedded-postgres/linux-ppc64": "Makes the database libraries' short names, from the package's own list. Scripts are off; the installer makes those links itself (src/paperclip/install.ts).",
+    "@embedded-postgres/linux-x64": "Makes the database libraries' short names, from the package's own list. Scripts are off; the installer makes those links itself (src/paperclip/install.ts).",
+    "@embedded-postgres/windows-x64": "Makes the database libraries' short names, from the package's own list. Scripts are off; the installer makes those links itself (src/paperclip/install.ts).",
+    "@paperclipai/server": "Prepares a copy of GitHub Copilot's program for Paperclip's own Copilot agents. Scripts are off; Hyperfactory's agent does not use it, so those agents do not work.",
+    "cpu-features": "Compiles an optional speed-up for SSH. Scripts are off; SSH works without it.",
+    "opencode-ai": "Puts the OpenCode program in place for Paperclip's own OpenCode agents. Scripts are off; Hyperfactory's agent does not use it.",
+    "protobufjs": "Only warns about a version range. Scripts are off.",
+    "ssh2": "Compiles an optional speed-up for SSH. Scripts are off; SSH works without it."
+  },
   "young": {},
   "advisories": {
     "RUSTSEC-2026-0724": "Medium (CVSS 5.5, local, availability only). zbus, in the Linux window only: a program of the same computer can cut the window off from the desktop's message bus; nothing is read or changed. Fixed in 6.9.0 only, which the window's parts (accesskit_unix, atspi) do not accept yet. Look again with each update of gpui, and before a release."

@@ -1,4 +1,5 @@
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { toolsFolder } from './shared-tools.ts';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import type { AddressInfo } from 'node:net';
@@ -166,7 +167,8 @@ export function connectedWorker(deps: {
           // The factory's repository, which the copy's git reads; the rest of the data folder stays closed.
           readable: [worktreePath, ...(gitDir ? [dirname(dirname(gitDir))] : []), ...programFolders([path, process.execPath], realpathSync.native(homedir()))],
           shown,
-          closed: [places.dataDir],
+          // A tools folder that could not be made holds nothing to close, and the Linux sandbox needs what it closes.
+          closed: [places.dataDir, toolsFolder(places.dataDir, places.tools)].filter((folder) => existsSync(folder)),
           network: 'internet',
           ...(port === null ? {} : { loopbackPort: port }),
         });

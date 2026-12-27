@@ -620,7 +620,7 @@ impl App {
         );
     }
 
-    fn paperclip_is(&mut self, now: Result<PaperclipStatus, String>) {
+    pub(crate) fn paperclip_is(&mut self, now: Result<PaperclipStatus, String>) {
         // The install question was about what has changed since.
         if matches!(self.ask, Some(Ask::InstallPaperclip))
             && !self.busy
@@ -630,6 +630,16 @@ impl App {
         }
         if !matches!(&now, Ok(s) if s.install.as_ref().is_some_and(|i| i.running)) {
             self.cancelling = false;
+        }
+        // An install that was started can still fail: that is scrolled to.
+        fn failure(status: &Result<PaperclipStatus, String>) -> Option<&String> {
+            status.as_ref().ok()?.install.as_ref()?.error.as_ref()
+        }
+        if let Some(before) = &self.paperclip
+            && failure(&now).is_some()
+            && failure(&now) != failure(before)
+        {
+            self.reveal_refusal.set(true);
         }
         self.paperclip = Some(now);
     }

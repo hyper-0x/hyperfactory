@@ -1,10 +1,13 @@
 // The Connections screen's side: finding, installing, signing in, keys. Stand-in tools only (tools.ts).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync, readFileSync, type PathLike } from 'node:fs';
+import { rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { put, script, mac } from './helpers.ts';
+import { createConnections } from '../src/connections/connections.ts';
+import { putInPlace, startWork } from '../src/connections/shared-tools.ts';
+import { eventually, put, script, mac, tempDir } from './helpers.ts';
 import { workshop } from './tools.ts';
 
 const KEY = 'sk-"q\\uo\'te$&-0123456789abcdef';
@@ -114,6 +117,53 @@ describe('codex with its own sign-in, in a version we have not tried', () => {
     assert.equal((await w.build()).use!.version, 'codex-cli 0.180.0');
   });
 
+  test('an older copy of ours in the shared folder is found, and Install replaces it for every project', async (t) => {
+    const w = workshop(t, { keychain: true });
+    w.behave({ codexVersion: '0.180.0' });
+    const tools = join(w.home, 'shared');
+    const ours = join(tools, 'codex/node_modules/.bin/codex');
+    script(ours, '#!/bin/sh\necho codex-cli 0.178.0\n');
+    put(tools, { 'codex/node_modules/@openai/codex/package.json': '{"version":"0.178.0"}' });
+    const [a, b] = ['one', 'two'].map((name) => createConnections({ dataDir: join(w.home, name), tools, home: w.home, path: `${w.bin}:/usr/bin:/bin`, keychain: w.keychain, programs: { npm: join(w.side, 'npm'), secretTool: join(w.side, 'secret-tool') } })) as [Shop['connections'], Shop['connections']];
+    await a.select({ tool: 'codex', auth: 'own', provider: null, model: null });
+    const before = await status(w, 'codex', a);
+    assert.deepEqual([before.path, before.version, before.install!.offered], [ours, 'codex-cli 0.178.0', true]);
+
+    put(w.side, { 'npm.json': JSON.stringify({ bins: ['node_modules/.bin/codex'], program: '#!/bin/sh\necho codex-cli 0.179.0\n' }), 'npm.go': '' });
+    const done = new Promise<void>((resolve) => { const off = a.subscribe(() => { off(); resolve(); }); });
+    await a.install('codex');
+    await done;
+    for (const connections of [a, b]) {
+      const after = await status(w, 'codex', connections);
+      assert.deepEqual([after.path, after.version, after.install!.offered, after.install!.error], [ours, 'codex-cli 0.179.0', false, null]);
+    }
+  });
+
+  test('replacing stopped between its steps leaves a whole copy, the old one or the new', async (t) => {
+    const tools = tempDir(t);
+    const [folder, from] = [join(tools, 'codex'), join(tools, 'codex.tmp-new')];
+    const lay = () => { put(folder, { 'a/b': 'old' }); put(from, { 'a/b': 'new' }); };
+    const read = () => readFileSync(join(folder, 'a/b'), 'utf8');
+    const aside = () => readdirSync(tools).filter((name) => name.startsWith('codex.tmp-replaced-'));
+
+    lay();
+    const failing = async (source: PathLike, target: PathLike) => {
+      if (source === from) throw new Error('no room');
+      await rename(source, target);
+    };
+    await assert.rejects(putInPlace(from, folder, () => false, undefined, { rename: failing, rm }), /no room/);
+    assert.deepEqual([read(), aside()], ['old', []]);
+
+    // Killed before the old one is deleted: nothing after that step runs.
+    lay();
+    let reached = false;
+    void putInPlace(from, folder, () => false, undefined, { rename, rm: () => { reached = true; return new Promise<void>(() => {}); } });
+    await eventually('it gets to the deleting', 10_000, () => reached);
+    assert.deepEqual([read(), aside().length], ['new', 1]);
+    (await startWork(tools, 'codex'))();
+    assert.deepEqual([read(), aside()], ['new', []]);
+  });
+
   test('a version that takes too long once is asked again; one that never says it is named so', async (t) => {
     const w = workshop(t);
     await w.choose('codex');
@@ -193,6 +243,27 @@ describe('installing', () => {
     }
     tell(w, { bins: ['node_modules/.bin/codex'] });
     assert.equal((await install(w, 'codex')).version, 'own 9.9');
+  });
+  test('two projects, one tools folder: neither deletes the running install of the other, and both succeed', async (t) => {
+    const w = workshop(t, { tools: ['claude', 'codex', 'opencode'] });
+    tell(w, { bins: ['node_modules/.bin/pi'] });
+    const tools = join(w.home, 'shared');
+    const [a, b] = ['one', 'two'].map((name) => createConnections({ dataDir: join(w.home, name), tools, home: w.home, path: `${w.bin}:/usr/bin:/bin`, keychain: w.keychain, programs: { npm: join(w.side, 'npm'), secretTool: join(w.side, 'secret-tool') } })) as [Shop['connections'], Shop['connections']];
+    const temporary = () => readdirSync(tools).filter((name) => name.startsWith('pi.tmp-'));
+    const ends = [ended(a), ended(b)];
+    await a.install('pi');
+    await unpacked(w);
+    const first = temporary();
+    await b.install('pi');
+    await eventually('both are at it', 20_000, () => calls(w).length === 2);
+    assert.ok(temporary().includes(first[0]!), "the other's running install was deleted");
+    go(w);
+    await Promise.all(ends);
+    for (const connections of [a, b]) {
+      const pi = await status(w, 'pi', connections);
+      assert.deepEqual([pi.path, pi.install!.error, pi.install!.folder], [join(tools, 'pi/node_modules/.bin/pi'), null, join(tools, 'pi')]);
+    }
+    await eventually('nothing is left beside it', 20_000, () => temporary().length === 0);
   });
   test('interrupted: the next start does not find it, and installs it', async (t) => {
     const w = workshop(t, { tools: ['claude', 'codex', 'opencode'] });

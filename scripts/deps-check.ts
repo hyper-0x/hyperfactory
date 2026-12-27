@@ -1,7 +1,12 @@
 // Checks every locked npm package and Rust crate: from the official registry, at least 7 days old,
 // no known high, critical or malware report, no unexplained install script.
 // Exceptions need a written reason in deps-allow.json. Run: npm run deps:check
-import { existsSync, readFileSync } from 'node:fs';
+// Two npm lockfiles: our own, and the one of the Paperclip that the app installs (src/paperclip/package).
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const MIN_AGE_DAYS = 7;
 const root = new URL('../', import.meta.url);
@@ -21,16 +26,46 @@ const notes: string[] = [];
 const deps = new Map<string, Dep>();
 const add = (dep: Dep) => deps.set(`${dep.ecosystem}:${dep.name}@${dep.version}`, dep);
 
-for (const [path, entry] of Object.entries<any>(JSON.parse(read('package-lock.json')).packages)) {
-  if (!path) continue;
-  const name: string = entry.name ?? path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
-  // Exactly the registry's own file for this name and version, not merely something on the registry.
-  const file = `https://registry.npmjs.org/${name}/-/${name.split('/').pop()}-${entry.version}.tgz`;
-  if (entry.resolved !== file || !entry.integrity) {
-    problems.push(`npm ${name}@${entry.version}: not its own file from the official registry, or no checksum`);
+/** Locked packages that carry others inside their own file: those are read from the file, below. */
+const carriers = new Map<string, { entry: any; listed: Map<string, string> }>();
+const needReason = (name: string) => {
+  if (!allow.installScripts[name]) problems.push(`npm ${name}: has an install script with no written reason`);
+};
+for (const lock of ['package-lock.json', 'src/paperclip/package/package-lock.json']) {
+  if (!existsSync(new URL(lock, root))) continue;
+  const packages: Record<string, any> = JSON.parse(read(lock)).packages;
+  const nameOf = (path: string) => packages[path].name ?? path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
+  const carry = (path: string) => {
+    const id = `${nameOf(path)}@${packages[path].version}`;
+    const carrier = carriers.get(id) ?? { entry: packages[path], listed: new Map<string, string>() };
+    carriers.set(id, carrier);
+    return carrier;
+  };
+  for (const [path, entry] of Object.entries(packages)) {
+    if (!path) continue;
+    const name: string = nameOf(path);
+    if (entry.bundleDependencies) carry(path);
+    if (entry.inBundle) {
+      let parent = path;
+      do parent = parent.slice(0, Math.max(0, parent.lastIndexOf('/node_modules/')));
+      while (packages[parent]?.inBundle);
+      if (!parent) problems.push(`npm ${name}@${entry.version}: bundled, but in no package of ${lock}`);
+      // Without a file of its own it must be in the carrier's file, whose checksum then covers it.
+      else if (!entry.resolved) carry(parent).listed.set(path.slice(parent.length + 1), entry.version);
+      else carry(parent);
+    }
+    // npm may fetch a file that is named, also for a package marked as carried.
+    if (!entry.inBundle || entry.resolved || entry.integrity) {
+      // Exactly the registry's own file for this name and version, not merely something on the registry.
+      const file = `https://registry.npmjs.org/${name}/-/${name.split('/').pop()}-${entry.version}.tgz`;
+      // sha512 only: a carrier is opened against nothing weaker.
+      if (entry.resolved !== file || !entry.integrity?.startsWith('sha512-')) {
+        problems.push(`npm ${name}@${entry.version}: not its own file from the official registry, or no checksum`);
+      }
+    }
+    if (entry.hasInstallScript) needReason(name);
+    add({ ecosystem: 'npm', name, version: entry.version, local: false });
   }
-  if (entry.hasInstallScript && !allow.installScripts[name]) problems.push(`npm ${name}: has an install script with no written reason`);
-  add({ ecosystem: 'npm', name, version: entry.version, local: false });
 }
 
 if (existsSync(new URL('desktop/Cargo.lock', root))) {
@@ -44,14 +79,18 @@ if (existsSync(new URL('desktop/Cargo.lock', root))) {
 }
 
 async function get(url: string, body?: unknown): Promise<string> {
+  return (await download(url, body)).toString('utf8');
+}
+
+async function download(url: string, body?: unknown): Promise<Buffer> {
   for (let attempt = 1; ; attempt++) {
     try {
       const response = await fetch(url, {
         ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(120_000),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return await response.text();
+      return Buffer.from(await response.arrayBuffer());
     } catch (error) {
       if (attempt === 3) throw new Error(`${url}: ${error}`); // no answer is a failed check
     }
@@ -74,6 +113,42 @@ async function eachLimit<T>(items: T[], limit: number, work: (item: T) => Promis
     for (let item = queue.shift(); item !== undefined; item = queue.shift()) await work(item);
   }));
 }
+
+/**
+ * npm takes what a package carries from its file, whatever the lockfile says is in there. So the file is
+ * opened, and everything in it is checked like a locked package.
+ */
+async function carried([id, { entry, listed }]: [string, { entry: any; listed: Map<string, string> }]): Promise<void> {
+  // Without its own file and checksum it is reported above.
+  if (!entry.resolved?.startsWith('https://registry.npmjs.org/') || !entry.integrity?.startsWith('sha512-')) return;
+  const folder = mkdtempSync(join(tmpdir(), 'deps-check-'));
+  try {
+    const bytes = await download(entry.resolved);
+    if (`sha512-${createHash('sha512').update(bytes).digest('base64')}` !== entry.integrity) {
+      problems.push(`npm ${id}: its file does not match the checksum in the lockfile`);
+      return;
+    }
+    const file = join(folder, 'package.tgz');
+    writeFileSync(file, bytes);
+    const tar = (...args: string[]) => execFileSync('tar', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const members = tar('-tzf', file).split('\n')
+      .filter((name) => /^[^/]+\/(node_modules\/(@[^/]+\/)?[^/@]+\/)+package\.json$/.test(name));
+    if (members.length) tar('-xzf', file, '-C', folder, ...members);
+    const found = new Map<string, string>();
+    for (const member of members) {
+      const { name, version, scripts } = JSON.parse(readFileSync(join(folder, member), 'utf8'));
+      if (['preinstall', 'install', 'postinstall'].some((script) => scripts?.[script])) needReason(name);
+      add({ ecosystem: 'npm', name, version, local: false });
+      found.set(member.slice(member.indexOf('/') + 1, -'/package.json'.length), version);
+    }
+    for (const [path, version] of listed) {
+      if (found.get(path) !== version) problems.push(`npm ${id}: does not carry ${path}@${version}, which the lockfile marks as carried`);
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+await eachLimit([...carriers], 2, carried);
 
 const all = [...deps.values()];
 const ages = eachLimit(all.filter((dep) => !dep.local), 24, async (dep) => {

@@ -141,6 +141,8 @@ const NPM = `const fs = require('node:fs'), path = require('node:path'); const h
 fs.appendFileSync(path.join(here, 'npm.log'), JSON.stringify({ argv: a, env: Object.keys(process.env) }) + '\\n');
 const folder = a[a.indexOf('--prefix') + 1], be = JSON.parse(fs.readFileSync(path.join(here, 'npm.json'), 'utf8'));
 for (const bin of be.bins) { fs.mkdirSync(path.dirname(path.join(folder, bin)), { recursive: true }); fs.writeFileSync(path.join(folder, bin), be.program || '#!/bin/sh\\necho own 9.9\\n', { mode: 0o755 }); }
+const [, name, version] = /^(.+)@([^@]+)$/.exec(a.at(-1));
+if (be.bins.length) { const pack = path.join(folder, 'node_modules', name); fs.mkdirSync(pack, { recursive: true }); fs.writeFileSync(path.join(pack, 'package.json'), JSON.stringify({ name, version })); }
 fs.writeFileSync(path.join(here, 'npm.unpacked'), '');
 const end = () => { if (!fs.existsSync(path.join(here, 'npm.go'))) return setTimeout(end, 20);
   if (be.fail) { console.error('first line\\n'.repeat(3000) + 'npm error code E404 ' + be.fail); process.exit(1); } };

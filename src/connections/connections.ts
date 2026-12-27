@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import type { Connections, ProviderId, ToolId, ToolStatus, Worker } from '../contract.ts';
 import { onWsl } from '../engine/sandbox-linux.ts';
 import { findProgram, findTool, installFolder, signInStatus, version } from './detect.ts';
+import { toolsFolder } from './shared-tools.ts';
 import type { Places } from './detect.ts';
 import { install as runInstall } from './install.ts';
 import { openKeychain } from './keychain.ts';
@@ -37,6 +38,8 @@ export class ConnectionsError extends Error {
 
 export interface ConnectionsOptions {
   dataDir: string;
+  /** FACTORY_TOOLS: where installed programs go, shared between projects. Without it `<dataDir>/tools`. */
+  tools?: string;
   home?: string;
   path?: string;
   /** A keychain file instead of the login Keychain. */
@@ -62,10 +65,18 @@ export interface ConnectionsService {
 export function createConnections(options: ConnectionsOptions): ConnectionsService {
   const places: Places = {
     dataDir: resolve(options.dataDir),
+    tools: toolsFolder(resolve(options.dataDir), options.tools),
     home: options.home ?? homedir(),
     path: options.path ?? process.env.PATH ?? '',
   };
   mkdirSync(places.dataDir, { recursive: true });
+  // There before an agent runs, so that the sandbox can close it wherever it is. A folder that cannot be
+  // used must not stop the service: an install then says why.
+  try {
+    mkdirSync(places.tools!, { recursive: true });
+  } catch (error) {
+    console.error(`factory: programs cannot be installed: ${error instanceof Error ? error.message : error}`);
+  }
   const wsl = options.wsl ?? onWsl();
   // Agents and keys need a sandbox and a key store that only these two have here. In WSL neither would keep
   // anything from the programs of the Windows user, so no key or sign-in is put there.

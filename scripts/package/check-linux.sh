@@ -215,11 +215,13 @@ stop_bus() {
   pkill -u checker -f gnome-keyring-daemon || true
 }
 ours() { pgrep -u checker -af "$LIB/|bwrap|\.local/bin/pi" || true; }
-open_app() { # the folder in the home with the project's configuration and our data
+open_app() { # the folder in the home with the project's configuration and our data; without one, as a person has it
+  local project=()
+  [ -z "${1:-}" ] || project=(FACTORY_CONFIG="$H/$1/factory.json" FACTORY_DATA="$H/$1/data")
   tcpdump -i lo -n -l -U -A -s 0 tcp > "$S/loopback" 2> "$S/tcpdump.log" &
   local dump=$!
   sleep 2
-  as DISPLAY=$DISPLAY XDG_RUNTIME_DIR="$S/runtime" DBUS_SESSION_BUS_ADDRESS="$BUS" FACTORY_CONFIG="$H/$1/factory.json" FACTORY_DATA="$H/$1/data" \
+  as DISPLAY=$DISPLAY XDG_RUNTIME_DIR="$S/runtime" DBUS_SESSION_BUS_ADDRESS="$BUS" "${project[@]}" \
     /usr/bin/hyperfactory > "$S/window.log" 2>&1 &
   APP=$!
   TOKEN= URL=
@@ -263,6 +265,29 @@ api key-remove
 close_app
 stop_bus
 ok "the key is removed"
+
+# Paperclip, installed by the service that the window starts for the project that was open last: into the folder all
+# projects share (the window names it only then), with the package's own npm and not the one first in PATH. It takes
+# gigabytes from the npm registry.
+printf '#!/bin/sh\ntouch /tmp/another-node-was-run\nexit 1\n' > "$S/fake/npm"
+chmod 755 "$S/fake/npm"
+APPDATA=$H/.config/dev.hyperox.hyperfactory
+demo paperclip
+as mkdir -p "$APPDATA/projects/check"
+as cp "$H/paperclip/factory.json" "$APPDATA/projects/check/config.json"
+printf '{"project":"%s"}\n' "$H/paperclip/a small project" | as tee "$APPDATA/settings.json" > /dev/null
+start_bus unlock
+open_app
+version=$(api paperclip "$APPDATA/tools/paperclip")
+close_app
+stop_bus
+[ -x "$APPDATA/tools/paperclip/node_modules/.bin/paperclipai" ] || fail "Paperclip is not in the shared folder"
+[ -z "$(pgrep -u checker -af paperclip || true)" ] || fail "Paperclip still runs: $(pgrep -u checker -af paperclip)"
+[ ! -e /tmp/another-node-was-run ] || fail "a Node or npm from PATH was run"
+manifest > "$S/after"
+diff "$S/before" "$S/after" || fail "installed files changed by Paperclip"
+rm -rf "$S/fake/npm" "$APPDATA/tools" "$APPDATA/projects" "$APPDATA/settings.json"
+ok "Paperclip $version installed with the package's npm into the shared folder, answered and stopped; installed files unchanged"
 
 if [ "$restricted" = 1 ]; then
   # A caller of our script gets no rights: not by a library loaded into it, not by a program of its own put over
