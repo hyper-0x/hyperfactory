@@ -326,7 +326,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc libc6-dev python3 procps >/dev/null
 rm -rf /srv/t /srv/factory-tests && mkdir -p /srv/t /srv/factory-tests
 tar --no-same-owner -xf /srv/tests.tar -C /srv/t && chown -R factory: /srv/t /srv/factory-tests
-cd /srv/t && su factory -c 'TMPDIR=/srv/factory-tests PATH=/usr/local/bin:/usr/bin:/bin node --test test/sandbox-linux.test.ts test/attacks-linux.test.ts test/main.test.ts 2>&1'
+cd /srv/t && su factory -c 'FACTORY_TEST_RUNS=1 TMPDIR=/srv/factory-tests PATH=/usr/local/bin:/usr/bin:/bin node --test test/sandbox-linux.test.ts test/attacks-linux.test.ts test/main.test.ts 2>&1'
 `);
 console.log(tests.out.split('\n').filter((line) => /^\s*(not ok|# (tests|pass|fail|skipped|cancelled))|^✖|^ℹ (tests|pass|fail|skipped|cancelled)/.test(line)).join('\n'));
 if (tests.code !== 0) console.log(tests.out.slice(-12000));
