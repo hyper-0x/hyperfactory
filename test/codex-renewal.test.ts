@@ -105,7 +105,7 @@ describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, ()
     assert.match((await w.renew({ within: 1500, grace: 1500 }))!, /was stopped.*Check the connection/);
     const took = performance.now() - before;
     assert.ok(took >= 3000 && took < 20_000, String(took));
-    assert.equal(alive(w.started()[0].pid), false);
+    await eventually('gone', 5000, () => !alive(w.started()[0].pid));
   });
 
   test('one at a time; waiting for another can be cancelled', async (t) => {
@@ -153,7 +153,7 @@ describe('letting codex renew its sign-in', { skip: !linux && 'Linux only' }, ()
   test('a process that codex starts and leaves does not keep the lock', async (t) => {
     const w = shop(t);
     const folder = tempDir(t);
-    put(folder, { codex: `#!/bin/sh\nsetsid sleep 60 >/dev/null 2>&1 </dev/null &\necho $! >> ${folder}/left\n` });
+    put(folder, { codex: `#!/bin/sh\nsetsid sleep 60 >/dev/null 2>&1 </dev/null &\necho $! >> ${folder}/left\n# Time to leave the group, which is ended with it.\nsleep 0.5\n` });
     chmodSync(join(folder, 'codex'), 0o755);
     const left = () => readFileSync(join(folder, 'left'), 'utf8').split('\n').filter(Boolean).map(Number);
     cleanup(t, () => { for (const pid of left()) if (alive(pid)) process.kill(pid, 'SIGKILL'); });
