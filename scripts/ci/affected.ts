@@ -64,7 +64,6 @@ export function affected(changed: string[], graph: Graph): Jobs {
     } else if (['package.json', 'package-lock.json', '.npmrc'].includes(file)) { allTests(); deps = true; }
     else if (file === 'deps-allow.json' || file === 'scripts/deps-check.ts') deps = true;
     else if (file === 'tsconfig.json') allTests();
-    else if (file.startsWith('web/')) core = true; // type check and web build; no test imports it
     else if (file.startsWith('src/') || file.startsWith('test/')) {
       const hits = Object.keys(graph).filter((test) => graph[test]!.includes(file));
       if (hits.length === 0) allTests(); // new, deleted or unimported: cannot tell

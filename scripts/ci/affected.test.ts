@@ -23,9 +23,6 @@ test('a source file no test reaches, or one that was deleted, runs every test', 
   assert.deepEqual(jobs('src/new.ts').tests, Object.keys(graph));
   assert.deepEqual(jobs('test/gone.test.ts').tests, Object.keys(graph));
 });
-test('the web app is type checked and built, without tests', () => {
-  assert.deepEqual(jobs('web/src/style.css'), { core: true, tests: [], rust: false, deps: false });
-});
 test('rust and lockfiles', () => {
   assert.deepEqual(jobs('desktop/src/main.rs'), { core: false, tests: [], rust: true, deps: false });
   assert.deepEqual(jobs('desktop/vendor/gpui-kit/README.md').rust, true);

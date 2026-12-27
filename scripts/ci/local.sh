@@ -69,7 +69,6 @@ fi
 part ci-rules node --test scripts/ci/affected.test.ts &
 if [ "$core" = true ]; then
   part typecheck npm run typecheck &
-  part web npm run web:build &
   # shellcheck disable=SC2086 # the list is split into file names on purpose
   if [ -n "$tests" ] && [ "$full" != true ]; then part tests node --test $tests & fi
 fi
