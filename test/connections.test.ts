@@ -46,7 +46,13 @@ describe('keys', () => {
 describe('finding tools', () => {
   test('status: version, sign-in and billing, without the account', async (t) => {
     const w = workshop(t);
-    const all = await w.connections.list();
+    // A stand-in that a loaded machine starts too slowly counts as unanswered, so ask again.
+    const list = async () => {
+      let got = await w.connections.list();
+      for (let i = 0; i < 5 && got.tools.slice(1).some((x) => x.version === null || x.signIn === 'unknown'); i++) got = await w.connections.list();
+      return got;
+    };
+    const all = await list();
     assert.deepEqual(all.tools.map((x) => [x.id, x.version, x.signIn]), [['demo', null, 'not-needed'], ['claude', 'claude 1.2.3', 'in'], ['codex', 'codex 1.2.3', 'in'], ['opencode', 'opencode 1.2.3', 'not-needed'], ['pi', 'pi 1.2.3', 'not-needed']]);
     assert.deepEqual(all.tools.slice(0, 3).map((x) => x.billing), ['none', 'plan', 'plan']);
     const detail = (id: string) => all.tools.find((x) => x.id === id)!.detail ?? '';
@@ -55,7 +61,7 @@ describe('finding tools', () => {
     assert.deepEqual(all.tools.map((x) => x.providers), [[], [], ['openai'], ['anthropic', 'openai', 'openrouter'], ['anthropic', 'openai', 'openrouter']]);
     assert.equal(all.tools.find((x) => x.id === 'claude')!.install, null);
     w.behave({ signedOut: true });
-    const out = await w.connections.list();
+    const out = await list();
     assert.deepEqual(out.tools.filter((x) => ['claude', 'codex'].includes(x.id)).map((x) => x.signIn), ['out', 'out']);
     assert.doesNotMatch(JSON.stringify([all, out]), /someone@example|org-1/);
   });

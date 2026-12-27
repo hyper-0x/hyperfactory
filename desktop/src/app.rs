@@ -1,20 +1,30 @@
 //! What the window knows and what its buttons do. Every call to the service
 //! runs on a background thread.
 
-use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use factory_client::{
     Action, Change, Client, Connections, Error, Options, PaperclipStatus, ProviderId, RunDetail,
-    Selection, Service, State, ToolId,
+    Selection, Service, State, ToolId, bundle_resources,
 };
 use factory_ui::{
-    InputEvent, InputState, TextareaState,
+    InputEvent, InputState, TextareaState, brand,
     theme::{self, Appearance, Choice, Library},
 };
 use futures::{StreamExt as _, channel::mpsc};
-use gpui::{AppContext as _, Context, Entity, Window};
+use gpui::{AppContext as _, Context, Entity, Task, Window, WindowAppearance};
 
-use crate::{model, settings};
+use crate::{
+    model,
+    open::{Form, Then},
+    projects::{Project, Refusal},
+    settings,
+};
 
 #[derive(Clone, PartialEq)]
 pub enum Screen {
@@ -23,12 +33,18 @@ pub enum Screen {
     Connections,
     Settings,
     Licences,
+    /// The form for a project's setup.
+    Project,
 }
 
 /// The service.
 pub enum Link {
     /// What has to be set before it can be started.
     Missing(Vec<String>),
+    /// No project has been chosen yet.
+    NoProject,
+    /// The folder of the project is not there any more.
+    Gone(String),
     Starting,
     Up(Arc<Service>),
     Down(String),
@@ -46,6 +62,17 @@ pub enum Ask {
     Cancel(String),
     Install(ToolId),
     DeleteKey(ProviderId),
+    /// Stop the service while a run is working.
+    Switch(Then),
+    /// Quit while a run is working.
+    Quit,
+}
+
+impl Ask {
+    /// The answer is on its way: closing now would look like taking it back.
+    fn held(&self, sending: bool) -> bool {
+        sending && matches!(self, Ask::Approve { .. } | Ask::Reject(_) | Ask::Cancel(_))
+    }
 }
 
 /// How a tool is to be used, before it is chosen.
@@ -69,7 +96,22 @@ pub const PROVIDERS: [ProviderId; 3] = [
 ];
 
 pub struct App {
-    options: Options,
+    pub(crate) options: Options,
+    /// `FACTORY_CONFIG` names the config: there are no projects to choose.
+    pub fixed: bool,
+    pub project: Option<Project>,
+    pub known: Vec<Project>,
+    pub form: Option<Form>,
+    pub protected: Entity<TextareaState>,
+    /// The folders the checks need, one per line.
+    pub folders: Entity<TextareaState>,
+    /// A folder is being looked at or saved.
+    pub looking: bool,
+    /// Grows with each question, so late answers are dropped.
+    pub(crate) looks: u64,
+    pub refused: Option<Refusal>,
+    /// The licence notices an app bundle carries.
+    pub notices: Vec<(String, String)>,
     pub data: PathBuf,
     pub library: Library,
     pub choice: Choice,
@@ -77,6 +119,8 @@ pub struct App {
     pub link: Link,
     /// Grows with each start, so late replies from an older service are dropped.
     generation: u64,
+    /// The last start. The next one waits for it, so there are never two.
+    starting: Option<Task<()>>,
     pub screen: Screen,
     pub state: Option<Result<State, String>>,
     /// The run on screen and its diff.
@@ -88,7 +132,7 @@ pub struct App {
     pub ask: Option<Ask>,
     /// Grows whenever a question opens or closes, so a late answer finds the
     /// one it belongs to, or none.
-    asked: u64,
+    pub(crate) asked: u64,
     pub busy: bool,
     /// What the service said no to, in the open question.
     pub error: Option<String>,
@@ -119,15 +163,28 @@ fn said(error: Error) -> String {
     }
 }
 
-fn missing(options: &Options) -> Vec<String> {
+fn missing(options: &Options, bundled: bool) -> Vec<String> {
     let mut missing = Vec::new();
-    if options.config.as_os_str().is_empty() {
-        missing.push(
-            "FACTORY_CONFIG is not set. Set it to the path of the factory's JSON config file."
-                .to_owned(),
-        );
-    }
-    if options.service_dir.as_os_str().is_empty() {
+    if bundled {
+        // The service's own default is beside it, inside the app.
+        if !options.config.as_os_str().is_empty() && options.data_dir.as_os_str().is_empty() {
+            missing.push(format!(
+                "FACTORY_CONFIG is set without FACTORY_DATA, and {} does not write into itself. \
+                 Set FACTORY_DATA too, or unset FACTORY_CONFIG.",
+                brand::NAME
+            ));
+        }
+        let main = options.service_dir.join("src/main.ts");
+        for file in [Some(&main), options.node.as_ref()].into_iter().flatten() {
+            if !file.is_file() {
+                missing.push(format!(
+                    "This copy of {} is incomplete: {} is missing. Install it again.",
+                    brand::NAME,
+                    file.display()
+                ));
+            }
+        }
+    } else if options.service_dir.as_os_str().is_empty() {
         missing.push(
             "FACTORY_SERVICE_DIR is not set. Set it to the folder that holds src/main.ts."
                 .to_owned(),
@@ -136,11 +193,32 @@ fn missing(options: &Options) -> Vec<String> {
     missing
 }
 
+/// Every file in the bundle's licenses folder, by name.
+fn notices(resources: &Path) -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir(resources.join("licenses")) else {
+        return Vec::new();
+    };
+    let mut notices: Vec<(String, String)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let text = String::from_utf8_lossy(&std::fs::read(entry.path()).ok()?).into_owned();
+            Some((entry.file_name().to_string_lossy().into_owned(), text))
+        })
+        .collect();
+    notices.sort();
+    notices
+}
+
 impl App {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut options = Options::from_env();
+        let program = std::env::current_exe().unwrap_or_default();
+        let resources = bundle_resources(&program);
+        let mut options = Options::for_program(&program);
         // A development build knows the service beside it.
-        if cfg!(debug_assertions) && options.service_dir.as_os_str().is_empty() {
+        if cfg!(debug_assertions)
+            && resources.is_none()
+            && options.service_dir.as_os_str().is_empty()
+        {
             options.service_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/..").into();
         }
         let data = settings::folder();
@@ -153,9 +231,11 @@ impl App {
         let title = input(window, cx, "What should change?", false);
         let description = textarea(window, cx, "Details the agent needs (optional)");
         let comment = textarea(window, cx, "What has to be different");
+        let protected = textarea(window, cx, "One per line, such as docs or src/keys.ts");
         let keys = PROVIDERS.map(|_| input(window, cx, "Paste a key", true));
         let models =
-            std::array::from_fn(|_| input(window, cx, "Optional unless the tool needs one", false));
+            std::array::from_fn(|_| input(window, cx, "Only if the tool asks for one", false));
+        let folders = textarea(window, cx, "One per line, such as node_modules");
         cx.observe_window_appearance(window, |app, window, cx| app.apply_theme(window, cx))
             .detach();
         // Tools are installed and signed in to outside this window.
@@ -167,15 +247,27 @@ impl App {
         })
         .detach();
 
-        let missing = missing(&options);
+        let missing = missing(&options, resources.is_some());
+        let fixed = !options.config.as_os_str().is_empty();
         let mut app = Self {
             options,
+            fixed,
+            project: None,
+            known: Vec::new(),
+            form: None,
+            protected,
+            folders,
+            looking: false,
+            looks: 0,
+            refused: None,
+            notices: resources.as_deref().map(notices).unwrap_or_default(),
             data,
             library,
             choice,
             theme_errors,
             link: Link::Missing(missing.clone()),
             generation: 0,
+            starting: None,
             screen: Screen::Runs,
             state: None,
             detail: None,
@@ -202,14 +294,26 @@ impl App {
         };
         app.apply_theme(window, cx);
         if missing.is_empty() {
-            app.start(cx);
+            if app.fixed {
+                app.start(cx);
+            } else {
+                app.open_last(cx);
+            }
         }
         app
     }
 
     fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let system = Appearance::from(window.appearance());
-        theme::activate(self.library.pick(&self.choice, system), cx);
+        let theme = self.library.pick(&self.choice, system);
+        // The title bar is the system's: it is told the chosen theme's side.
+        // Later, because telling it calls back into the window.
+        let side = (!self.choice.follow_system).then_some(match theme.appearance {
+            Appearance::Dark => WindowAppearance::Dark,
+            Appearance::Light => WindowAppearance::Light,
+        });
+        cx.defer(move |cx| cx.set_window_appearance(side));
+        theme::activate(theme, cx);
         cx.notify();
     }
 
@@ -225,12 +329,10 @@ impl App {
     pub fn start(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
-        if let Link::Up(old) = std::mem::replace(&mut self.link, Link::Starting) {
-            // Dropping it waits for it to end.
-            cx.background_executor()
-                .spawn(async move { drop(old) })
-                .detach();
-        }
+        let old = match std::mem::replace(&mut self.link, Link::Starting) {
+            Link::Up(old) => Some(old),
+            _ => None,
+        };
         self.state = None;
         self.detail = None;
         self.connections = None;
@@ -243,16 +345,39 @@ impl App {
         self.detail_slot = Slot::default();
         self.connections_slot = Slot::default();
         self.paperclip_slot = Slot::default();
+        // The service would only fail on a folder that is not there.
+        let gone = self
+            .project
+            .as_ref()
+            .filter(|p| !Path::new(&p.folder).is_dir())
+            .map(|p| p.folder.clone());
+        let wanted = gone.is_none();
+        if let Some(folder) = gone {
+            self.link = Link::Gone(folder);
+        }
         let options = self.options.clone();
+        let before = self.starting.take();
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        self.starting = Some(cx.spawn(async move |this, cx| {
+            // The one before has ended what it started when it is done.
+            if let Some(before) = before {
+                before.await;
+            }
+            // Dropping a service waits for it to end.
+            cx.background_executor()
+                .spawn(async move { drop(old) })
+                .await;
+            let current = this.read_with(cx, |app, _| app.generation == generation);
+            if !wanted || !matches!(current, Ok(true)) {
+                return;
+            }
             let started = cx
                 .background_executor()
                 .spawn(async move { Service::start(options).map(Arc::new) })
                 .await;
-            let _ = this.update(cx, |app, cx| {
+            let unwanted = this.update(cx, |app, cx| {
                 if app.generation != generation {
-                    return;
+                    return Some(started);
                 }
                 match started {
                     Ok(service) => {
@@ -263,9 +388,12 @@ impl App {
                     Err(error) => app.link = Link::Down(error.to_string()),
                 }
                 cx.notify();
+                None
             });
-        })
-        .detach();
+            cx.background_executor()
+                .spawn(async move { drop(unwanted) })
+                .await;
+        }));
     }
 
     /// Follows the service's events, and notices when it stops.
@@ -515,6 +643,13 @@ impl App {
         }
         self.screen = screen;
         self.error = None;
+        self.refused = None;
+        if self.screen != Screen::Project {
+            // What is still being looked at is no longer wanted.
+            self.form = None;
+            self.looking = false;
+            self.looks += 1;
+        }
         match self.screen {
             Screen::Run(_) => {
                 self.detail = None;
@@ -533,7 +668,17 @@ impl App {
         cx.notify();
     }
 
+    /// No tool is chosen, so nothing can be built.
+    pub(crate) fn no_tool(&self) -> bool {
+        matches!(&self.connections, Some(Ok(all)) if all.selected.is_none())
+    }
+
     pub fn ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        // Instead of an attempt that can only fail.
+        if matches!(ask, Ask::NewRequest) && self.no_tool() {
+            self.go(Screen::Connections, cx);
+            return;
+        }
         match ask {
             Ask::NewRequest => {
                 self.title.update(cx, |s, cx| s.set_value("", window, cx));
@@ -550,6 +695,9 @@ impl App {
     }
 
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.ask.as_ref().is_some_and(|ask| ask.held(self.busy)) {
+            return;
+        }
         self.close_question();
         self.error = None;
         cx.notify();
@@ -567,6 +715,12 @@ impl App {
 
     /// Yes to the open question.
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
+        // Whatever else is under way.
+        if matches!(self.ask, Some(Ask::Quit)) {
+            self.close_question();
+            cx.defer(crate::close_windows);
+            return;
+        }
         if self.busy || !self.ready(cx) {
             return;
         }
@@ -578,6 +732,10 @@ impl App {
                 self.act(run, Action::Reject { comment }, cx)
             }
             Some(Ask::Cancel(run)) => self.act(run, Action::Cancel, cx),
+            Some(Ask::Switch(then)) => {
+                self.close_question();
+                self.switch(then, cx);
+            }
             Some(Ask::Install(tool)) => {
                 self.change_connections(cx, "Not installed", move |c| c.install(tool))
             }
@@ -586,8 +744,20 @@ impl App {
                     c.delete_key(provider)
                 })
             }
-            None => {}
+            Some(Ask::Quit) | None => {}
         }
+    }
+
+    /// Whether the window may close now; with a run working, it asks first.
+    pub fn may_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        let working = self.run_working();
+        if working {
+            self.ask = Some(Ask::Quit);
+            self.asked += 1;
+            self.error = None;
+            cx.notify();
+        }
+        !working
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
@@ -751,7 +921,7 @@ impl App {
     }
 }
 
-fn input(
+pub(crate) fn input(
     window: &mut Window,
     cx: &mut Context<App>,
     placeholder: &'static str,
@@ -776,4 +946,42 @@ fn textarea(
     cx.subscribe(&state, |_, _, _: &InputEvent, cx| cx.notify())
         .detach();
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_on_its_way_keeps_its_question_open() {
+        let approve = Ask::Approve {
+            run: "r".into(),
+            sha: "s".into(),
+        };
+        assert!(approve.held(true));
+        assert!(!approve.held(false));
+        assert!(Ask::Reject("r".into()).held(true));
+        assert!(Ask::Cancel("r".into()).held(true));
+        // A new request dismissed while it is sent is only not opened.
+        assert!(!Ask::NewRequest.held(true));
+    }
+
+    #[test]
+    fn a_bundle_is_never_given_a_config_without_a_data_folder() {
+        let resources = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut options = Options {
+            service_dir: resources.join(".."),
+            node: Some(resources.join("Cargo.toml")),
+            config: "/c.json".into(),
+            ..Default::default()
+        };
+        let said = missing(&options, true);
+        assert!(
+            said.len() == 1 && said[0].contains("FACTORY_DATA"),
+            "{said:?}"
+        );
+        assert!(missing(&options, false).is_empty());
+        options.data_dir = "/d".into();
+        assert!(missing(&options, true).is_empty());
+    }
 }

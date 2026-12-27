@@ -18,3 +18,12 @@ Every entry names the file here, where it came from, its licence and what we cha
 | desktop/ui/assets/icons/ (all but triangle-alert.svg, plug.svg and ban.svg, which are ours) | Lucide, by way of h0x app `defaults/mods/workspace-chrome` | ISC and MIT (desktop/ui/assets/icons/LICENSE-Lucide.txt) | Copied unchanged |
 | desktop/ui/assets/fonts/Geist.ttf | Geist, vercel/geist-font, by way of h0x app `assets/fonts` | SIL OFL 1.1 (desktop/ui/assets/fonts/OFL-Geist.txt) | Copied unchanged |
 | desktop/ui/assets/fonts/JetBrainsMono-Variable.ttf | JetBrains Mono, by way of h0x app `assets/fonts` | SIL OFL 1.1 (desktop/ui/assets/fonts/OFL-JetBrainsMono.txt) | Copied unchanged |
+
+## In the Mac app, not copied into this repository
+
+`scripts/package/mac.sh` puts these into the app. Every notice that goes with them, and with the Rust standard library and crates built into the program, is written by `scripts/package/notices.mjs` into `Contents/Resources/licenses/THIRD-PARTY-NOTICES.txt`.
+
+| In the app | From | Licence | What we changed |
+|---|---|---|---|
+| Contents/Resources/node | Node.js, official macOS arm64 build from nodejs.org | MIT, and the licences of its parts (Resources/node/LICENSE) | Only `bin/node`, npm and LICENSE kept; unchanged, with its maker's signature |
+| Contents/Resources/node/lib/node_modules/npm | npm, as it comes with that build | Artistic-2.0, and the licences of the packages it brings | Unchanged |

@@ -17,7 +17,7 @@ impl App {
             Ask::NewRequest => ("New request".to_owned(), "Start", ButtonKind::Primary),
             Ask::Approve { .. } => (
                 "Approve and publish?".to_owned(),
-                "Approve this commit",
+                "Approve",
                 ButtonKind::Primary,
             ),
             Ask::Reject(_) => ("Reject".to_owned(), "Reject", ButtonKind::Danger),
@@ -31,6 +31,16 @@ impl App {
                 "Install",
                 ButtonKind::Primary,
             ),
+            Ask::Switch(_) => (
+                "Switch while a run is working?".to_owned(),
+                "Switch",
+                ButtonKind::Danger,
+            ),
+            Ask::Quit => (
+                "Quit while a run is working?".to_owned(),
+                "Quit",
+                ButtonKind::Danger,
+            ),
             Ask::DeleteKey(provider) => (
                 format!("Delete the {} key?", model::provider_name(*provider)),
                 "Delete key",
@@ -38,7 +48,8 @@ impl App {
             ),
         };
         let close = me.clone();
-        let mut dialog = Dialog::new("ask", title, true, move |_, cx| {
+        // Each question is a new box, which takes the focus.
+        let mut dialog = Dialog::new(("ask", self.asked), title, true, move |_, cx| {
             close.update(cx, |app, cx| app.dismiss(cx))
         });
         match ask {
@@ -55,16 +66,34 @@ impl App {
                 {
                     dialog = dialog.child(ErrorNote::new(warning));
                 }
+                if let Some(Ok((detail, _))) = &self.detail
+                    && detail.run.id == *run
+                    && let Some(note) = self.packages_untried(detail)
+                {
+                    dialog = dialog.child(ErrorNote::new(note));
+                }
+                let branch = match &self.detail {
+                    Some(Ok((d, _))) if d.run.id == *run => d.run.branch.clone(),
+                    _ => None,
+                };
                 dialog = dialog
-                    .child("This commit, and no other, will be published:")
-                    .child(KeyValue::new("Commit", sha.clone()).mono());
+                    .child(model::approving(branch.as_deref()))
+                    .child(KeyValue::new("Change id", sha.clone()).mono());
                 let diff = matches!(&self.detail, Some(Ok((d, diff)))
                     if d.run.id == *run && !diff.is_empty());
                 if diff && !self.seen_end.contains(sha) {
                     dialog = dialog.child("You have not scrolled to the end of the change.");
                 }
             }
-            Ask::Reject(_) => {
+            Ask::Reject(run) => {
+                if let (Some(Ok(state)), Some(Ok((detail, _)))) = (&self.state, &self.detail)
+                    && detail.run.id == *run
+                {
+                    dialog = dialog.child(model::rejecting(
+                        detail.run.tries_used,
+                        state.config.max_attempts,
+                    ));
+                }
                 dialog = dialog
                     .first_focus(self.comment.read(cx).focus_handle(cx))
                     .child(TextArea::new("Comment (required)", &self.comment));
@@ -88,6 +117,12 @@ impl App {
                         .child(KeyValue::new("Folder", install.folder.clone()).mono());
                 }
             }
+            Ask::Switch(_) | Ask::Quit => {
+                dialog = dialog.child(
+                    "Work stops. Runs that are working now are marked \"Needs attention\", \
+                     and you can retry them.",
+                );
+            }
             Ask::DeleteKey(_) => {
                 dialog = dialog.child("It is removed from this computer's key store.");
             }
@@ -95,10 +130,10 @@ impl App {
         if let Some(error) = &self.error {
             dialog = dialog.child(ErrorNote::new(error.clone()));
         }
-        let no = if matches!(ask, Ask::Cancel(_)) {
-            "Keep it"
-        } else {
-            "Cancel"
+        let no = match ask {
+            Ask::Cancel(_) => "Keep it",
+            Ask::Switch(_) | Ask::Quit => "Stay",
+            _ => "Cancel",
         };
         Some(
             dialog
@@ -106,7 +141,7 @@ impl App {
                 .action(
                     Button::new("ask-yes", yes)
                         .kind(kind)
-                        .busy(self.busy)
+                        .busy(self.busy && !matches!(ask, Ask::Quit))
                         .disabled(!self.ready(cx))
                         .on_click(on(&me, |app, _, cx| app.confirm(cx))),
                 )

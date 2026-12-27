@@ -50,6 +50,20 @@ export function tempDir(t: TestContext): string {
   return dir;
 }
 
+/** A stand-in for the user's home, with their git settings: the factory reads it, the real one is not. */
+export function userHome(t: TestContext, settings = ''): string {
+  const dir = tempDir(t);
+  writeFileSync(join(dir, '.gitconfig'), settings);
+  const { HOME, XDG_CONFIG_HOME, PATH } = process.env;
+  cleanup(t, () => {
+    Object.assign(process.env, { HOME, PATH });
+    if (XDG_CONFIG_HOME !== undefined) process.env.XDG_CONFIG_HOME = XDG_CONFIG_HOME;
+  });
+  process.env.HOME = dir;
+  delete process.env.XDG_CONFIG_HOME;
+  return dir;
+}
+
 const gitEnv = (): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[name];
@@ -113,6 +127,11 @@ export function userState(repo: string) {
     status: git(repo, '--no-optional-locks', 'status', '--porcelain'),
     files: tree(repo, ['.git']),
   };
+}
+
+/** The factory's own repository in a data folder, where copies, run branches and commits are. */
+export function ownGit(dataDir: string): string {
+  return join(dataDir, 'git', readdirSync(join(dataDir, 'git'))[0]!);
 }
 
 export const passing: CheckConfig = { name: 'pass', command: [node, '-e', '0'] };

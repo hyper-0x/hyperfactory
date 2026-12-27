@@ -8,7 +8,7 @@ import type { FactoryConfig } from '../src/contract.ts';
 import { descendants as started, end, running } from '../src/engine/descendants.ts';
 import { run } from '../src/engine/process.ts';
 import { makeFactory } from './factory.ts';
-import { atWork, cleanup, descendants, eventually, git, goodReview, human, initRepo, js, linux, mac, makeConfig, makeWorker, marker, node, processes, put, script, sh, tempDir, types, withMarker } from './helpers.ts';
+import { atWork, cleanup, descendants, eventually, git, goodReview, human, initRepo, js, linux, mac, makeConfig, makeWorker, marker, node, ownGit, processes, put, script, sh, tempDir, types, withMarker } from './helpers.ts';
 
 /** Ignores SIGTERM, and so does its child in the same group. */
 const stubborn = (word: string) => js('stubborn', `
@@ -37,7 +37,7 @@ describe('time limit and cancel', () => {
     const f = makeFactory(t, { config: { stageTimeoutMs: 3000 }, worker: makeWorker({ build: (path, _run, signal) => new Promise<void>((resolve) => signal.addEventListener('abort', () => { aborted = true; put(path, { 'late.txt': 'x' }); resolve(); })) }) });
     const run = await f.go();
     assert.deepEqual([aborted, run.state, run.headSha], [true, 'NEEDS_ATTENTION', null], run.reason ?? '');
-    assert.equal(git(f.repo, 'rev-parse', `factory/${run.id}`), run.baseSha);
+    assert.equal(git(ownGit(f.dataDir), 'rev-parse', `factory/${run.id}`), run.baseSha);
   });
 
   test('a reviewer over the time limit', async (t) => {
@@ -59,7 +59,7 @@ describe('time limit and cancel', () => {
     const after = f.get(run.id);
     assert.equal(after.state, 'CANCELLED');
     assert.equal(existsSync(after.worktreePath!), false);
-    assert.equal(git(f.repo, 'rev-parse', after.branch!), after.headSha);
+    assert.equal(git(ownGit(f.dataDir), 'rev-parse', after.branch!), after.headSha);
   });
 
   test('cancel during a build frees the place for the next run', async (t) => {
@@ -144,7 +144,8 @@ const DEATH_MS = 6000;
 
 describe('SIGKILL of the factory', () => {
   async function killed(t: TestContext, child: ReturnType<typeof startFactory>, word: string, count: number) {
-    await eventually(`${count} processes run`, 60_000, () => atWork(word).length >= count);
+    // The factory's own command line holds the word too: its setting names the check or the program.
+    await eventually(`${count} processes run`, 60_000, () => atWork(word).filter((pid) => pid !== child.pid).length >= count);
     const below = descendants(child.pid!);
     assert.ok(below.length > count, 'the children and a helper');
     child.kill('SIGKILL');

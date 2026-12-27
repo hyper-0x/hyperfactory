@@ -2,7 +2,7 @@
 // What it does wrong on purpose is named in <data folder>/fake.json. Tests drive it through /api/test.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join } from 'node:path';
 
@@ -19,7 +19,11 @@ spawn(process.execPath, ['-e', `${mode.stubborn ? stubborn : ''} setInterval(() 
 const db = read('db.json', { companies: [], agents: [], issues: [], patches: [], comments: [], runs: {}, early: 0, failWrites: false, hold: false });
 // As the real one after a restart: a run that was going is lost.
 for (const run of Object.values<any>(db.runs)) if (run.status === 'running') run.status = 'failed';
-const save = () => writeFileSync(join(dir, 'db.json'), JSON.stringify(db));
+// Whole or not at all: a stop in the middle would leave a file that the next start cannot read.
+const save = () => {
+  writeFileSync(join(dir, 'db.json.tmp'), JSON.stringify(db));
+  renameSync(join(dir, 'db.json.tmp'), join(dir, 'db.json'));
+};
 
 async function assign(input: { issueId?: string; title?: string; description?: string; to?: string | null }) {
   const agent = db.agents.at(-1);

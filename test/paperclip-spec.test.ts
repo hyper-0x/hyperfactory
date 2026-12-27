@@ -26,6 +26,7 @@ async function connect(t: TestContext) {
   const notify = (id: string) => { for (const listener of listeners) listener(id); };
   const engine = {
     subscribe: (listener: (id: string) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    unready: () => null as string | null,
     createRun(input: Parameters<Engine['createRun']>[0]) {
       const run = store.createRun(input, new Date().toISOString());
       notify(run.id);

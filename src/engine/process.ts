@@ -7,6 +7,8 @@ import { descendants, end, running } from './descendants.ts';
 import type { Process } from './descendants.ts';
 
 export const LOG_LIMIT = 8000;
+/** Far below what one string can hold, so that no output can end this process. */
+const STDOUT_LIMIT = 50_000_000;
 const KILL_AFTER_MS = 2000;
 
 export interface ProcessResult {
@@ -29,7 +31,7 @@ export interface ProcessOptions {
   /** The whole environment: nothing is inherited and `env` is ignored. */
   replaceEnv?: Record<string, string>;
   keepStdout?: boolean;
-  /** With `keepStdout`: the most characters to keep; more kills the group. */
+  /** With `keepStdout`: the most characters to keep (50 million unless said); more kills the group. */
   maxStdout?: number;
 }
 
@@ -70,7 +72,7 @@ function unwatch(pid: number): void {
 
 /** Runs a program without a shell, in its own process group. Never rejects. */
 export function run(command: string[], options: ProcessOptions): Promise<ProcessResult> {
-  const { cwd, signal, input, keepStdout, maxStdout = Infinity } = options;
+  const { cwd, signal, input, keepStdout, maxStdout = STDOUT_LIMIT } = options;
   return new Promise((resolve) => {
     let stdout = '';
     let log = '';

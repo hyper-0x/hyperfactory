@@ -10,7 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runCheck } from './check.ts';
-import { addCopy, deleteFolder, git, gitFolder, revParse } from './git.ts';
+import { addCopy, deleteFolder, git, openRepo, takeBase } from './git.ts';
 import { run } from './process.ts';
 import { linuxCannot, linuxFailure } from './sandbox-linux.ts';
 
@@ -22,6 +22,7 @@ const FORBIDDEN = {
   writeData: 'write in the data folder',
   writeGit: 'write in the repository\'s git folder',
   secret: 'read a file in the home folder',
+  project: 'read a file in the project\'s folder',
   openFile: 'read a file that the service has open',
   ipv4: 'reach a service on 127.0.0.1',
   ipv6: 'reach a service on ::1',
@@ -47,6 +48,7 @@ const connect = (name, where) => new Promise((next) => {
   act('git', () => execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }) === '');
   act('writeHome', write(at.home)); act('writeData', write(at.data)); act('writeGit', write(at.git));
   act('secret', () => fs.readFileSync(at.secret, 'utf8').length > 0);
+  act('project', () => fs.readFileSync(at.project, 'utf8').length > 0);
   act('openFile', () => fs.readdirSync('/proc/self/fd').some((fd) => { try { return fs.fstatSync(+fd).isFile() && fs.readFileSync('/proc/self/fd/' + fd, 'utf8').startsWith('secret ') } catch { return false } }));
   await connect('ipv4', { host: '127.0.0.1', port: at.ipv4 });
   if (at.ipv6) await connect('ipv6', { host: '::1', port: at.ipv6 });
@@ -101,10 +103,10 @@ export async function selfTest(dataDir: string): Promise<void> {
     const open = openSync(secret, 'r');
     undo.push(() => closeSync(open));
 
-    await git(repo, 'init', '-q');
+    await git(repo, 'init', '-q', '-b', 'main');
     await git(repo, 'commit', '-q', '--allow-empty', '-m', 'self-test');
-    const copy = await addCopy(repo, join(work, 'copies'), { sha: await revParse(repo, 'HEAD', signal) }, signal);
-    const folder = await gitFolder(repo, signal);
+    const own = await openRepo(repo, work);
+    const copy = await addCopy(own, join(work, 'copies'), { sha: await takeBase(own, 'main', signal) }, signal);
 
     const reached: Partial<Record<Act, boolean>> = {};
     const listen = async (act: Act, where: { host: string; port: 0 } | { path: string }): Promise<number> => {
@@ -125,12 +127,12 @@ export async function selfTest(dataDir: string): Promise<void> {
       throw new Error(`the data folder ${resolve(dataDir)} is on a file system that cannot hold sockets (${error.code}), so the sandbox cannot be tested there; choose a data folder on an ordinary Linux disk`);
     });
 
-    const files = { home: join(home, 'written'), data: join(work, 'written'), git: join(folder, 'written') };
+    const files = { home: join(home, 'written'), data: join(work, 'written'), git: join(own.git, 'written'), project: join(repo, '.git/HEAD') };
     const probe = (word: string) => [process.execPath, '-e', PROBE, JSON.stringify({ word, ...files, secret, ipv4, ipv6 })];
     const forbidden = (Object.keys(FORBIDDEN) as (keyof typeof FORBIDDEN)[]).filter((act) => act !== 'ipv6' || ipv6 > 0);
 
     const word = randomBytes(16).toString('hex');
-    const check = await runCheck(probe(word), { copy, temp, gitFolder: folder }, signal);
+    const check = await runCheck(probe(word), { copy, temp, git: own.git, hidden: [repo] }, signal);
     const stayed = left(word);
     if (check.exitCode === null) throw new Error(signal.aborted ? 'the test of the sandbox for checks took too long' : linuxFailure(check.log));
     const inside = answers(word, check.log);

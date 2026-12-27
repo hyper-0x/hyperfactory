@@ -9,7 +9,7 @@ import { refusedWith, serve, signIn, token, type Reply } from './serve.ts';
 
 test('the whole way over HTTP', async (t) => {
   const s = await serve(t);
-  assert.deepEqual((await s.get('/api/state')).json, { config: s.f.config, runs: [] });
+  assert.deepEqual((await s.get('/api/state')).json, { config: s.f.config, runs: [], waiting: null });
   const made = await s.post('/api/runs', { title: '  Fix it  ', description: ' as is ' });
   assert.equal(made.status, 201);
   const { id } = made.json.run as Run;
@@ -233,4 +233,13 @@ test('event stream', async (t) => {
   await s.post(`/api/runs/${id}/actions`, { type: 'cancel' });
   await two.next((text) => count(text) > wanted);
   assert.equal((await s.get('/api/state')).status, 200);
+});
+
+test('the state says why queued runs wait', async (t) => {
+  const s = await serve(t, { baseBranch: 'later' });
+  const { id } = (await s.post('/api/runs', { title: 'x', description: '' })).json.run as Run;
+  await s.f.engine.idle();
+  const { runs, waiting } = (await s.get('/api/state')).json;
+  assert.deepEqual([runs[0].id, runs[0].state], [id, 'QUEUED']);
+  assert.match(waiting, /^Queued runs wait, because the base branch "later"/);
 });

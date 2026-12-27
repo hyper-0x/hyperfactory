@@ -6,7 +6,7 @@ mod service;
 mod types;
 
 pub use http::{Change, Client, Events};
-pub use service::{Options, Service};
+pub use service::{Options, Service, bundle_resources, project};
 pub use types::*;
 
 #[derive(Debug, Clone, PartialEq)]

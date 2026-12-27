@@ -1,5 +1,5 @@
-import { mkdirSync, mkdtempSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseReview } from '../core/guards.ts';
 import { transition } from '../core/machine.ts';
@@ -7,7 +7,9 @@ import { ACTIVE_STATES, TERMINAL_STATES } from '../contract.ts';
 import type { Actor, CheckResult, Engine, FactoryConfig, HumanAction, PinnedWorker, Run, RunEvent, Store, TransitionResult, Worker } from '../contract.ts';
 import { runCheck } from './check.ts';
 import { createGate } from './gate.ts';
-import { addCopy, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, gitFolder, headSha as readHead, removeCopy, removeRunFolder, revParse } from './git.ts';
+import { canStart, checkFolder, copyCheckFolders } from './prepare.ts';
+import { addCopy, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, headSha as readHead, ignored, openRepo, publish, removeCopy, removeRunFolder, revParse, takeBase, takeIn } from './git.ts';
+import type { Repo } from './git.ts';
 import { LOG_LIMIT } from './process.ts';
 
 const SYSTEM: Actor = { kind: 'system', name: 'engine' };
@@ -15,17 +17,33 @@ const SYSTEM: Actor = { kind: 'system', name: 'engine' };
 const ABORT_GRACE_MS = 5000;
 const REVIEW_OUTPUT_LIMIT = 1_000_000;
 const REASON_LIMIT = 2000;
+/** How long queued runs wait before a project that could not be read is tried again. */
+const RETRY_MS = 30_000;
 
 interface Job {
   /** The running stage's controller. */
   abort: AbortController;
 }
 
-export function createEngine(options: { store: Store; config: FactoryConfig; worker: Worker; dataDir: string }): Engine {
-  const { store, config, worker } = options;
+export function createEngine(options: { store: Store; config: FactoryConfig; worker: Worker; dataDir: string; retryMs?: number }): Engine {
+  const { store, config, worker, retryMs = RETRY_MS } = options;
   const worktrees = join(resolve(options.dataDir), 'worktrees');
   const temps = join(resolve(options.dataDir), 'tmp');
-  const repo = config.repoPath;
+  // Our own repository for the project, made once a start.
+  let opened: Promise<Repo> | undefined;
+  const ownRepo = (): Promise<Repo> =>
+    (opened ??= openRepo(config.repoPath, options.dataDir).catch((error) => {
+      opened = undefined;
+      throw error;
+    }));
+  let halt = new AbortController();
+  /** What a run works on, in our repository: see `takeIn`. */
+  async function fetched(run: Run, signal: AbortSignal): Promise<void> {
+    const { baseSha, branch, headSha } = run;
+    if (baseSha && branch) await takeIn(await ownRepo(), { branch, baseSha, headSha }, signal);
+  }
+  /** The fetch that queued runs wait for. */
+  let queue = new AbortController();
   const jobs = new Map<string, Job>();
   const pending = new Set<Promise<unknown>>();
   const listeners = new Set<(runId: string) => void>();
@@ -33,6 +51,10 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
   let pumping = false;
   let pumpAgain = false;
   const enter = createGate();
+  /** Why queued runs cannot start, and the next try. */
+  let unread: string | null = null;
+  let again: NodeJS.Timeout | undefined;
+  const firstQueued = () => store.listRuns().findLast((r) => r.state === 'QUEUED');
 
   const now = () => new Date().toISOString();
 
@@ -62,11 +84,20 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
   async function cleanup(run: Run): Promise<void> {
     if (!TERMINAL_STATES.includes(run.state) || !run.worktreePath) return;
     try {
-      await removeRunFolder(repo, run.worktreePath);
+      await removeRunFolder(await ownRepo(), run.worktreePath);
       await deleteFolder(join(temps, run.id));
     } catch (error) {
       console.error('factory engine:', error);
     }
+  }
+
+  function wait(why: string | null, ms = retryMs): void {
+    clearTimeout(again);
+    if (why !== null) again = setTimeout(pump, ms);
+    if (why === unread) return;
+    unread = why;
+    const run = firstQueued();
+    if (run) notify(run.id);
   }
 
   /** Starts queued runs while there are free slots. Only one fill runs at a time. */
@@ -93,7 +124,26 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
 
   async function fill(): Promise<void> {
     while (running && store.listRuns().some((r) => r.state === 'QUEUED')) {
-      const baseSha = await revParse(repo, `refs/heads/${config.baseBranch}`);
+      const unready = worker.unready?.();
+      // Asking costs nothing, so it is soon asked again: a person has just been told what to choose.
+      if (unready) return wait(`Queued runs wait: ${unready}`, Math.min(retryMs, 2000));
+      queue = new AbortController();
+      const wanted = AbortSignal.any([halt.signal, queue.signal]);
+      // A fetch that fails is made again by the run's first stage, which then says why.
+      let baseSha: string;
+      try {
+        baseSha = await takeBase(await ownRepo(), config.baseBranch, wanted).catch(() =>
+          revParse(config.repoPath, `refs/heads/${config.baseBranch}`),
+        );
+      } catch (error) {
+        const what = existsSync(config.repoPath) ? `the base branch "${config.baseBranch}" of the project cannot be read` : 'the folder of the project is not there';
+        const why = `Queued runs wait, because ${what}; the factory tries again by itself.`;
+        // Said once, not at every try.
+        if (why !== unread) console.error('factory engine:', error);
+        if (running) wait(why);
+        return;
+      }
+      if (running) wait(null);
       // No await from here to apply, so the slot count cannot go stale.
       const runs = store.listRuns();
       if (!running || runs.filter((r) => ACTIVE_STATES.includes(r.state)).length >= config.maxActiveRuns) return;
@@ -145,6 +195,11 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     let event: RunEvent | undefined;
     let failure: string | undefined;
     try {
+      // Said once, not found out by one build after the other.
+      const unready = run.state === 'BUILDING' || run.state === 'REVIEWING' ? worker.unready?.() : null;
+      if (unready) throw new Error(unready);
+      // Before the stage's time starts: it has its own, much longer.
+      await fetched(run, signal);
       // Taken once: what is waited for is what runs.
       const pinned = run.state === 'BUILDING' || run.state === 'REVIEWING' ? worker.pin() : undefined;
       const commands = run.state === 'CHECKING' || pinned?.runsCommands;
@@ -188,19 +243,59 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     }
   }
 
+  /** What no check may read: the project and, for a linked worktree, the checkout whose git folder it shares. */
+  const hidden = async () => {
+    const { common } = await ownRepo();
+    return [config.repoPath, basename(common) === '.git' ? dirname(common) : common];
+  };
+
+  /** Fails, before a build is spent, where the checks could not run at all. */
+  async function assertChecksCanRun(run: Run, signal: AbortSignal): Promise<void> {
+    const repo = await ownRepo();
+    const folders = config.checkFolders ?? [];
+    for (const folder of folders) checkFolder(config.repoPath, folder);
+    if (folders.length) {
+      // A copy of the base of its own: the build's copy stays as the commit left it.
+      const base = await addCopy(repo, run.worktreePath!, { sha: run.baseSha! }, signal);
+      try {
+        for (const folder of folders) {
+          if (!(await ignored(repo, base, folder, signal))) {
+            throw new Error(`the check folder ${folder} is not ignored by git in the version this run started from: add it to .gitignore, commit that on the branch "${config.baseBranch}", then start a new run`);
+          }
+        }
+        // Once, before the first build: whether they can be copied at all.
+        if (!run.headSha) await copyCheckFolders(config.repoPath, folders, base, signal, await hidden());
+      } finally {
+        await removeCopy(repo, base);
+      }
+    }
+    for (const { command } of config.checks) {
+      const program = command[0]!;
+      if (await canStart(config.repoPath, run.baseSha!, program, folders, repo.git)) continue;
+      const script = program.includes('/') && !isAbsolute(program);
+      throw new Error(
+        `the check "${command.join(' ')}" cannot start: there is no program ${program}` +
+          (script ? `; it must be an executable file in the base branch "${config.baseBranch}": commit it there, then start a new run` : ''),
+      );
+    }
+  }
+
   async function stage(run: Run, pinned: PinnedWorker | undefined, signal: AbortSignal): Promise<RunEvent> {
     const { state, attempt, baseSha, branch, worktreePath } = run;
     if (!baseSha || !branch || !worktreePath) throw new Error('run has no worktree');
 
+    const repo = await ownRepo();
     if (state === 'PUBLISHING') {
-      const sha = await revParse(repo, `refs/heads/${branch}`, signal);
-      if (sha !== run.approvedSha) throw new Error(`${branch} no longer points at the approved commit`);
+      const sha = run.approvedSha;
+      if (!sha) throw new Error('run has no approved commit');
+      await publish(repo, { branch, baseSha, sha }, signal);
       return { type: 'published', actor: SYSTEM, sha, ref: `refs/heads/${branch}` };
     }
 
     if (state === 'BUILDING') {
       const copy = await addCopy(repo, worktreePath, { branch, baseSha }, signal);
       try {
+        await assertChecksCanRun(run, signal);
         signal.throwIfAborted();
         const result = await pinned!.build({ run, worktreePath: copy }, signal);
         signal.throwIfAborted();
@@ -248,9 +343,10 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
   }
 
   async function runChecks(runId: string, runFolder: string, sha: string, signal: AbortSignal): Promise<CheckResult[]> {
-    const folder = await gitFolder(repo, signal);
     const results: CheckResult[] = [];
+    const repo = await ownRepo();
     const runTemp = join(temps, runId);
+    const closed = await hidden();
     for (const check of config.checks) {
       signal.throwIfAborted();
       // Its own copy and temporary folder: a check, or a process that outlives it, changes nothing for the next.
@@ -259,8 +355,9 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       try {
         mkdirSync(runTemp, { recursive: true });
         temp = mkdtempSync(join(runTemp, 'check-'));
+        await copyCheckFolders(config.repoPath, config.checkFolders ?? [], copy, signal, closed);
         const startedAt = Date.now();
-        const { exitCode, log } = await runCheck(check.command, { copy, temp, gitFolder: folder }, signal);
+        const { exitCode, log } = await runCheck(check.command, { copy, temp, git: repo.git, hidden: closed }, signal);
         results.push({ name: check.name, exitCode, durationMs: Date.now() - startedAt, log });
       } finally {
         await removeCopy(repo, copy);
@@ -280,6 +377,11 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
         apply(run.id, { type: 'failed', actor: SYSTEM, attempt: run.attempt, reason: 'interrupted by a restart' });
       }
       running = true;
+      opened = undefined;
+      halt = new AbortController();
+      const repo = await ownRepo();
+      // Runs from before still have their branch and commits in the project only.
+      for (const run of runs) if (!TERMINAL_STATES.includes(run.state) && run.headSha) track(fetched(run, halt.signal).catch((error) => console.error('factory engine:', error)));
       for (const run of runs) await cleanup(run);
       mkdirSync(worktrees, { recursive: true });
       await forgetLostCopies(repo, worktrees).catch((error) => console.error('factory: could not tidy git worktrees:', error));
@@ -288,6 +390,8 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
 
     async stop() {
       running = false;
+      clearTimeout(again);
+      halt.abort();
       for (const job of jobs.values()) job.abort.abort('stop');
       while (pending.size) await Promise.all(pending);
     },
@@ -305,6 +409,7 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
       if (!result.ok) return result;
       const job = jobs.get(runId);
       if (action.type === 'cancel') job?.abort.abort('cancel');
+      if (action.type === 'cancel' && !store.listRuns().some((r) => r.state === 'QUEUED')) queue.abort();
       // A running job removes the worktree itself, once its children are gone.
       if (!job && TERMINAL_STATES.includes(result.run.state)) {
         const removal = cleanup(result.run);
@@ -319,9 +424,14 @@ export function createEngine(options: { store: Store; config: FactoryConfig; wor
     async diff(runId) {
       const run = store.getRun(runId);
       if (!run?.baseSha || !run.headSha) return '';
-      const { text, cut } = await diff(repo, run.baseSha, run.headSha);
+      await fetched(run, halt.signal);
+      const { text, cut } = await diff(await ownRepo(), run.baseSha, run.headSha);
       return cut ? `${text}\n[diff cut: only the first ${DIFF_LIMIT} characters are shown]` : text;
     },
+
+    unready: () => worker.unready?.() ?? null,
+
+    waiting: () => (firstQueued() ? unread : null),
 
     subscribe(listener) {
       listeners.add(listener);

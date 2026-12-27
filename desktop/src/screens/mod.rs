@@ -2,13 +2,14 @@
 
 mod connections;
 mod dialogs;
+mod project;
 mod run;
 mod runs;
 mod settings;
 
 use factory_ui::{
     Button, ButtonKind, EmptyState, ErrorNote, IconName, PageHeader, ScrollArea, Sidebar, Spinner,
-    h_flex,
+    brand, h_flex,
     theme::{self},
     tokens::{self, Type as _},
     v_flex,
@@ -18,7 +19,10 @@ use gpui::{
     Window, div,
 };
 
-use crate::app::{App, Link, Screen};
+use crate::{
+    app::{App, Link, Screen},
+    model,
+};
 
 /// A button handler that does `act` to the app.
 fn on(
@@ -76,29 +80,34 @@ impl App {
         let header = PageHeader::new(title);
         match &self.link {
             Link::Up(_) => None,
-            Link::Starting => Some(loading(header, "Starting the service")),
+            Link::NoProject | Link::Gone(_) => Some(self.without_project(header, cx)),
+            Link::Starting => Some(loading(header, "Getting ready")),
             Link::Missing(missing) => Some(whole(
                 header,
                 EmptyState::new(
                     IconName::Alert,
-                    "The factory is not set up",
+                    format!("{} is not set up", brand::NAME),
                     missing.join("\n"),
                 ),
             )),
             Link::Down(why) => {
+                let (said, why) = model::stopped(why);
                 let again = Button::new("start-again", "Start again")
                     .kind(ButtonKind::Primary)
-                    .on_click(on(&cx.entity(), |app, _, cx| app.start(cx)));
-                Some(page(
-                    "stopped",
-                    header,
-                    vec![
-                        ErrorNote::new("The service is not running.")
-                            .action(again)
-                            .into_any_element(),
-                        factory_ui::CodeBlock::new("why", why.clone()).into_any_element(),
-                    ],
-                ))
+                    .on_click(on(&cx.entity(), |app, window, cx| {
+                        // A project is looked at first, for a way on if it no
+                        // longer fits its setup.
+                        match app.project.as_ref().map(|p| p.folder.clone()) {
+                            Some(folder) => app.look(folder, false, window, cx),
+                            None => app.start(cx),
+                        }
+                    }));
+                let mut body = vec![ErrorNote::new(said).action(again).into_any_element()];
+                body.extend(why.map(|why| {
+                    factory_ui::CodeBlock::new("why", why.to_owned()).into_any_element()
+                }));
+                body.extend(self.refusal(cx));
+                Some(page("stopped", header, body))
             }
         }
     }
@@ -135,15 +144,23 @@ impl Render for App {
                 "nav-settings",
                 "Settings",
                 IconName::Settings,
-                matches!(self.screen, Screen::Settings | Screen::Licences),
+                matches!(
+                    self.screen,
+                    Screen::Settings | Screen::Licences | Screen::Project
+                ),
                 entry(Screen::Settings),
             );
+        let none = matches!(self.link, Link::NoProject | Link::Gone(_));
+        // With no project there is nothing for a sidebar to lead to.
+        let alone = none && matches!(self.screen, Screen::Runs | Screen::Project);
         let body = match self.screen.clone() {
+            Screen::Runs if none => self.welcome(cx),
             Screen::Runs => self.runs(cx),
             Screen::Run(id) => self.run(&id, cx),
             Screen::Connections => self.connections_screen(cx),
             Screen::Settings => self.settings(cx),
             Screen::Licences => self.licences(cx),
+            Screen::Project => self.project_form(cx),
         };
         h_flex()
             .size_full()
@@ -152,7 +169,7 @@ impl Render for App {
             .text_color(c.foreground)
             .font_family(tokens::FONT_UI)
             .body()
-            .child(sidebar)
+            .children((!alone).then_some(sidebar))
             .child(div().flex_1().h_full().min_w_0().child(body))
             .children(self.dialog(cx))
     }

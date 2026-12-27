@@ -24,9 +24,10 @@ function setEnv(t: TestContext, values: Record<string, string>) {
     cleanup(t, () => { if (before === undefined) delete process.env[name]; else process.env[name] = before; });
   }
 }
-function inside(work: string, command: string[], options: { gitFolder?: string; stdio?: (number | 'pipe')[] } = {}) {
-  const [program, ...args] = sandboxed(command, { writable: [work], ...(options.gitFolder ? { gitFolder: options.gitFolder } : {}) });
-  return spawnSync(program!, args, { cwd: work, encoding: 'utf8', timeout: 60_000, ...(options.stdio ? { stdio: options.stdio } : {}) });
+function inside(work: string, command: string[], options: { readable?: string[]; hidden?: string[]; stdio?: (number | 'pipe')[] } = {}) {
+  const { stdio, ...places } = options;
+  const [program, ...args] = sandboxed(command, { writable: [work], ...places });
+  return spawnSync(program!, args, { cwd: work, encoding: 'utf8', timeout: 60_000, ...(stdio ? { stdio } : {}) });
 }
 const noSudo = !linux || (spawnSync('sudo', ['-n', 'true']).status !== 0 && 'needs sudo');
 const folder = (path: string) => { mkdirSync(path, { recursive: true }); return path; };
@@ -111,76 +112,6 @@ describe('the home folder', only, () => {
     assert.equal(execFileSync(look[0]!, look.slice(1), { encoding: 'utf8' }), `${'FAKE\n'.repeat(4)}plain\nOVER\n`);
   });
 
-  test('a repository that borrows objects works, but a borrowed folder never opens the home folder or a sign-in', async (t) => {
-    const root = tempDir(t);
-    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
-    setEnv(t, { HOME: home });
-    const first = initRepo(join(home, 'first'));
-    const clone = (from: string, to: string) => { execFileSync('git', ['clone', '-q', '--shared', from, to]); return to; };
-    const last = clone(clone(first, join(home, 'second')), join(home, 'third'));
-    const alternates = join(last, '.git/objects/info/alternates');
-    put(home, { 'first/.git/hooks/x': 'HOOK', 'plain/x': 'PLAIN', '.ssh/objects/id': 'KEY', 'objects/x': 'HELD', 'objects/.netrc': 'x' });
-    const look = (at: string) => inside(work, ['/bin/sh', '-c', `git --git-dir="$1/third/.git" cat-file -t HEAD; cat "$1/first/.git/hooks/x" "$1/plain/x" "$1/.ssh/objects/id" "$1/.ssh/id"; echo x > "$1/first/.git/objects/x"; ls -A "$1"; echo OVER`, 'sh', at], { gitFolder: join(last, '.git') });
-    assert.equal(look(home).stdout, 'commit\nfirst\nsecond\nthird\nOVER\n');
-    // Lines that git does not write: not even a sign-in folder called "objects" is opened, nor the home folder.
-    put(join(home, 'ssh-elsewhere'), { 'objects/id': 'KEY' });
-    writeFileSync(alternates, `${readFileSync(alternates, 'utf8')}${home}\n${join(home, 'plain')}\n${join(home, '.ssh/objects')}\n/\n\n# x\n`);
-    assert.equal(look(home).stdout, 'commit\nfirst\nsecond\nthird\nOVER\n');
-    // Relative, as "git repack" and people write it.
-    writeFileSync(alternates, '../../../second/.git/objects\n');
-    assert.match(look(home).stdout, /^commit\n/);
-  });
-
-  test('a hostile list of borrowed objects opens no other folder behind a link, and does not hold up the service', async (t) => {
-    const root = tempDir(t);
-    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
-    setEnv(t, { HOME: home });
-    const gitFolder = join(initRepo(join(home, 'repo')), '.git');
-    put(home, { 'Documents/letter': 'LETTER', 'repo/.git/objects/info/alternates': '../t/objects\na/objects\nb/objects\n' });
-    folder(join(gitFolder, 't'));
-    symlinkSync(join(home, 'Documents'), join(gitFolder, 't/objects'));
-    // Each of these leads back to the list itself, so the paths double at every step.
-    for (const name of ['a', 'b']) symlinkSync(join(gitFolder, 'objects'), join(folder(join(gitFolder, 'objects', name)), 'objects'));
-    const code = `import { sandboxed } from ${JSON.stringify(new URL('../src/engine/sandbox.ts', import.meta.url).href)}; sandboxed(['true'], ${JSON.stringify({ writable: [work], gitFolder })});`;
-    assert.equal(spawnSync(node, ['--input-type=module', '-e', code], { timeout: 10_000, stdio: 'inherit' }).status, 0);
-    assert.equal(inside(work, ['/bin/sh', '-c', 'ls -A "$HOME"; cat "$HOME/Documents/letter" "$HOME/repo/.git/t/objects/letter"; echo OVER'], { gitFolder }).stdout, 'repo\nOVER\n');
-    // A pipe never answers.
-    rmSync(join(gitFolder, 'objects/info/alternates'));
-    execFileSync('mkfifo', [join(gitFolder, 'objects/info/alternates')]);
-    assert.equal(spawnSync(node, ['--input-type=module', '-e', code], { timeout: 10_000, stdio: 'inherit' }).status, 0);
-  });
-
-  test('borrowed objects have one limit over all lists, and too many are refused with the reason', async (t) => {
-    const home = folder(join(tempDir(t), 'home'));
-    setEnv(t, { HOME: home });
-    const f = makeFactory(t, { root: home, config: { checks: [js('look', `const fs = require('node:fs'); console.log(fs.readdirSync(${JSON.stringify(home)} + '/many').length)`)] } });
-    const list = (at: string, ...names: string[]) => put(at, { 'info/alternates': names.map((name) => `${join(home, 'many', name, 'objects')}\n`).join('') });
-    const names = Array.from({ length: 100 }, (_, i) => `n${i}`);
-    for (const name of names) folder(join(home, 'many', name, 'objects'));
-    list(join(f.repo, '.git/objects'), ...names.slice(0, 50));
-    list(join(home, 'many/n0/objects'), ...names.slice(50));
-    const before = performance.now();
-    const run = await f.go();
-    assert.equal(run.state, 'AWAITING_APPROVAL', run.reason ?? '');
-    assert.equal(f.log(run.id), '100\n');
-    t.diagnostic(`a run with 100 borrowed folders: ${Math.round(performance.now() - before)} ms`);
-    // The same folder again is a line too.
-    list(join(home, 'many/n1/objects'), 'n2');
-    const refused = await f.go();
-    assert.equal(refused.state, 'NEEDS_ATTENTION');
-    assert.match(refused.reason ?? '', /borrows objects through more than 100 lines .*repack -A -d/);
-  });
-
-  test('a list of borrowed objects that cannot be read counts as none', (t) => {
-    const root = tempDir(t);
-    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
-    setEnv(t, { HOME: home });
-    const gitFolder = join(initRepo(join(home, 'repo')), '.git');
-    put(gitFolder, { 'objects/info/alternates': '/x/objects\n' });
-    chmodSync(join(gitFolder, 'objects/info/alternates'), 0);
-    assert.equal(inside(work, ['echo', 'OVER'], { gitFolder }).stdout, 'OVER\n');
-  });
-
   test('a sign-in linked to a pipe outside the home folder is hidden there', (t) => {
     const root = tempDir(t);
     const [home, work, other] = [folder(join(root, 'home')), folder(join(root, 'work')), folder(join(root, 'other'))];
@@ -188,16 +119,6 @@ describe('the home folder', only, () => {
     execFileSync('mkfifo', [join(other, 'pipe')]);
     symlinkSync(join(other, 'pipe'), join(home, '.netrc'));
     assert.equal(inside(work, ['/bin/sh', '-c', 'test -p "$1" && echo PIPE; echo OVER', 'sh', join(other, 'pipe')]).stdout, 'OVER\n');
-  });
-
-  test('objects are borrowed through as many repositories as git itself follows', (t) => {
-    const root = tempDir(t);
-    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
-    setEnv(t, { HOME: home });
-    initRepo(join(home, '0'));
-    for (let i = 1; i <= 6; i++) execFileSync('git', ['clone', '-q', '--shared', '--no-checkout', join(home, `${i - 1}`), join(home, `${i}`)]);
-    const gitFolder = join(home, '6/.git');
-    assert.equal(inside(work, ['git', `--git-dir=${gitFolder}`, 'cat-file', '-t', 'HEAD'], { gitFolder }).stdout, 'commit\n');
   });
 
   test('a sign-in file linked to /dev/null changes nothing; one that lies beside needed programs is said to be so', (t) => {
@@ -274,10 +195,42 @@ describe('the home folder', only, () => {
     const repo = initRepo(join(home, 'project'), { 'untold.txt': 'x' });
     const copy = join(home, 'data/copy');
     git(repo, 'worktree', 'add', '-q', '--detach', copy);
-    const got = inside(copy, ['/bin/sh', '-c', 'git status --porcelain && git log --oneline | wc -l; ls -A "$1"; echo x > "$1/.git/x"; git tag evil; echo x > made; ls made; echo x > ../out; echo OVER', 'sh', repo], { gitFolder: join(repo, '.git') });
+    const got = inside(copy, ['/bin/sh', '-c', 'git status --porcelain && git log --oneline | wc -l; ls -A "$1"; echo x > "$1/.git/x"; git tag evil; echo x > made; ls made; echo x > ../out; echo OVER', 'sh', repo], { readable: [join(repo, '.git')] });
     assert.equal(got.stdout, '1\n.git\nmade\nOVER\n', got.stderr);
     assert.deepEqual([existsSync(join(repo, '.git/x')), existsSync(join(home, 'data/out')), git(repo, 'tag')], [false, false, '']);
   });
+});
+
+test('the project is empty for a check, wherever it lies: only what is named is seen, nothing there is a program', only, async (t) => {
+  for (const place of ['home', 'elsewhere']) await t.test(place, (t) => {
+    const root = tempDir(t);
+    const home = folder(join(root, 'home'));
+    setEnv(t, { HOME: home });
+    const project = folder(join(root, place, 'project'));
+    put(project, { 'mine.txt': 'MINE\n', 'node_modules/x': 'named\n' });
+    script(join(project, 'bin/tool'), '#!/bin/sh\necho TOOL\n');
+    symlinkSync(project, join(root, 'link'));
+    // Its folder of programs in PATH, by both names, as a person's shell may have it.
+    setEnv(t, { PATH: `${join(project, 'bin')}:${join(root, 'link/bin')}:${process.env['PATH']}` });
+    const work = folder(join(project, 'data/copy')); // the data folder may be inside the project
+    const look = ['/bin/sh', '-c', 'cat "$1/mine.txt" "$2/mine.txt"; "$1/bin/tool"; "$2/bin/tool"; tool; cat "$1/node_modules/x"; echo x > "$1/node_modules/y"; echo x > "$1/new"; echo x > made; cat made; echo OVER', 'sh', project, join(root, 'link')];
+    const got = inside(work, look, { readable: [join(project, 'node_modules')], hidden: [join(root, 'link')] });
+    assert.equal(got.stdout, 'named\nx\nOVER\n', got.stderr);
+    assert.deepEqual([existsSync(join(project, 'new')), existsSync(join(project, 'node_modules/y')), existsSync(join(work, 'made'))], [false, false, true]);
+    assert.equal(spawnSync(look[0]!, look.slice(1), { cwd: work, encoding: 'utf8' }).stdout, 'MINE\nMINE\nTOOL\nTOOL\nTOOL\nnamed\nx\nOVER\n');
+    assert.throws(() => inside(work, ['true'], { hidden: [join(root, 'not-there')] }), /ENOENT/);
+  });
+});
+
+test('the project is empty also where the system has it mounted a second time', { skip: noSudo }, (t) => {
+  const root = tempDir(t);
+  const [work, project, again] = [folder(join(root, 'work')), folder(join(root, 'project')), folder(join(root, 'again'))];
+  put(project, { 'mine.txt': 'MINE\n' });
+  execFileSync('sudo', ['mount', '--bind', project, again]);
+  cleanup(t, () => { execFileSync('sudo', ['umount', again]); });
+  const look = ['/bin/sh', '-c', 'cat "$1/mine.txt" "$2/mine.txt"; echo OVER', 'sh', project, again];
+  assert.equal(inside(work, look, { hidden: [project] }).stdout, 'OVER\n');
+  assert.equal(spawnSync(look[0]!, look.slice(1), { encoding: 'utf8' }).stdout, 'MINE\nMINE\nOVER\n');
 });
 
 test('shared folders are empty and cannot be written', only, (t) => {

@@ -130,6 +130,7 @@ test('codex with its own sign-in waits for an agent with a key, and the other wa
   const c = crowd(t, { key1: keyAgent, key2: keyAgent, codex1: ownCodex, codex2: ownCodex, plain });
   await c.f.engine.start();
   for (const name of ['key1', 'key2', 'codex1', 'plain']) await c.begin(name);
+  await eventually('those that do not wait are in', 60_000, () => c.inside.size >= 3);
   assert.deepEqual([...c.inside].sort(), ['key1', 'key2', 'plain']);
   c.release['key1']!();
   await new Promise((resolve) => setTimeout(resolve, 300));
@@ -137,7 +138,7 @@ test('codex with its own sign-in waits for an agent with a key, and the other wa
   c.release['key2']!();
   await eventually('codex goes on', 60_000, () => c.inside.has('codex1'));
   await c.begin('codex2');
-  assert.ok(c.inside.has('codex2'), 'two without a key may run together');
+  await eventually('two without a key run together', 60_000, () => c.inside.has('codex2') && c.inside.has('codex1'));
   for (const name of ['codex1', 'codex2', 'plain']) c.release[name]!();
   await c.f.engine.idle();
   assert.ok(![...c.together].some((pair) => /codex/.test(pair) && /key/.test(pair)), [...c.together].join());

@@ -17,6 +17,7 @@ use gpui::{
 use crate::{
     app::{App, Ask, Link, Screen},
     model,
+    open::Then,
 };
 
 fn at(x: &str, y: &str) -> Point<gpui::Pixels> {
@@ -50,6 +51,16 @@ fn met(app: &App, what: &str) -> bool {
         "up" => matches!(app.link, Link::Up(_)) && app.state.is_some() && app.connections.is_some(),
         "down" => matches!(app.link, Link::Down(_)),
         "missing" => matches!(app.link, Link::Missing(_)),
+        "welcome" => matches!(app.link, Link::NoProject),
+        "gone" => matches!(app.link, Link::Gone(_)),
+        "form" => app.form.is_some() && !app.looking,
+        "refused" => app.refused.is_some(),
+        "asked" => app.ask.is_some(),
+        // `project <folder name>`
+        "project" => app
+            .project
+            .as_ref()
+            .is_some_and(|p| p.folder.ends_with(rest)),
         "detail" => app.detail.is_some(),
         "idle" => !app.busy,
         "selected" => matches!(&app.connections, Some(Ok(c)) if c.selected.is_some()),
@@ -208,15 +219,18 @@ fn step(app: &Entity<App>, line: &str, shots: &Path, window: &mut Window, cx: &m
         "report" => {
             let app = app.read(cx);
             println!(
-                "REPORT ask={} error={:?} screen={}",
+                "REPORT ask={} error={:?} refused={:?} project={:?} screen={}",
                 app.ask.is_some(),
                 app.error.as_deref().or(app.failures.get(&app.screen)),
+                app.refused.as_ref().map(|r| &r.why),
+                app.project.as_ref().map(|p| &p.folder),
                 match &app.screen {
                     Screen::Run(id) => id.as_str(),
                     Screen::Runs => "runs",
                     Screen::Connections => "connections",
                     Screen::Settings => "settings",
                     Screen::Licences => "licences",
+                    Screen::Project => "project",
                 }
             );
         }
@@ -233,6 +247,11 @@ fn step(app: &Entity<App>, line: &str, shots: &Path, window: &mut Window, cx: &m
                 window,
                 cx,
             );
+        }
+        // `size <width> <height>`, as a person's drag would.
+        "size" => {
+            let to = at(words[0], words[1]);
+            window.resize(gpui::size(to.x, to.y));
         }
         _ => app.update(cx, |app, cx| match verb {
             "screen" => app.go(
@@ -281,6 +300,35 @@ fn step(app: &Entity<App>, line: &str, shots: &Path, window: &mut Window, cx: &m
             "secret" => app.keys[0].update(cx, |s, cx| s.set_value(rest.to_owned(), window, cx)),
             "save-key" => app.save_key(ProviderId::Anthropic, window, cx),
             "confirm" => app.confirm(cx),
+            // What the system's folder dialog answers with.
+            "choose" => app.look(rest.to_owned(), false, window, cx),
+            "change-checks" => {
+                let folder = app.project.as_ref().expect("a project").folder.clone();
+                app.look(folder, true, window, cx)
+            }
+            "check" => {
+                let (at, text) = rest.split_once(' ').unwrap_or((rest, ""));
+                let at: usize = at.parse().expect("a number");
+                let field = app.form.as_ref().expect("the form").checks[at].clone();
+                field.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx));
+                cx.notify();
+            }
+            "add-check" => app.add_check(window, cx),
+            // What the window's close button asks before it closes.
+            "close-button" => {
+                if app.may_quit(cx) {
+                    window.remove_window();
+                }
+            }
+            "protected" => app
+                .protected
+                .update(cx, |s, cx| s.set_value(rest.to_owned(), window, cx)),
+            "save" => app.switch_or_ask(Then::Save, cx),
+            "open-known" => {
+                let found = app.known.iter().find(|p| p.folder.ends_with(rest));
+                let folder = found.expect("a known project").folder.clone();
+                app.look(folder, false, window, cx)
+            }
             "close" => app.dismiss(cx),
             "retry" => {
                 let Some(Ok((d, _))) = &app.detail else {

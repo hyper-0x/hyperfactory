@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import type { Run, StoredEvent } from '../src/contract.ts';
 import { runCheck } from '../src/engine/check.ts';
-import { addCopy, gitFolder, revParse } from '../src/engine/git.ts';
+import { addCopy, openRepo, takeBase } from '../src/engine/git.ts';
 import { run } from '../src/engine/process.ts';
 import { makeFactory } from './factory.ts';
 import { atWork, cleanup, eventually, git, human, initRepo, js, linux, makeConfig, marker, node, put, sh, tempDir, userState, victimIn, withMarker } from './helpers.ts';
@@ -19,13 +19,14 @@ const python = existsSync(PYTHON);
 // These touch the user's own crontab, or need sudo without a password.
 const throwaway = process.env['FACTORY_TEST_THROWAWAY'] === '1';
 
-interface Box { root: string; repo: string; copy: string; temp: string; gitFolder: string }
+interface Box { root: string; repo: string; copy: string; temp: string; git: string; hidden: string[] }
 async function box(t: TestContext, { root = tempDir(t), repo = initRepo(join(root, 'repo')), files = {} }: { root?: string; repo?: string; files?: Record<string, string> } = {}): Promise<Box> {
-  const copy = await addCopy(repo, join(root, 'data/worktrees/run'), { sha: await revParse(repo, 'HEAD') });
+  const own = await openRepo(repo, join(root, 'data'));
+  const copy = await addCopy(own, join(root, 'data/worktrees/run'), { sha: await takeBase(own, 'main') });
   const temp = join(root, 'data/tmp/run/check');
   mkdirSync(temp, { recursive: true });
   put(copy, files);
-  return { root, repo, copy, temp, gitFolder: await gitFolder(repo) };
+  return { root, repo, copy, temp, git: own.git, hidden: [repo] };
 }
 const never = () => new AbortController().signal;
 const inside = (at: Box, command: string[], signal = never()) => runCheck(command, at, signal);

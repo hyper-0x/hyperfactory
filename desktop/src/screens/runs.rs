@@ -45,7 +45,8 @@ impl App {
         if let Some(error) = self.failures.get(&self.screen) {
             body.push(ErrorNote::new(error.to_owned()).into_any_element());
         }
-        if matches!(&self.connections, Some(Ok(all)) if all.selected.is_none()) {
+        if self.no_tool() {
+            // Why queued runs wait is the same thing: one note.
             body.push(
                 ErrorNote::new("No tool is chosen, so nothing can be built. Choose one first.")
                     .action(
@@ -54,6 +55,9 @@ impl App {
                     )
                     .into_any_element(),
             );
+        }
+        if let Some(why) = model::waiting(state).filter(|_| !self.no_tool()) {
+            body.push(ErrorNote::new(why.to_owned()).into_any_element());
         }
         if state.runs.is_empty() {
             if body.is_empty() {
@@ -81,7 +85,7 @@ impl App {
                 .reason
                 .as_deref()
                 .and_then(|r| r.lines().next())
-                .map(|r| format!(" · {r}"))
+                .map(|r| format!(" · {}", model::reason(r)))
                 .unwrap_or_default();
             let (me, id) = (me.clone(), run.id.clone());
             ListRow::new(SharedString::from(run.id.clone()), run.title.clone())

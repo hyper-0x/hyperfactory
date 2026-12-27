@@ -5,7 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 
 export const BWRAP = '/usr/bin/bwrap';
 
@@ -162,55 +162,18 @@ function writableByUs(path: string): boolean {
 
 const outermost = (paths: string[]) => paths.filter((path, i) => paths.indexOf(path) === i && !paths.some((other) => other !== path && within(path, other)));
 
-const BORROWED_LINES = 100; // over all lists together
-/** The folders of other repositories from which this one borrows objects (`git clone --shared`), and those borrow in turn. */
-function borrowed(gitFolder: string): string[] {
-  const tooMany = () => new Error(`the repository borrows objects through more than ${BORROWED_LINES} lines (${join(gitFolder, 'objects/info/alternates')}, and the lists it leads to), too many for the sandbox; make it stand alone with "git repack -A -d", then delete that file`);
-  let lines = 0;
-  const found: string[] = [];
-  let level = [real(join(gitFolder, 'objects'))];
-  const seen = new Set(level); // by where they really are: links could lead round for ever
-  for (let depth = 0; depth <= 5; depth++) { // as deep as git goes
-    const next: string[] = [];
-    for (const objects of level) {
-      const list = join(objects, 'info/alternates');
-      let text = '';
-      try {
-        const stat = statSync(list);
-        // A repository from elsewhere may have anything there, also a pipe that never answers.
-        if (!stat.isFile()) continue;
-        if (stat.size > 1_000_000) throw tooMany();
-        text = readFileSync(list, 'utf8');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code) continue; // it borrows nothing, or git cannot read it either
-        throw error;
-      }
-      const named = text.split('\n').filter(Boolean);
-      if ((lines += named.length) > BORROWED_LINES) throw tooMany();
-      for (const line of named) {
-        const folder = resolve(objects, line);
-        const at = real(folder);
-        // Only what git itself writes there: not any folder that such a repository may name, nor behind a link.
-        if (basename(at) !== 'objects' || seen.has(at)) continue;
-        seen.add(at);
-        next.push(at);
-        found.push(folder);
-      }
-    }
-    level = next;
-  }
-  return found;
-}
-
-export interface Places { writable: string[]; gitFolder?: string }
+/** Nothing in a `hidden` folder can be seen but what `writable` and `readable` name. Each must be there. */
+export interface Places { writable: string[]; readable?: string[]; hidden?: string[] }
 /** Where sign-ins are: `paths` in the home folder or moved, `moved` the folders outside it that hold them. */
 export interface Secrets { paths: string[]; moved: string[] }
 
-function view({ writable, gitFolder }: Places, secrets: Secrets): string[] {
+function view({ writable, readable = [], hidden = [] }: Places, secrets: Secrets): string[] {
   const own = homes();
   if (own.includes(sep)) throw new Error('the home folder of this user is /, which cannot be kept from checks');
   const mounts = mounted();
   const kept = [...own, ...own.flatMap((home) => elsewhere(home, mounts))];
+  // No `real` here: a folder that cannot be named must not stay open.
+  const closed = hidden.map((path) => realpathSync.native(path)).flatMap((path) => [path, ...elsewhere(path, mounts)]);
   // Whole folders: a hidden file would come back when its owner replaces it during a check.
   const linked = secrets.paths.map(real).filter((path) => existsSync(path) && !within(path, '/dev')).map((path) => {
     const folder = dirname(path);
@@ -223,18 +186,17 @@ function view({ writable, gitFolder }: Places, secrets: Secrets): string[] {
   });
   // Touching such a folder makes the system mount something there, and that would arrive writable. So it is not touched here.
   const automatic = mounts.filter((mount) => mount.type === 'autofs' && !within(mount.at, '/proc')).map((mount) => mount.at);
-  const places = outermost([...['/run', '/tmp', '/var/tmp', '/media', '/mnt', ...secrets.moved].filter((path) => existsSync(path)).map(real), ...linked, ...kept, ...automatic]);
-  const hidden = (path: string) => places.some((place) => within(path, place));
+  const places = outermost([...['/run', '/tmp', '/var/tmp', '/media', '/mnt', ...secrets.moved].filter((path) => existsSync(path)).map(real), ...linked, ...kept, ...automatic, ...closed]);
+  const covered = (path: string) => places.some((place) => within(path, place));
 
-  // Programs from PATH that are hidden now, and a `lib` beside them, and borrowed git objects; never what holds the home folder or sign-ins.
-  const safe = (path: string) => !kept.some((home) => within(home, path)) && !secrets.paths.some((secret) => within(secret, path) || within(path, secret));
+  // Programs from PATH that are hidden now, and a `lib` beside them; never what holds the home folder, sign-ins or a hidden folder, or lies in one.
+  const safe = (path: string) => !kept.some((home) => within(home, path)) && ![...secrets.paths, ...closed].some((other) => within(other, path) || within(path, other));
   // As it is named, only with a home folder behind a link resolved, and where it really is.
   const both = (folder: string) => [within(folder, homedir()) ? join(real(homedir()), relative(homedir(), folder)) : join(folder), real(folder)];
   const programs = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).flatMap(both).flatMap((folder) => [folder, join(dirname(folder), 'lib')]);
-  const extra = [...programs, ...(gitFolder ? borrowed(gitFolder).flatMap(both) : [])]
-    .filter((folder) => hidden(folder) && safe(folder) && safe(real(folder)) && isFolder(folder));
+  const extra = programs.filter((folder) => covered(folder) && safe(folder) && safe(real(folder)) && isFolder(folder));
   // Our own node, for the self-test: it may come with the desktop app.
-  const back = outermost([...extra, ...[process.execPath, ...(gitFolder ? [gitFolder] : [])].map(real).filter(hidden)]);
+  const back = outermost([...extra, ...[process.execPath, ...readable].map(real).filter(covered)]);
 
   const empty = (path: string) => automatic.includes(path) || isFolder(path);
   const bind = (how: string) => (path: string) => [how, path, path];

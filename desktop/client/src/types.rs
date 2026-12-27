@@ -236,6 +236,9 @@ pub struct FactoryConfig {
     pub base_branch: String,
     pub checks: Vec<CheckConfig>,
     pub protected_paths: Vec<String>,
+    /// Folders every check gets a copy of.
+    #[serde(default)]
+    pub check_folders: Vec<String>,
     pub max_attempts: u32,
     pub max_active_runs: u32,
     pub stage_timeout_ms: u64,
@@ -259,6 +262,9 @@ pub struct StoredEvent {
 pub struct State {
     pub config: FactoryConfig,
     pub runs: Vec<Run>,
+    /// Why queued runs are not starting, in a sentence.
+    #[serde(default)]
+    pub waiting: Option<String>,
 }
 
 /// GET /api/runs/:id

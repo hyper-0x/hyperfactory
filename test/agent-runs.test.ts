@@ -76,11 +76,11 @@ describe('a run that cannot go on says why', () => {
   }
   test('nothing selected, or a broken selection file', async (t) => {
     const w = workshop(t);
-    await plain(w, /select/i);
+    await plain(w, /No tool is chosen.*Connections/);
     for (const text of ['', '{', '{"tool":"evil"}', 'null', '{"tool":"pi","auth":"key","provider":"openai","model":null}', '{"tool":"opencode","auth":"own","provider":null,"model":null}']) {
       writeFileSync(join(w.dataDir, 'connections.json'), text);
       assert.equal((await w.connections.list()).selected, null, text);
-      await plain(w, /select/i);
+      await plain(w, /No tool is chosen.*Connections/);
     }
   });
   test('tool missing', async (t) => {
@@ -99,12 +99,12 @@ describe('a run that cannot go on says why', () => {
     await w.connections.saveKey('anthropic', KEY);
     for (const tool of ['codex', 'opencode', 'pi'] as const) { await w.withKey(tool, 'openai'); await plain(w, /openai key/i); }
   });
-  test('the reason of a build is on the run', async (t) => {
+  test('with nothing selected a run waits and the reason says where to choose', async (t) => {
     const w = workshop(t);
     const f = makeFactory(t, { root: w.home, dataDir: w.dataDir, worker: w.connections.worker() });
     const run = await f.go();
-    assert.equal(run.state, 'NEEDS_ATTENTION');
-    assert.match(`${run.reason} ${run.feedback}`, /Connections screen/);
+    assert.equal(run.state, 'QUEUED');
+    assert.match(f.engine.waiting() ?? '', /Connections screen/);
   });
   for (const [name, change, what] of [
     ['signed out meanwhile', { signedOut: true }, /signed out/i],

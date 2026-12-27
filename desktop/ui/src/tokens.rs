@@ -33,6 +33,9 @@ pub mod layout {
     use gpui::{Pixels, px};
     pub const WINDOW_WIDTH: Pixels = px(1100.);
     pub const WINDOW_HEIGHT: Pixels = px(760.);
+    /// The smallest the window gets, at which all can be used.
+    pub const MIN_WIDTH: Pixels = px(800.);
+    pub const MIN_HEIGHT: Pixels = px(560.);
     pub const SIDEBAR: Pixels = px(200.);
     pub const DIALOG: Pixels = px(540.);
     /// Widest a column of text or a form gets.

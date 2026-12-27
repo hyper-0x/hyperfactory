@@ -4,9 +4,9 @@
 use chrono::{DateTime, Local, TimeZone};
 use factory_client::{
     Auth, Billing, CheckResult, PaperclipState, ProviderId, Review, Run, RunDetail, RunEvent,
-    RunState, Selection, Severity, SourceKind, StoredEvent, ToolId, ToolUse,
+    RunState, Selection, Severity, SourceKind, State, StoredEvent, ToolId, ToolUse,
 };
-use factory_ui::Status;
+use factory_ui::{Status, brand};
 
 use crate::app::{Draft, Screen};
 
@@ -104,6 +104,40 @@ pub fn from_paperclip(run: &Run) -> Option<&str> {
         .as_ref()
         .filter(|s| s.kind == SourceKind::Paperclip)
         .map(|s| s.label.as_str())
+}
+
+/// What to say when the service is not running, and its own words if they help.
+pub fn stopped(why: &str) -> (String, Option<&str>) {
+    // The service holds its data folder alone (src/store).
+    if why.contains("another factory is already using") {
+        let said = format!(
+            "{} is already open with this project. Use that window, or close it and then start again.",
+            brand::NAME
+        );
+        return (said, None);
+    }
+    // It refused to start: its last line says why, after its own name.
+    let refused = why
+        .starts_with("the service stopped before it was ready")
+        .then(|| why.lines().rev().find_map(|l| l.strip_prefix("factory: ")))
+        .flatten();
+    if let Some(refused) = refused {
+        // The config file's names for things, in the window's words.
+        let said = refused
+            .replace("repoPath", "the project folder")
+            .replace("baseBranch", "the base branch")
+            .replace("bad config ", "the saved setup cannot be used: ");
+        let mut letters = said.chars();
+        let first = letters.next().map(|c| c.to_uppercase().to_string());
+        return (first.unwrap_or_default() + letters.as_str(), None);
+    }
+    (format!("{} stopped working.", brand::NAME), Some(why))
+}
+
+/// Why queued runs are not starting, while there is one.
+pub fn waiting(state: &State) -> Option<&str> {
+    let queued = state.runs.iter().any(|r| r.state == RunState::Queued);
+    state.waiting.as_deref().filter(|_| queued)
 }
 
 /// The actions that make sense in a state. The service still decides.
@@ -318,7 +352,7 @@ pub fn left_out(diff: &str, branch: Option<&str>) -> Option<String> {
     let last = diff.lines().next_back()?;
     last.starts_with("[diff cut:").then(|| {
         format!(
-            "Not all of the change is shown: the diff is too long and the service cut it. \
+            "Not all of the change is shown: it is too long, so it was cut. \
              Read the rest on branch {} before you approve.",
             factory_ui::visible_line(branch.unwrap_or("of this run"))
         )
@@ -370,7 +404,7 @@ pub fn event(stored: &StoredEvent) -> (String, String) {
         RunEvent::Approve { sha, .. } => ("Approved", sha.clone()),
         RunEvent::Reject { comment, .. } => ("Rejected", comment.clone()),
         RunEvent::Published { r#ref, .. } => ("Published", r#ref.clone()),
-        RunEvent::Failed { reason, .. } => ("Failed", reason.clone()),
+        RunEvent::Failed { reason: why, .. } => ("Failed", reason(why)),
         RunEvent::Retry { .. } => ("Retried", String::new()),
         RunEvent::Cancel { .. } => ("Cancelled", String::new()),
         RunEvent::Other => ("Something newer than this app", String::new()),
@@ -387,9 +421,115 @@ pub fn event(stored: &StoredEvent) -> (String, String) {
 
 pub fn exit(code: Option<i64>) -> String {
     match code {
-        Some(code) => format!("exit code {code}"),
+        Some(0) => "finished without errors".to_owned(),
+        Some(code) => format!("failed (error {code})"),
         None => "did not finish".to_owned(),
     }
+}
+
+/// Why a run needs attention, without the config file's names.
+pub fn reason(why: &str) -> String {
+    match why.strip_prefix("Attempt limit reached (maxAttempts ") {
+        Some(rest) => format!(
+            "No attempts left ({} attempts were allowed)",
+            rest.trim_end_matches(')')
+        ),
+        None => why.to_owned(),
+    }
+}
+
+/// What approving does, before it is done.
+pub fn approving(branch: Option<&str>) -> String {
+    let branch = factory_ui::visible_line(branch.unwrap_or("for this run"));
+    format!(
+        "This makes a new branch {branch} in your project. \
+         Your files and the branch you are on stay as they are."
+    )
+}
+
+/// What rejecting does: the last attempt is followed by no other.
+pub fn rejecting(tries_used: u32, max_attempts: u32) -> &'static str {
+    if tries_used < max_attempts {
+        "This starts a new build with your comment."
+    } else {
+        "No attempts are left, so the run stops. You can retry it."
+    }
+}
+
+/// A word of a command to paste, quoted if a shell would read it otherwise.
+fn shell(word: &str) -> String {
+    let word = factory_ui::visible_line(word);
+    let plain = |c: char| c.is_alphanumeric() || "._-/@+".contains(c);
+    if word.chars().all(plain) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// What to do with a published branch.
+pub fn next_step(base: &str, branch: &str) -> String {
+    let range = shell(&format!("{base}...{branch}"));
+    let (base, branch) = (shell(base), shell(branch));
+    format!(
+        "Your files are as they were. To look at the change, run \"git diff {range}\" \
+         in your project. To take it in, run \"git merge {branch}\" while on {base}."
+    )
+}
+
+/// The run stopped because no tool was chosen or the chosen one cannot work.
+pub fn needs_connections(detail: &RunDetail) -> bool {
+    if detail.run.state != RunState::NeedsAttention {
+        return false;
+    }
+    // Said by the run itself when no tool is chosen.
+    let reason = detail.run.reason.as_deref();
+    reason.is_some_and(|r| r.contains("Connections screen"))
+        || accepted(detail)
+            .rev()
+            .find_map(|e| match &e.event {
+                RunEvent::WorkerExit {
+                    attempt,
+                    exit_code,
+                    log,
+                    ..
+                } if *attempt == detail.run.attempt => {
+                    Some(exit_code.is_none() && log.contains("Connections screen"))
+                }
+                _ => None,
+            })
+            .unwrap_or(false)
+}
+
+/// The files that say which packages a project uses.
+const PACKAGE_LISTS: [&str; 7] = [
+    "package.json",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+];
+
+/// Checks get copies of the packages installed now: a change to the list of
+/// packages was not tried by them.
+pub fn packages_untried(detail: &RunDetail, check_folders: &[String]) -> Option<String> {
+    let edited: Vec<String> = changed_files(detail)
+        .iter()
+        .filter(|path| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            PACKAGE_LISTS.contains(&name)
+        })
+        .map(|path| factory_ui::visible_line(path).to_string())
+        .collect();
+    (!check_folders.is_empty() && !edited.is_empty()).then(|| {
+        format!(
+            "This change edits {}. The checks ran with the packages that are installed now, \
+             not with changed ones.",
+            edited.join(" and ")
+        )
+    })
 }
 
 /// The rows of `THIRD_PARTY.md`'s table: file, source, licence, changes.
@@ -423,6 +563,97 @@ mod tests {
         assert_eq!(of(RunState::Building), (false, false, true));
         assert_eq!(of(RunState::Done), (false, false, false));
         assert_eq!(of(RunState::Cancelled), (false, false, false));
+    }
+
+    #[test]
+    fn why_runs_wait_is_said_only_while_one_is_queued() {
+        let config = serde_json::json!({
+            "repoPath": "/r", "baseBranch": "main", "checks": [], "protectedPaths": [],
+            "maxAttempts": 1, "maxActiveRuns": 1, "stageTimeoutMs": 1000,
+        });
+        let mut state: State = serde_json::from_value(
+            serde_json::json!({ "config": config, "runs": [], "waiting": "Away." }),
+        )
+        .unwrap();
+        assert_eq!(waiting(&state), None);
+        state.runs.push(detail(1, serde_json::json!([])).run);
+        assert_eq!(waiting(&state), None);
+        state.runs[0].state = RunState::Queued;
+        assert_eq!(waiting(&state), Some("Away."));
+        state.waiting = None;
+        assert_eq!(waiting(&state), None);
+    }
+
+    #[test]
+    fn a_person_is_not_shown_the_config_files_names() {
+        assert_eq!(
+            reason("Attempt limit reached (maxAttempts 3)"),
+            "No attempts left (3 attempts were allowed)"
+        );
+        assert_eq!(
+            reason("interrupted by a restart"),
+            "interrupted by a restart"
+        );
+        assert!(approving(Some("factory/r1")).contains("new branch factory/r1 in your project"));
+        assert_eq!(exit(Some(2)), "failed (error 2)");
+        assert!(next_step("main", "factory/r1").contains("git merge factory/r1"));
+    }
+
+    #[test]
+    fn the_last_attempt_is_not_promised_a_new_build() {
+        assert_eq!(
+            rejecting(1, 3),
+            "This starts a new build with your comment."
+        );
+        for used in [3, 4] {
+            let said = rejecting(used, 3);
+            assert!(said.contains("No attempts are left"), "{said}");
+            assert!(said.contains("retry"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_branch_name_is_quoted_where_a_shell_needs_it() {
+        let plain = next_step("release/2.0", "factory/r-1");
+        assert!(
+            plain.contains("git diff release/2.0...factory/r-1\""),
+            "{plain}"
+        );
+        let odd = next_step("it's$(x)", "factory/r");
+        assert!(
+            odd.contains("git diff 'it'\\''s$(x)...factory/r'\""),
+            "{odd}"
+        );
+        assert!(odd.ends_with("while on 'it'\\''s$(x)'."), "{odd}");
+    }
+
+    #[test]
+    fn a_refused_start_is_said_as_a_sentence() {
+        let why = "the service stopped before it was ready:\n(node:1) Warning\n\
+                   factory: baseBranch \"x\" is not a branch with a commit in /p";
+        let (said, more) = stopped(why);
+        assert_eq!(
+            said,
+            "The base branch \"x\" is not a branch with a commit in /p"
+        );
+        assert_eq!(more, None);
+        // Not a refusal: what it wrote before it stopped is kept.
+        let why = "the service stopped (exit 1):\nfactory: could not tidy git worktrees";
+        assert_eq!(stopped(why).1, Some(why));
+    }
+
+    #[test]
+    fn a_second_start_is_said_plainly() {
+        let (said, why) =
+            stopped("the service stopped:\nfactory: another factory is already using /d");
+        assert!(
+            said.contains("already open with this project") && why.is_none(),
+            "{said}"
+        );
+        assert_eq!(
+            stopped("boom"),
+            ("Hyperfactory stopped working.".to_owned(), Some("boom"))
+        );
     }
 
     #[test]
@@ -507,6 +738,40 @@ mod tests {
             "createdAt": "", "updatedAt": "",
         });
         serde_json::from_value(serde_json::json!({ "run": run, "events": events })).unwrap()
+    }
+
+    #[test]
+    fn a_changed_package_list_is_said_where_checks_copy_packages() {
+        let changed = |files: &[&str]| {
+            detail(
+                1,
+                serde_json::json!([{
+                    "seq": 1, "runId": "r", "at": "", "accepted": true, "refusal": null,
+                    "from": "building", "to": "checking",
+                    "event": { "type": "worker_exit", "attempt": 1, "exitCode": 0,
+                               "changedFiles": files, "headSha": null, "log": "", "use": null,
+                               "actor": { "kind": "system", "name": "x" } },
+                }]),
+            )
+        };
+        let folders = ["node_modules".to_owned()];
+        let said = packages_untried(&changed(&["src/a.js", "web/package-lock.json"]), &folders);
+        assert_eq!(
+            said.as_deref(),
+            Some(
+                "This change edits web/package-lock.json. The checks ran with the packages \
+                 that are installed now, not with changed ones."
+            )
+        );
+        for name in PACKAGE_LISTS {
+            assert!(
+                packages_untried(&changed(&[name]), &folders).is_some(),
+                "{name}"
+            );
+        }
+        let other = changed(&["my-package.json", "package.json.md", "yarn.lock/x"]);
+        assert_eq!(packages_untried(&other, &folders), None);
+        assert_eq!(packages_untried(&changed(&["package.json"]), &[]), None);
     }
 
     #[test]

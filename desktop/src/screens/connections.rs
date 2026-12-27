@@ -3,7 +3,7 @@
 use factory_client::{Connections, PaperclipState, SignIn, ToolId, ToolStatus};
 use factory_ui::{
     Button, ButtonKind, Card, ErrorNote, KeyValue, PageHeader, Spinner, Status, StatusBadge, Tabs,
-    TextInput, h_flex, tokens, v_flex,
+    TextInput, brand, h_flex, theme, tokens, tokens::Type as _, v_flex,
 };
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _, div,
@@ -98,7 +98,7 @@ impl App {
         if demo {
             card = card.child(KeyValue::new(
                 "Note",
-                "Writes one small file, and its review finds nothing. For trying the factory out.",
+                "Writes one small file, and its review finds nothing. For trying things out.",
             ));
         }
 
@@ -191,10 +191,18 @@ impl App {
 
     fn paperclip_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity();
+        // Nothing to do with it here: one quiet line.
+        if matches!(&self.paperclip, Some(Ok(s)) if s.state == PaperclipState::Missing) {
+            return div()
+                .small()
+                .text_color(theme::colors(cx).muted)
+                .child("Paperclip is not installed, so it cannot be used yet.")
+                .into_any_element();
+        }
         let card = Card::new()
             .title("Paperclip")
             .child(div().child(
-                "Assign a task to Factory in Paperclip and it becomes a run here. Only you can approve it, here.",
+                format!("Assign a task to {} in Paperclip and it becomes a run here. Only you can approve it, here.", brand::SHORT_NAME),
             ))
             .child(div().child(
                 "While it is on, other programs on this computer can use Paperclip too, and could ask for runs.",

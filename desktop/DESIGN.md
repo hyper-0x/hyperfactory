@@ -35,19 +35,20 @@ Button (primary, plain, quiet, danger; sizes; busy, disabled), IconButton, Input
 
 ## First window
 Sidebar (brand, Runs, Connections, Settings) and content.
-- **Runs:** list from `GET /api/state`, kept current through `GET /api/events`; new request dialog (title, description).
+- **Runs:** list from `GET /api/state`, kept current through `GET /api/events`; new request dialog (title, description). While a run is queued, the service's reason for not starting it (`waiting`) is above the list.
 - **Run:** state and reason, stages, check results with their logs, review, changed files and diff, event list; the actions the service allows in that state. Approve shows the exact commit and asks to confirm.
 - **Connections:** the tools with path, version, sign-in, billing and notes; choose a tool; save or delete a key (never shown again); install (asks first) and sign in.
-- **Settings:** theme; About with licences.
+- **Settings:** the project (another one, its checks); theme; About with licences.
+- **With no project** (first start, or its folder is gone): the mark, one sentence and "Choose a project folder", without the sidebar; then the project form. See SPEC.md, "Desktop app".
 - **What an agent wrote is shown as it is:** no ligatures; characters that can mislead (bidirectional controls, zero width) are written out as `\u{202E}`; diffs and logs can be selected and copied. A line with right-to-left letters is marked. In names and titles, line breaks and tabs are written out too. A row is clipped to its own height.
 - **The whole change is shown.** A diff is never shortened by the app: only the rows on screen are drawn, and a long line becomes several rows that copy as one. Where the service cut the diff, Changes and the approve question both say so and name the branch. A scrolling box says how many lines it has and ends in the app's own "End of the change" row; the page does not take over the wheel until that row has been drawn, and approving before it was on screen says so without blocking.
 - **Times** are in the computer's time zone, with the date only when it is not today.
 - Empty, loading, service stopped and error states exist for every screen.
 
 ## Service
-The app starts the service itself (`node src/main.ts`, `PORT=0`, `FACTORY_PARENT=1`, a short environment), reads the first stdout line for address and token, keeps the token in memory only, and sends it as `Authorization: Bearer`. When the service stops, the window says so and offers to start it again. Closing the app closes the service's stdin, which stops it. For development, `FACTORY_SERVICE_DIR` and `FACTORY_CONFIG` say where the service and config are.
+The app starts the service itself (`node src/main.ts`, `PORT=0`, `FACTORY_PARENT=1`, a short environment), reads the first stdout line for address and token, keeps the token in memory only, and sends it as `Authorization: Bearer`. When the service stops, the window says so and offers to start it again. Closing the app closes the service's stdin, which stops it. With a run working, the close button, Cmd+W and Cmd+Q ask first; logout, the Dock's Quit and SIGTERM do not. The menus and keys are a Mac's own (Settings Cmd+,, Hide, a Window menu); the window has a smallest size, and the title bar follows the chosen theme. A new start waits for the one before it to end. For development, `FACTORY_SERVICE_DIR` says where the service is, and `FACTORY_CONFIG` may name a config instead of a chosen project.
 
-The packaged app must bring its own Node: an app started from Finder has a short PATH. Until packaging exists, `FACTORY_NODE` or the first `node` found in PATH, `/opt/homebrew/bin` or `/usr/local/bin` is used, and the version must be 26 or newer.
+The packaged app must bring its own Node: an app started from Finder has a short PATH. In an app bundle the Node and service inside it are used; otherwise `FACTORY_NODE` or the first `node` found in PATH, `/opt/homebrew/bin` or `/usr/local/bin` is used, and the version must be 26 or newer.
 
 ## Web windows (version 2)
 Paperclip and Huly each open in their own window, run by a helper program with `wry` (architecture entry 20). It may only go to the address it was started for; other sites open in the system browser, except sign-in addresses listed in the config. Each has its own storage folder inside the app's data.

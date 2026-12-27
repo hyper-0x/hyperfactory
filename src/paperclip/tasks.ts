@@ -161,6 +161,7 @@ export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_
       const description = String(issue.description ?? '').toWellFormed();
       const wrong = !title ? 'the title is empty'
         : description.length > DESCRIPTION_LIMIT ? `the description is longer than ${DESCRIPTION_LIMIT} characters`
+        : engine.unready() ? 'no AI tool is chosen: choose one under Connections in Hyperfactory'
         : null;
       if (wrong) {
         await settled();
