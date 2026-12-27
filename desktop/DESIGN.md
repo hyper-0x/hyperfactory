@@ -23,10 +23,10 @@ Name ("Hyperfactory"), short name, bundle id, logo and icon file, default theme 
 
 ## Tokens
 - **Colour:** the theme's names. Our two themes are Forge Night and Forge Day; `waiting` and `waiting_foreground` are optional keys that follow a file's `accent` and `accent_foreground`. Run states map in one place: working = `working`, needs a person = `blocked`, waiting for approval = `waiting`, published = `done`, queued or cancelled = `idle`. State is never shown by colour alone: always an icon or word too. Cancelled has its own icon.
-- **Space:** 2, 4, 8, 12, 16, 24, 32. **Radius:** 4, 6, 10. **Control height:** 24, 28, 36.
+- **Space:** 2, 4, 8, 12, 16, 24, 32. **Radius:** 6 (chips), 8 (buttons, fields, tabs, run rows), 12 (blocks, decision bar), 16 (panels, dialogs); full only for the state pill. **Row height:** 22, 32 (tab), 36 (block heading), 58 (run). **Control height:** 24, 28, 36.
 - **Text:** 11 caption, 12 small, 13 body, 15 heading, 20 title; one interface font, one fixed-width font.
 - **Motion:** 120 ms, off when the system asks for reduced motion.
-- **Layout sizes** (sidebar, dialog, reading width) are named tokens too, so screens need no raw pixels.
+- **Layout sizes** (sidebar, dialog, reading width) are named tokens too, so screens need no raw pixels. `layout::SHELL` alone says which panels there are, in which order and how wide.
 
 ## Components
 Version 1 builds only those the first window needs; the rest come with the screen that needs them.

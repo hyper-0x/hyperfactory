@@ -17,9 +17,28 @@ pub mod space {
 
 pub mod radius {
     use gpui::{Pixels, px};
-    pub const S: Pixels = px(4.);
-    pub const M: Pixels = px(6.);
-    pub const L: Pixels = px(10.);
+    /// Chips.
+    pub const S: Pixels = px(6.);
+    /// Buttons, fields, tabs, run rows.
+    pub const M: Pixels = px(8.);
+    /// Blocks, the decision bar.
+    pub const L: Pixels = px(12.);
+    /// Panels, dialogs, the request box.
+    pub const XL: Pixels = px(16.);
+}
+
+/// Heights of the rows lists and blocks are made of. A row with more to say
+/// grows; these are what it has at least.
+pub mod row {
+    use gpui::{Pixels, px};
+    /// A fact, or an event on the timeline.
+    pub const LINE: Pixels = px(22.);
+    /// A tab.
+    pub const TAB: Pixels = px(32.);
+    /// A block's heading.
+    pub const HEAD: Pixels = px(36.);
+    /// A run in the list: its title, and its state and time under it.
+    pub const RUN: Pixels = px(58.);
 }
 
 pub mod control {
@@ -46,6 +65,56 @@ pub mod layout {
     pub const HEADER_TITLE: Pixels = px(380.);
     /// What a dialog and its margin take besides its body.
     pub const DIALOG_FRAME: Pixels = px(200.);
+
+    /// Around the panels and between them.
+    pub const GAP: Pixels = px(10.);
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Place {
+        Runs,
+        Run,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    pub enum Width {
+        /// `ideal`, but down to `min` where the rest would get less than it
+        /// wants.
+        Side { ideal: Pixels, min: Pixels },
+        /// What the others leave.
+        Rest { wants: Pixels },
+    }
+
+    /// The window's panels, left to right, and their widths. Nothing else
+    /// names a panel's size or order; the layout editor will change this list.
+    pub const SHELL: [(Place, Width); 2] = [
+        (
+            Place::Runs,
+            Width::Side {
+                ideal: px(276.),
+                min: px(232.),
+            },
+        ),
+        (Place::Run, Width::Rest { wants: px(640.) }),
+    ];
+
+    /// A side panel's width in a window this wide; `None` for the rest.
+    pub fn width_of(place: Place, window: Pixels) -> Option<Pixels> {
+        // The frame on both sides and the gaps between.
+        let around = GAP * (SHELL.len() + 1) as f32;
+        let wanted: Pixels = SHELL
+            .iter()
+            .map(|(_, width)| match width {
+                Width::Rest { wants } => *wants,
+                Width::Side { .. } => px(0.),
+            })
+            .fold(px(0.), |a, b| a + b);
+        SHELL.iter().find_map(|(at, width)| match width {
+            Width::Side { ideal, min } if *at == place => {
+                Some((window - around - wanted).max(*min).min(*ideal))
+            }
+            _ => None,
+        })
+    }
 }
 
 pub mod icon {
@@ -98,3 +167,18 @@ pub trait Type: Styled + Sized {
 }
 
 impl<T: Styled> Type for T {}
+
+#[cfg(test)]
+mod tests {
+    use gpui::px;
+
+    use super::layout::{self, Place, width_of};
+
+    #[test]
+    fn the_run_list_gives_way_only_in_a_narrow_window() {
+        assert_eq!(width_of(Place::Runs, layout::WINDOW_WIDTH), Some(px(276.)));
+        assert_eq!(width_of(Place::Runs, layout::MIN_WIDTH), Some(px(232.)));
+        assert_eq!(width_of(Place::Runs, px(930.)), Some(px(260.)));
+        assert_eq!(width_of(Place::Run, layout::WINDOW_WIDTH), None);
+    }
+}
