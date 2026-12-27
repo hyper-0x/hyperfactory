@@ -156,7 +156,7 @@ describe('SIGKILL of the factory', () => {
     const word = marker(t);
     await killed(t, startFactory(t, { config: { checks: [stubborn(word)] } }), word, 4);
   });
-  test('while two workers run', { skip: !mac && 'agents run on macOS only for now' }, async (t) => {
+  test('while two workers run', async (t) => {
     const word = marker(t);
     const claude = script(join(tempDir(t), `claude-${word}`), '#!/bin/sh\ntrap "" TERM\nwhile :; do /bin/sleep 1; done\n');
     await killed(t, startFactory(t, { config: {}, claude }), word, 2);

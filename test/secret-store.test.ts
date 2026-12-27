@@ -1,16 +1,14 @@
 // Keys on Linux. The states that need a key store use a real GNOME Keyring in a D-Bus session and a home folder
 // of the test's own, unlocked with an invented password: never the login one. The others use stand-ins.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
-import { once } from 'node:events';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
-import { describe, test, type TestContext } from 'node:test';
+import { describe, test } from 'node:test';
 import { ConnectionsError, createConnections } from '../src/connections/connections.ts';
 import { KeyStoreError, openSecretStore } from '../src/connections/secret-store.ts';
-import { cleanup, eventually, linux, script, tempDir } from './helpers.ts';
+import { linux, script, tempDir } from './helpers.ts';
+import { keyring } from './keyring.ts';
 
 const KEY = 'sk-FAKE-0123456789';
 const OTHER = 'sk-FAKE-abcdefghij';
@@ -49,42 +47,8 @@ test('a tool that says all went well is not believed: every change is read back'
 });
 
 describe('with GNOME Keyring', { skip: !linux && 'Linux only' }, () => {
-  /** A bus and a key store of this test alone; the service's variables point at it. */
-  async function session(t: TestContext) {
-    const home = tempDir(t);
-    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_RUNTIME_DIR: home };
-    delete env.XDG_DATA_HOME;
-    const children: ChildProcess[] = [];
-    // The key ring's daemon ends with its bus.
-    cleanup(t, async () => {
-      for (const child of children) {
-        const ended = once(child, 'exit');
-        try { process.kill(-child.pid!, 'SIGKILL'); } catch { continue; }
-        await ended;
-      }
-    });
-    const bus = spawn('dbus-run-session', ['--', 'sh', '-c', 'echo "$DBUS_SESSION_BUS_ADDRESS"; exec sleep 600'], { env, detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    children.push(bus);
-    const [address] = await once(createInterface(bus.stdout!), 'line');
-    const before = process.env.DBUS_SESSION_BUS_ADDRESS;
-    process.env.DBUS_SESSION_BUS_ADDRESS = address;
-    cleanup(t, () => { if (before === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS; else process.env.DBUS_SESSION_BUS_ADDRESS = before; });
-    const busEnv = { ...env, DBUS_SESSION_BUS_ADDRESS: address as string };
-    const gdbus = (...args: string[]) => execFileSync('gdbus', ['call', '--session', '-d', 'org.freedesktop.secrets', ...args], { env: busEnv, encoding: 'utf8' });
-    execFileSync('gnome-keyring-daemon', ['--unlock', '--components=secrets'], { env: busEnv, input: 'invented-password', stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 });
-    const locked = () => gdbus('-o', '/org/freedesktop/secrets/aliases/default', '-m', 'org.freedesktop.DBus.Properties.Get', 'org.freedesktop.Secret.Collection', 'Locked');
-    await eventually('the key ring is open', 30_000, () => {
-      try { return locked().includes('false'); } catch { return false; }
-    });
-    const lock = () => {
-      gdbus('-o', '/org/freedesktop/secrets', '-m', 'org.freedesktop.Secret.Service.Lock', "['/org/freedesktop/secrets/collection/login']");
-      assert.match(locked(), /true/);
-    };
-    return { home, lock, store: openSecretStore({ secretTool: '/usr/bin/secret-tool', cwd: home }) };
-  }
-
   test('save, read and remove, each provider its own', async (t) => {
-    const { store } = await session(t);
+    const { store } = await keyring(t);
     assert.deepEqual([await store.has('openai'), await store.read('openai')], [false, null]);
     await store.remove('openai');
     await store.save('openai', OTHER);
@@ -94,8 +58,17 @@ describe('with GNOME Keyring', { skip: !linux && 'Linux only' }, () => {
     assert.equal(await store.read('openai'), null);
   });
 
+  test('two items for one provider: refused, not guessed; removing takes both', async (t) => {
+    const { env, store } = await keyring(t);
+    await store.save('openai', KEY);
+    execFileSync('/usr/bin/secret-tool', ['store', '--label=another', 'service', 'factory-app', 'provider', 'openai', 'by', 'someone'], { env, input: OTHER });
+    for (const act of [() => store.read('openai'), () => store.has('openai'), () => store.save('openai', KEY)]) await assert.rejects(act, says(/more than one key/, true));
+    await store.remove('openai');
+    assert.equal(await store.read('openai'), null);
+  });
+
   test('a locked store never looks like no key, and nothing is called saved or removed', async (t) => {
-    const { home, lock, store } = await session(t);
+    const { home, lock, store } = await keyring(t);
     await store.save('openai', KEY);
     lock();
     for (const act of [() => store.read('openai'), () => store.has('openai'), () => store.remove('openai')]) await assert.rejects(act, says(/locked/, true));
@@ -108,7 +81,7 @@ describe('with GNOME Keyring', { skip: !linux && 'Linux only' }, () => {
   });
 
   test('no key store to reach: said so, not "no key"', async (t) => {
-    const { home, store } = await session(t);
+    const { home, store } = await keyring(t);
     process.env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${join(home, 'nobody')}`;
     for (const act of [() => store.read('openai'), () => store.save('openai', KEY), () => store.remove('openai')]) await assert.rejects(act, says(/No key store answers/));
     const connections = createConnections({ dataDir: join(home, 'data-of-ours'), home, path: '' });

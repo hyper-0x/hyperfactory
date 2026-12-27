@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { claudeEnvNames } from './connections/claude-env.ts';
 import { createConnections } from './connections/connections.ts';
+import { DESKTOP } from './connections/signin.ts';
 import { parseConfig } from './core/guards.ts';
 import { createEngine } from './engine/engine.ts';
 import { git, revParse } from './engine/git.ts';
@@ -21,6 +22,8 @@ closeInherited();
 const KEEP = [
   'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR',
   'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'PORT',
+  // Linux: the way to the key store and to a terminal window. Only secret-tool and the terminal are handed them.
+  ...(process.platform === 'linux' ? DESKTOP : []),
 ];
 const claudeNames = claudeEnvNames(process.env);
 if (claudeNames.length > 0) process.env.FACTORY_CLAUDE_ENV = claudeNames.join(',');

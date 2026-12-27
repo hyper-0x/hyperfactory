@@ -64,7 +64,10 @@ export const claude: ToolAdapter = {
     },
   },
   signedOutHint: 'A Console account signs in with `claude auth login --console`.',
-  note: null,
+  // Anthropic's documentation, "Credential management": on Linux it is ~/.claude/.credentials.json, mode 0600.
+  note: process.platform === 'linux'
+    ? 'On Linux Claude Code keeps its sign-in in a plain file in your home folder, which only its own restricted mode protects from an agent.'
+    : null,
   // Its own --restricted mode confines it, and our sandbox would cut it off from its Keychain sign-in.
   runsCommands: false,
   wrap: false,

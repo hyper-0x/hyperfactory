@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { signInOnLinux, NoTerminal } from '../src/connections/signin.ts';
 import { claude } from '../src/connections/tools/claude.ts';
-import { cleanup, eventually, marker, put, script, tempDir } from './helpers.ts';
+import { cleanup, eventually, put, script, tempDir } from './helpers.ts';
 
 /** A home with an odd name, the tool in it, and a folder of terminals. */
 function desktop(t: TestContext, variables: Record<string, string | undefined> = { DISPLAY: ':0' }) {
@@ -25,7 +25,7 @@ function desktop(t: TestContext, variables: Record<string, string | undefined> =
     script(join(bin, name), `#!/bin/sh\necho "${name} $1" >> '${root}/asked'\n/usr/bin/env > '${root}/env'\ncase "$1" in -e|--) shift;; esac\n${then}\n`);
   const places = { dataDir: join(root, 'data'), home, path: bin };
   const read = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
-  return { home, tool, terminal, places, asked: () => read(join(root, 'asked')), env: () => read(join(root, 'env')), said: () => read(join(home, 'said')), open: () => signInOnLinux(claude, tool, places) };
+  return { home, tool, terminal, places, asked: () => read(join(root, 'asked')), env: () => read(join(root, 'env')), said: () => read(join(home, 'said')), open: (within?: number) => signInOnLinux(claude, tool, places, within) };
 }
 
 test('the maker\'s own command, unchanged, in the home folder, in the first terminal that is there', async (t) => {
@@ -41,14 +41,25 @@ test('the maker\'s own command, unchanged, in the home folder, in the first term
   }
 });
 
-test('a terminal that fails gives way to the next; one that stays open counts as opened', async (t) => {
-  const d = desktop(t, { WAYLAND_DISPLAY: 'wayland-0' });
-  const word = marker(t);
-  d.terminal('xdg-terminal-exec', 'exit 1');
-  d.terminal('x-terminal-emulator', `exec "${process.execPath}" -e 'setTimeout(() => {}, 30000)' ${word}`);
-  d.terminal('konsole');
-  await d.open();
-  assert.equal(d.asked(), 'xdg-terminal-exec /bin/sh\nx-terminal-emulator -e\n');
+test('opened is a terminal that runs the script, however late, whether it stays or has returned', async (t) => {
+  for (const then of ['(/bin/sleep 3; exec "$@" < /dev/null) &\nexit 0', '"$@" < /dev/null\nexec /bin/sleep 30']) {
+    const d = desktop(t);
+    d.terminal('xdg-terminal-exec', then);
+    d.terminal('konsole');
+    await d.open();
+    assert.equal(d.asked(), 'xdg-terminal-exec /bin/sh\n');
+    await eventually('it ran', 10_000, () => d.said() !== '');
+  }
+});
+
+test('a terminal that fails, early or late, or never runs the script gives way to the next', async (t) => {
+  for (const [then, within] of [['exit 1'], ['/bin/sleep 3; exit 1'], ['exit 0', 8000], ['exec /bin/sleep 30', 8000]] as const) {
+    const d = desktop(t, { WAYLAND_DISPLAY: 'wayland-0' });
+    d.terminal('xdg-terminal-exec', then);
+    d.terminal('konsole');
+    await d.open(within);
+    assert.equal(d.asked(), 'xdg-terminal-exec /bin/sh\nkonsole -e\n', then);
+  }
 });
 
 test('no terminal, or no desktop: the command to run is given', async (t) => {

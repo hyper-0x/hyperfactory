@@ -178,7 +178,8 @@ async function reach(authority: string, signal: { late: AbortSignal; gone: Abort
   const to = target(authority);
   if (typeof to === 'string') throw new Refused(to);
   const either = AbortSignal.any([signal.late, signal.gone]);
-  // getaddrinfo cannot be stopped; libuv keeps half of Node's threads free of such slow work, so no limit of ours.
+  // getaddrinfo cannot be stopped. libuv gives such slow work half of Node's threads, so hung lookups leave file
+  // work alone but make every other name the service looks up wait (SPEC.md, limits). No limit of ours.
   const addresses = await Promise.race([way.lookup(to.host), aborted(signal.late)]);
   const why = refusal(addresses, await ownAddresses(addresses));
   if (why) throw new Refused(why);

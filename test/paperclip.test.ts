@@ -752,7 +752,7 @@ describe('paperclip', { concurrency: 4 }, () => {
     await eventually('all gone', WAIT, () => left(data).length === 0);
   });
 
-  test('the service: starts it when the switch is on, and stops it when it stops', { skip: process.platform !== 'darwin' }, async (t) => {
+  test('the service: starts it when the switch is on, and stops it when it stops', async (t) => {
     const data = dataFolder(t);
     noneLeft(t, data);
     const root = dirname(data);
