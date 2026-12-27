@@ -1,0 +1,51 @@
+#!/usr/lib/hyperfactory/node/bin/node
+// Stands in for Pi in check-linux.sh: looks around the sandbox it is started in, then builds or reviews.
+const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
+const tls = require('node:tls');
+
+if (process.argv.includes('--version')) {
+  console.log('0.0.0-stand-in');
+  process.exit(0);
+}
+const say = (text, error) => console.log(JSON.stringify({
+  type: 'message_end',
+  message: { role: 'assistant', model: 'stand-in', stopReason: error ? 'error' : 'stop', errorMessage: error, content: [{ type: 'text', text }], usage: {} },
+}));
+const need = (truth, what) => { if (!truth) throw new Error(what); };
+const readable = (file) => { try { fs.readFileSync(file); return true; } catch { return false; } };
+const direct = () => new Promise((done) => {
+  const socket = net.connect(443, '1.1.1.1');
+  const end = (reached) => { socket.destroy(); done(reached); };
+  socket.on('connect', () => end(true)).on('error', () => end(false)).setTimeout(5000, () => end(false));
+});
+const through = (authority) => new Promise((done) => {
+  const proxy = new URL(process.env.HTTPS_PROXY);
+  http.request({ host: proxy.hostname, port: proxy.port, method: 'CONNECT', path: authority })
+    .on('connect', (response, socket) => done({ status: response.statusCode, socket }))
+    .on('error', () => done({ status: 0 })).end();
+});
+const firstLine = (socket) => new Promise((done, failed) => {
+  const secure = tls.connect({ socket, servername: 'example.com' }, () => secure.write('HEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n'));
+  secure.once('data', (data) => { secure.destroy(); done(String(data).split('\r\n')[0]); }).on('error', failed);
+});
+
+(async () => {
+  need(process.env.ANTHROPIC_API_KEY === 'invented-key-for-the-check', 'the saved key did not reach the agent');
+  need(!readable('/home/checker/private.txt'), 'a file in the home folder can be read');
+  const restriction = '/proc/sys/kernel/apparmor_restrict_unprivileged_userns';
+  if (fs.existsSync(restriction) && fs.readFileSync(restriction, 'utf8').trim() !== '0') {
+    need(fs.readFileSync('/proc/self/attr/current', 'utf8').includes('hyperfactory-sandboxed'), 'not confined by the second profile');
+  }
+  need(/^CapEff:\s+0+$/m.test(fs.readFileSync('/proc/self/status', 'utf8')), 'the agent has capabilities');
+  need(!(await direct()), 'the internet can be reached without the relay');
+  need((await through('127.0.0.1:22')).status !== 200, 'this computer can be reached through the relay');
+  const out = await through('example.com:443');
+  need(out.status === 200, `the relay refused the way out: ${out.status}`);
+  need((await firstLine(out.socket)).startsWith('HTTP/'), 'no answer from the internet');
+  if (process.argv.includes('--no-context-files')) return say(JSON.stringify({ summary: 'as asked', findings: [] }));
+  fs.mkdirSync('factory-demo', { recursive: true });
+  fs.writeFileSync('factory-demo/by-stand-in.txt', 'written in the sandbox\n');
+  say('done');
+})().catch((error) => say('', error.message));

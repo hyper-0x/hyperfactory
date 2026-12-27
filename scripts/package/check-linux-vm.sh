@@ -29,8 +29,21 @@ vm() { ssh "${opts[@]}" -p 2222 root@127.0.0.1 "$@"; }
 for _ in $(seq 90); do vm true 2>/dev/null && break; sleep 4; done
 vm true || { tail -40 "$W/console.log" >&2; echo "check-linux-vm: the machine did not come up" >&2; exit 1; }
 vm 'cloud-init status --wait > /dev/null || true; mkdir -p /root/check'
-scp "${opts[@]}" -P 2222 "$DEB" "$HERE/check-linux.sh" "$HERE/demo-run.mjs" root@127.0.0.1:/root/check/
+scp "${opts[@]}" -P 2222 "$DEB" "$HERE/check-linux.sh" "$HERE/demo-run.mjs" "$HERE/installed-app.mjs" "$HERE/stand-in-pi" root@127.0.0.1:/root/check/
+run="FACTORY_TEST_THROWAWAY=1 FACTORY_LEAVE_INSTALLED=1 bash /root/check/check-linux.sh /root/check/$(basename "$DEB")"
 code=0
-vm "FACTORY_TEST_THROWAWAY=1 bash /root/check/check-linux.sh /root/check/$(basename "$DEB") $COMMIT" || code=$?
-scp "${opts[@]}" -P 2222 root@127.0.0.1:/srv/check/window.png "$OUT/window-$SYSTEM.png" 2>/dev/null || true
-exit $code
+vm "$run $COMMIT" || code=$?
+for shot in window first-run; do
+  scp "${opts[@]}" -P 2222 "root@127.0.0.1:/srv/check/$shot.png" "$OUT/$shot-$SYSTEM.png" 2>/dev/null || true
+done
+[ $code = 0 ] || exit $code
+# A real restart of the machine, then once more.
+boot=$(vm cat /proc/sys/kernel/random/boot_id)
+vm systemctl reboot || true
+for _ in $(seq 90); do
+  sleep 4
+  now=$(vm cat /proc/sys/kernel/random/boot_id 2>/dev/null) && [ "$now" != "$boot" ] && break
+done
+[ -n "${now:-}" ] && [ "$now" != "$boot" ] || { tail -40 "$W/console.log" >&2; echo "check-linux-vm: the machine did not come up again" >&2; exit 1; }
+vm 'cloud-init status --wait > /dev/null || true'
+vm "$run --after-reboot"
