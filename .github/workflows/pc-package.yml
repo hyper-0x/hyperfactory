@@ -1,0 +1,63 @@
+# Temporary: removed once it has run.
+name: pc-package
+
+on:
+  push:
+    branches: [paperclip-window]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          profile: release
+      - run: scripts/package/linux.sh "$RUNNER_TEMP/deb"
+      - run: sudo FACTORY_TEST_THROWAWAY=1 scripts/package/check-linux.sh "$RUNNER_TEMP"/deb/*.deb "$GITHUB_SHA"
+
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: install the real Paperclip, switch it on and off
+        run: |
+          cat > "$RUNNER_TEMP/try.mjs" <<'JS'
+          import { spawn, execFileSync } from 'node:child_process';
+          import { mkdirSync, writeFileSync } from 'node:fs';
+          const root = process.env.RUNNER_TEMP + '/try';
+          mkdirSync(root + '/repo', { recursive: true });
+          const git = (...args) => execFileSync('git', ['-C', root + '/repo', '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+          git('init', '-q', '-b', 'main'); git('commit', '-q', '--allow-empty', '-m', 'first');
+          writeFileSync(root + '/config.json', JSON.stringify({ repoPath: root + '/repo', baseBranch: 'main', checks: [{ name: 'pass', command: ['true'] }], protectedPaths: [], maxAttempts: 1, maxActiveRuns: 2, stageTimeoutMs: 120000 }));
+          const service = spawn(process.execPath, ['src/main.ts'], { env: { ...process.env, PORT: '0', FACTORY_CONFIG: root + '/config.json', FACTORY_DATA: root + '/data', FACTORY_TOOLS: root + '/tools' }, stdio: ['ignore', 'pipe', 'inherit'] });
+          const { url, token } = JSON.parse(String(await new Promise((done) => service.stdout.once('data', done))));
+          const api = async (path, body) => (await fetch(url + path, { method: body ? 'POST' : 'GET', body: body && '{}', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' } })).json();
+          const until = async (good) => { for (;;) { const s = await api('/api/paperclip'); if (good(s)) return s; if (s.state === 'failed' || (s.install && s.install.error)) throw new Error(JSON.stringify(s)); await new Promise((r) => setTimeout(r, 500)); } };
+          await api('/api/paperclip/install', {});
+          console.log(await until((s) => s.state === 'off'));
+          for (const turn of [1, 2]) {
+            const began = Date.now();
+            await api('/api/paperclip/on', {});
+            const on = await until((s) => s.state === 'on');
+            console.log('turn', turn, 'on in', Date.now() - began, 'ms at', on.url, (await fetch(on.url + '/api/health')).status);
+            await api('/api/paperclip/off', {});
+            await until((s) => s.state === 'off');
+          }
+          service.kill('SIGTERM');
+          JS
+          node "$RUNNER_TEMP/try.mjs"
