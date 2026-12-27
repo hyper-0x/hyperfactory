@@ -3,14 +3,14 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
-import net, { type AddressInfo } from 'node:net';
+import net, { type AddressInfo, type Server } from 'node:net';
 import { delimiter, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { transition } from '../src/core/machine.ts';
 import type { Engine, Run, RunEvent } from '../src/contract.ts';
-import { createPaperclip } from '../src/paperclip/paperclip.ts';
+import { createPaperclip, freePort } from '../src/paperclip/paperclip.ts';
 import { createServer } from '../src/server/server.ts';
 import { openStore } from '../src/store/store.ts';
 import { cleanup, eventually, human, initRepo, makeConfig, node, processes, put, script, system, tempDir } from './helpers.ts';
@@ -675,6 +675,37 @@ describe('paperclip', { concurrency: 4 }, () => {
     await m.app('/api/paperclip/off', {});
     await m.reaches('off');
     for (const port of ports) await eventually('given up', WAIT, async () => !(await taken(port + 6000)));
+  });
+
+  test('nothing is sent to a program that took its port, and the port it moved to is used', async (t) => {
+    const data = dataFolder(t, { late: true });
+    const m = await connect(t, data);
+    await m.app('/api/paperclip/on', {});
+    const seen = join(data, 'paperclip/seen.json');
+    await eventually('started', WAIT, () => existsSync(seen));
+    const port = Number(JSON.parse(readFileSync(seen, 'utf8')).env.PORT);
+    const asked: string[] = [];
+    const other = http.createServer((req, res) => { asked.push(req.url!); res.writeHead(200).end('{}'); });
+    await new Promise<void>((done) => other.listen(port, '127.0.0.1', done));
+    cleanup(t, () => { other.close(); other.closeAllConnections(); });
+    await new Promise((done) => setTimeout(done, 600));
+    assert.deepEqual([asked, m.paperclip.status().state], [[], 'starting']);
+    put(data, { 'paperclip/go': '' });
+    await m.reaches('on');
+    assert.notEqual(Number(new URL(m.paperclip.status().url!).port), port);
+    assert.deepEqual(asked, []);
+  });
+
+  for (const address of ['0.0.0.0', '::', '127.0.0.1']) test(`a port that another program holds on ${address} is not picked`, async (t) => {
+    const claims: Server[] = [];
+    cleanup(t, () => { for (const claim of claims) claim.close(); });
+    const port = await freePort(claims);
+    claims.pop()!.close();
+    const other = net.createServer();
+    await new Promise<void>((done) => other.listen(port, address, done));
+    cleanup(t, () => void other.close());
+    await assert.rejects(freePort(claims, [port, port + 1]), /no free port/);
+    assert.deepEqual(claims, []);
   });
 
   test('its database gets a free port at each start, also before the first; the rest of its config is kept', async (t) => {

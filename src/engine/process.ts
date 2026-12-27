@@ -32,6 +32,8 @@ export interface ProcessOptions {
   /** The whole environment: nothing is inherited and `env` is ignored. */
   replaceEnv?: Record<string, string>;
   keepStdout?: boolean;
+  /** Told what the child writes to its standard output, as it comes. */
+  onStdout?: (text: string) => void;
   /** With `keepStdout`: the most characters to keep (50 million unless said); more kills the group. */
   maxStdout?: number;
   /** Gets a socket whose other end is the child's descriptor 5 (internet.ts, relay.ts). It is closed when the child ends. */
@@ -129,6 +131,7 @@ export function run(command: string[], options: ProcessOptions): Promise<Process
 
     child.stdout.setEncoding('utf8').on('data', (text: string) => {
       add(text);
+      options.onStdout?.(text);
       if (!keepStdout || overflow) return;
       stdout += text;
       if (stdout.length > maxStdout) {

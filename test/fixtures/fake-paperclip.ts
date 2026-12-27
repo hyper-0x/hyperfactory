@@ -4,11 +4,12 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 
 const dir = process.argv[process.argv.indexOf('--data-dir') + 1]!;
 const read = (name: string, otherwise: any) => (existsSync(join(dir, name)) ? JSON.parse(readFileSync(join(dir, name), 'utf8')) : otherwise);
-const mode: { health?: boolean; exit?: boolean; stubborn?: boolean; companyId?: string; redirect?: boolean; identifier?: string } = read('../fake.json', {}); // beside our folder, which a first start moves away
+const mode: { health?: boolean; exit?: boolean; stubborn?: boolean; companyId?: string; redirect?: boolean; identifier?: string; late?: boolean } = read('../fake.json', {}); // beside our folder, which a first start moves away
 writeFileSync(join(dir, 'seen.json'), JSON.stringify({ args: process.argv.slice(2), env: process.env }));
 if (mode.exit) process.exit(3);
 
@@ -117,10 +118,20 @@ async function route(method: string, path: string, body: any): Promise<[number, 
   return [200, issue];
 }
 
-http.createServer((req, res) => {
+const server = http.createServer((req, res) => {
   let text = '';
   req.on('data', (d) => { text += d; }).on('end', async () => {
     const [status, value] = await route(req.method!, req.url!, text ? JSON.parse(text) : undefined);
     res.writeHead(status, { 'content-type': 'application/json', ...(status === 307 ? { location: '/api/elsewhere' } : {}) }).end(JSON.stringify(value));
   });
-}).listen(Number(process.env.PORT), '127.0.0.1');
+});
+
+// late: it listens only once a file "go" is there, so that a test can take its port first.
+while (mode.late && !existsSync(join(dir, 'go'))) await new Promise((done) => setTimeout(done, 20));
+// As the real one: a taken port is left for the next, and the line it writes says which it has.
+const listen = (port: number) => server.once('error', () => listen(port + 1)).listen(port, '127.0.0.1');
+server.once('listening', () => {
+  const { port } = server.address() as AddressInfo;
+  console.log(`\x1b[32mINFO\x1b[39m: \x1b[36mServer listener bound on 127.0.0.1:${port}; startup recovery in progress\x1b[39m`);
+});
+listen(Number(process.env.PORT));
