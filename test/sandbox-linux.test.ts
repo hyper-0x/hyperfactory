@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { sandboxed } from '../src/engine/sandbox.ts';
-import { filter } from '../src/engine/sandbox-linux.ts';
+import { filter, ofSystem } from '../src/engine/sandbox-linux.ts';
 import { selfTest } from '../src/engine/self-test.ts';
 import { makeFactory } from './factory.ts';
 import { atWork, cleanup, descendants, eventually, git, initRepo, js, linux, makeConfig, marker, node, put, script, sh, tempDir, withMarker } from './helpers.ts';
@@ -134,6 +134,23 @@ describe('the home folder', only, () => {
     cleanup(t, () => { process.execPath = before; });
     process.execPath = join(store, 'node/bin/node');
     assert.throws(() => inside(work, ['true']), /^Error: a sign-in file leads to .*store\/npmrc, and the programs that checks need are in .*store too/);
+  });
+
+  // Hiding what such a link leads to would leave a check without its programs, or nothing would start.
+  for (const to of ['/', '/usr', '/usr/bin', '/etc', 'the home folder', 'a folder that holds the home folder']) test(`a sign-in folder linked to ${to} is left as it is`, (t) => {
+    const root = realpathSync(tempDir(t));
+    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
+    put(home, { 'bin/own-tool': '#!/bin/sh\necho TOOL\n' });
+    chmodSync(join(home, 'bin/own-tool'), 0o755);
+    symlinkSync(to === 'the home folder' ? home : to.startsWith('a folder') ? root : to, join(home, '.ssh'));
+    setEnv(t, { HOME: home, PATH: `${join(home, 'bin')}:${process.env.PATH}` });
+    assert.equal(inside(work, ['/bin/sh', '-c', 'test -s /etc/passwd && own-tool']).stdout, 'TOOL\n');
+  });
+
+  // No runner has all of these, or has them apart from /usr.
+  test('the folders of the system that a link may not take', () => {
+    for (const path of ['/lib/x', '/lib64', '/lib32', '/libx32', '/nix/store', '/opt/x', '/sbin']) assert.ok(ofSystem(path), path);
+    assert.equal(ofSystem('/srv/keys'), false);
   });
 
   test('the limit on crash files cannot be changed, up or down; other limits can', (t) => {
