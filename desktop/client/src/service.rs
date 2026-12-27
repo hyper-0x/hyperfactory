@@ -28,7 +28,7 @@ const HOME_PATH: [&str; 2] = [".local/bin", ".cargo/bin"];
 const NODE_MAJOR: u32 = 26;
 const KEPT_LINES: usize = 100;
 const MAX_LINE: u64 = 4096;
-const PASSED_ON: [&str; 10] = [
+const PASSED_ON: [&str; 11] = [
     "PATH",
     "HOME",
     "USER",
@@ -39,6 +39,7 @@ const PASSED_ON: [&str; 10] = [
     "TMPDIR",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
+    "CARGO_HOME",
 ];
 /// Linux: the way to the key store and to a terminal window (DESKTOP in src/connections/signin.ts).
 #[cfg(not(windows))]

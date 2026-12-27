@@ -127,7 +127,8 @@ fn happy_path() {
 
     let env = std::fs::read_to_string(options.data_dir.join("env.json")).unwrap();
     assert!(env.contains("\"PORT\":\"0\"") && env.contains("\"FACTORY_PARENT\":\"1\""));
-    assert!(!env.contains("CARGO"), "environment was not cleared");
+    // cargo gives a test many variables of its own; CARGO_HOME is one that is passed on.
+    assert!(!env.contains("CARGO_MANIFEST"), "environment was not cleared");
 
     let started = Instant::now();
     drop(service);
