@@ -1,0 +1,37 @@
+# Temporary: what turns WSL on again after `wsl --uninstall`. One way on each machine.
+name: again
+on: { push: { branches: [sandbox-probe], paths: ['.github/workflows/again.yml'] } }
+permissions: { contents: read }
+jobs:
+  again:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { way: plain, args: '--install --no-distribution' }
+          - { way: web, args: '--install --no-distribution --web-download' }
+          - { way: update, args: '--update' }
+          - { way: update-web, args: '--update --web-download' }
+          - { way: features, args: '--install --no-distribution' }
+    name: ${{ matrix.way }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - shell: powershell
+        env: { WAY: '${{ matrix.way }}', ARGS: '${{ matrix.args }}', WSL_UTF8: '1' }
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $wsl = "$env:SystemRoot\System32\wsl.exe"; $program = "$env:ProgramFiles\WSL\wsl.exe"
+          function Say($a) { "> wsl $a"; $o = & $wsl @($a -split ' ') 2>&1 | ForEach-Object { "$_" -replace "`0", '' }; $c = $LASTEXITCODE; $o | Where-Object { $_.Trim() }; "exit $c; program there: $(Test-Path $program)" }
+          function State { 'Microsoft-Windows-Subsystem-Linux', 'VirtualMachinePlatform' | ForEach-Object { "$_ : $((Get-WindowsOptionalFeature -Online -FeatureName $_).State)" }
+            "packages: $((Get-AppxPackage -AllUsers *WindowsSubsystemForLinux*).PackageFullName -join ', ')"; "store: $((Get-AppxPackage -AllUsers Microsoft.WindowsStore).Version)"
+            "files: $((Get-Item $wsl).VersionInfo.FileVersion)" }
+          '== before'; State; Say '--version'
+          '== removed'; Say '--uninstall'; State
+          if ($env:WAY -eq 'features') { '== both Windows parts, by Windows itself'
+            'Microsoft-Windows-Subsystem-Linux', 'VirtualMachinePlatform' | ForEach-Object { $r = Enable-WindowsOptionalFeature -Online -NoRestart -All -FeatureName $_; "$_ restart needed: $($r.RestartNeeded)" } }
+          '== the way under test'; Say $env:ARGS; State
+          '== proof: does it answer, and is WSL 2 the default'
+          Say '--status'; Say '--version'; Say '--list'
+          Get-Service WSLService, vmcompute, hns -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Status)" }
+          exit 0
