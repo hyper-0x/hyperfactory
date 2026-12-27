@@ -8,7 +8,8 @@ mod windows;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use factory_client::{Error, Service};
@@ -33,9 +34,37 @@ const SOCKET: &str = "/home/factory/run/service.sock";
 const QUICK: Duration = Duration::from_secs(120);
 const LONG: Duration = Duration::from_secs(900);
 const START: Duration = Duration::from_secs(90);
-/// Free disk space needed to set up, and to start.
-const SETUP_NEEDS: u64 = 3 << 30;
-const START_NEEDS: u64 = 500 << 20;
+/// Free disk space needed to set up and to start, and what is left when we stop a running system.
+const SETUP_NEEDS: u64 = 5 << 30;
+const START_NEEDS: u64 = 3 << 30;
+const STOP_BELOW: u64 = 2 << 30;
+
+pub const DISK_FULL: &str = "The disk is almost full, so Hyperfactory stopped its Linux system before it could be damaged. Free some space, then start again.";
+
+/// The service while it runs, with the watch over the disk beside it.
+pub struct Running {
+    pub service: Service,
+    watch: Mutex<Child>,
+}
+
+impl Running {
+    /// Why the service is gone, or None while it runs.
+    pub fn exited(&self) -> Option<String> {
+        let mut watch = self.watch.lock().unwrap_or_else(|p| p.into_inner());
+        match watch.try_wait() {
+            Ok(Some(status)) if status.code() == Some(9) => Some(DISK_FULL.into()),
+            _ => self.service.exited(),
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let watch = self.watch.get_mut().unwrap_or_else(|p| p.into_inner());
+        let _ = watch.kill();
+        let _ = watch.wait();
+    }
+}
 
 pub const NO_VIRTUALIZATION: &str = "Virtualization is off on this computer, so Linux cannot run inside Windows. Turn it on in the computer's firmware (BIOS or UEFI) settings, then start this again.";
 
@@ -281,7 +310,7 @@ impl Places {
                     NO_VIRTUALIZATION.into()
                 } else {
                     format!(
-                        "Linux inside Windows did not start. Restart the computer and try again. ({said})"
+                        "Linux inside Windows did not start. Restart the computer and try again. If that does not help, remove Hyperfactory's Linux system and set it up again; your projects on Windows stay as they are. ({said})"
                     )
                 });
             }
@@ -482,7 +511,7 @@ impl Places {
     }
 
     /// Starts the service on project `id`. It lives as long as what this returns, and as this program.
-    pub fn start(&self, id: &str) -> Result<Service, String> {
+    pub fn start(&self, id: &str) -> Result<Running, String> {
         self.set_up()?;
         self.room(START_NEEDS)?;
         let start = || {
@@ -519,9 +548,14 @@ impl Places {
             })
         };
         // A first start that fails is tried once more, then said.
-        start().or_else(|_| start()).map_err(|error| match error {
+        let service = start().or_else(|_| start()).map_err(|error| match error {
             Error::Start(said) => start_failure(&said),
             other => other.to_string(),
+        })?;
+        let watch = windows::watch_disk(&self.data, STOP_BELOW, NAME)?;
+        Ok(Running {
+            service,
+            watch: Mutex::new(watch),
         })
     }
 
@@ -576,7 +610,7 @@ fn start_failure(said: &str) -> String {
     match said.lines().find_map(|line| line.strip_prefix("factory: ")) {
         Some(why) => format!("Hyperfactory did not start: {why}"),
         None => format!(
-            "Linux inside Windows did not start. Restart the computer and try again. ({said})"
+            "Linux inside Windows did not start. Restart the computer and try again. If that does not help, remove Hyperfactory's Linux system and set it up again; your projects on Windows stay as they are. ({said})"
         ),
     }
 }

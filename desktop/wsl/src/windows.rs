@@ -2,6 +2,7 @@
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use crate::run::{Input, command, run};
@@ -253,6 +254,29 @@ pub fn turn_platform_on() -> Result<(), String> {
             "Windows could not turn the feature on (dism ended with {code})"
         ))
     }
+}
+
+/// Watches the disk that has `path` while our system runs, and stops our system, and only it, when less
+/// than `low` bytes are free: a disk that fills up under it left a system that did not start again.
+/// Ends by itself when this program does.
+pub fn watch_disk(path: &Path, low: u64, system: &str) -> Result<Child, String> {
+    let script = "$drive = New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($env:HF_FILE)); \
+         while (Get-Process -Id $env:HF_PARENT -ErrorAction SilentlyContinue) { \
+         if ($drive.AvailableFreeSpace -lt [long]$env:HF_LOW) { & $env:HF_WSL --terminate $env:HF_SYSTEM; exit 9 }; \
+         Start-Sleep -Milliseconds 300 }";
+    command(system32(r"WindowsPowerShell\v1.0\powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env_remove("PSModulePath")
+        .env("HF_FILE", path)
+        .env("HF_LOW", low.to_string())
+        .env("HF_SYSTEM", system)
+        .env("HF_WSL", wsl_program())
+        .env("HF_PARENT", std::process::id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot watch the free space of the disk: {e}"))
 }
 
 /// Free bytes on the disk that has `path`.

@@ -82,10 +82,10 @@ fn demo(places: &Places, folder: &Path, branch: &str, checks: &[&str]) -> Result
     let step = |what: &str| println!("[{:>6} ms] {what}", started.elapsed().as_millis());
     let (project, base) = places.send(folder, branch, &checks)?;
     step("the project is in");
-    let service = places.start(&project)?;
+    let running = places.start(&project)?;
     step("the service is ready");
-    let client = service.client();
-    let said = |e: factory_client::Error| match service.exited() {
+    let client = running.service.client();
+    let said = |e: factory_client::Error| match running.exited() {
         Some(why) => why,
         None => e.to_string(),
     };
@@ -123,7 +123,7 @@ fn demo(places: &Places, folder: &Path, branch: &str, checks: &[&str]) -> Result
                     Some(Change::Run(id)) if id == run.id => break,
                     Some(_) => {}
                     None => {
-                        return Err(service
+                        return Err(running
                             .exited()
                             .unwrap_or_else(|| "the service stopped answering".into()));
                     }
@@ -153,7 +153,7 @@ fn demo(places: &Places, folder: &Path, branch: &str, checks: &[&str]) -> Result
     let made = places.bring(&project, folder, &run.id, &base, &shown)?;
     step(&format!("the branch {made} is in your project, at {shown}"));
     drop(events);
-    drop(service);
+    drop(running);
     places.stop()?;
     step("stopped");
     Ok(())
