@@ -1,0 +1,59 @@
+# TEMPORARY: which AppArmor profile of our own lets bubblewrap work on Ubuntu 24.04.
+name: try
+on:
+  push:
+    branches: [linux-package]
+permissions:
+  contents: read
+jobs:
+  try:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - run: |
+          set +e
+          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q bubblewrap apparmor-utils > /dev/null
+          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.apparmor_restrict_unprivileged_unconfined
+          dpkg-query -W apparmor bubblewrap; uname -r; command -v aa-exec; ls /etc/apparmor.d | grep -i -e bwrap -e hyper
+          sudo mkdir -p /usr/lib/try && printf '#!/bin/sh\nexec /usr/bin/bwrap "$@"\n' | sudo tee /usr/lib/try/bwrap > /dev/null && sudo chmod 755 /usr/lib/try/bwrap
+          sudo tee /etc/apparmor.d/hyperfactory-try > /dev/null <<'P'
+          abi <abi/4.0>,
+          profile try-named flags=(attach_disconnected,mediate_deleted) {
+            capability, network, unix, signal, ptrace, userns, mount, umount, pivot_root,
+            file rwlk /{,**},
+            /usr/bin/bwrap mr,
+            /usr/lib/** mr,
+            px /** -> try-sandboxed,
+          }
+          profile try-path /usr/lib/try/bwrap flags=(attach_disconnected,mediate_deleted) {
+            capability, network, unix, signal, ptrace, userns, mount, umount, pivot_root,
+            file rwlk /{,**},
+            /usr/bin/bwrap mrix,
+            /usr/bin/dash mr,
+            /usr/lib/** mr,
+            px /** -> try-sandboxed,
+          }
+          profile try-sandboxed flags=(attach_disconnected,mediate_deleted) {
+            file rwlkm /{,**},
+            network, unix, signal, ptrace, mqueue, io_uring,
+            ix /**,
+          }
+          P
+          sudo apparmor_parser -r /etc/apparmor.d/hyperfactory-try; echo "load $?"
+          box="--unshare-all --die-with-parent --ro-bind / / --dev /dev --proc /proc"
+          inside='cat /proc/self/attr/current; grep -E "^Cap(Eff|Prm)" /proc/self/status; unshare -Ur sh -c "cat /proc/self/attr/current; mount -t tmpfs x /mnt && echo MOUNTED-BAD"; true'
+          try() { echo "--- $*"; "$@" 2>&1 | tail -8; echo "= ${PIPESTATUS[0]}"; }
+          cp /usr/bin/true /tmp/own-true; echo 'void __attribute__((constructor)) x(){write(2,"PRELOADED\n",10);}' > /tmp/p.c; gcc -w -shared -fPIC -o /tmp/p.so /tmp/p.c
+          for v in 0 1; do
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_unconfined=$v
+            try /usr/bin/bwrap $box true
+            try aa-exec -p try-named -- /usr/bin/bwrap $box sh -c "$inside"
+            try /usr/lib/try/bwrap $box sh -c "$inside"
+            try aa-exec -p try-named -- /usr/bin/unshare -Ur true
+            try aa-exec -p try-named -- /bin/sh -c 'unshare -Ur echo GOT-USERNS-CAPS'
+            try aa-exec -p try-named -- /tmp/own-true
+            try aa-exec -p try-named -- /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /tmp/own-true
+            try env LD_PRELOAD=/tmp/p.so aa-exec -p try-named -- /usr/bin/bwrap $box true
+            try aa-exec -p try-path -- /bin/sh -c 'cat /proc/self/attr/current; unshare -Ur echo GOT-USERNS-CAPS'
+          done
+          sudo dmesg | grep -i 'apparmor="DENIED"' | tail -30
