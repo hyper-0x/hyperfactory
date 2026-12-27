@@ -132,6 +132,8 @@ while (mode.late && !existsSync(join(dir, 'go'))) await new Promise((done) => se
 const listen = (port: number) => server.once('error', () => listen(port + 1)).listen(port, '127.0.0.1');
 server.once('listening', () => {
   const { port } = server.address() as AddressInfo;
-  console.log(`\x1b[32mINFO\x1b[39m: \x1b[36mServer listener bound on 127.0.0.1:${port}; startup recovery in progress\x1b[39m`);
+  // In two pieces, as a full pipe may hand it on.
+  process.stdout.write('\x1b[32mINFO\x1b[39m: \x1b[36mServer listener ');
+  setTimeout(() => process.stdout.write(`bound on 127.0.0.1:${port}; startup recovery in progress\x1b[39m\n`), 100);
 });
 listen(Number(process.env.PORT));

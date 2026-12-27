@@ -5,7 +5,6 @@ import { createServer } from 'node:net';
 import type { Server } from 'node:net';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { stripVTControlCharacters } from 'node:util';
 import type { Engine, PaperclipStatus, Store } from '../contract.ts';
 import { redact } from '../connections/redact.ts';
 import { LOG_LIMIT, run } from '../engine/process.ts';
@@ -138,7 +137,11 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       abort.abort();
       set('failed', why);
     };
-    const timer = setTimeout(() => fail('Paperclip did not get ready in time.'), options.startMs ?? START_MS);
+    let late = false; // out of time: what it wrote is shown, as when it stops by itself
+    const timer = setTimeout(() => {
+      late = !abort.signal.aborted;
+      fail('Paperclip did not get ready in time.');
+    }, options.startMs ?? START_MS);
     try {
       await gone;
       abort.signal.throwIfAborted();
@@ -170,15 +173,15 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       const onStdout = (text: string) => {
         if (listening) return;
         said += text;
-        listening = LISTENING.exec(stripVTControlCharacters(said))?.[1];
+        listening = LISTENING.exec(said)?.[1];
         said = said.slice(-200); // the line may come in two pieces
       };
       // Its own process group, with its database in it; the watchdog kills the group if we are killed.
       gone = run(command, { cwd: folder, replaceEnv: env, signal: abort.signal, onStdout }).then(({ log }) => {
-        if (abort.signal.aborted) return;
+        if (abort.signal.aborted && !late) return;
         const lines = redact(log, current.secret).trimEnd().split('\n');
         if (log.length >= LOG_LIMIT) lines.shift(); // cut in the middle, so perhaps in the middle of the secret
-        console.error(`factory paperclip: it stopped by itself; its last output:\n${lines.slice(-LAST_LINES).join('\n')}`);
+        console.error(`factory paperclip: it ${late ? 'did not get ready in time' : 'stopped by itself'}; its last output:\n${lines.slice(-LAST_LINES).join('\n')}`);
         fail('Paperclip stopped by itself.');
       });
 
@@ -294,7 +297,8 @@ export async function freePort(claims: Server[], range: readonly [number, number
     if (!claim) continue;
     // A program on any of these has the port; on macOS each can be held while the others are free.
     let free = false;
-    for (const host of ['0.0.0.0', '::', '127.0.0.1']) {
+    // IPv4 only: our address is, and a machine may have no IPv6 at all.
+    for (const host of ['0.0.0.0', '127.0.0.1']) {
       const server = await listen(port, host);
       free = server !== null;
       if (!server) break;
