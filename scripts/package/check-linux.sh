@@ -63,6 +63,9 @@ if [ "${2:-}" = --after-reboot ]; then
   ok "after a restart of the machine: profiles loaded, a demo run works, others' bubblewrap as before"
   exit 0
 fi
+# Another program's bubblewrap is there before we are.
+apt update
+apt install bubblewrap
 other > "$S/other-before"
 sed 's/^/check-linux: another program, before installing: /' "$S/other-before"
 
