@@ -25,12 +25,13 @@ function runIn(state: RunState, changes: Partial<Run> = {}): Run {
 }
 const result = (name: string, exitCode: number | null = 0, log = `${name} log`): CheckResult => ({ name, exitCode, durationMs: 1, log });
 const good = {
-  start: { type: 'start', actor: system, baseSha: 'newbase', branch: 'factory/new', worktreePath: '/w/new' },
+  start: { type: 'start', actor: system, baseSha: 'newbase', branch: 'factory/new', worktreePath: '/w/new', project: '1:2' },
   worker_exit: { type: 'worker_exit', actor: system, attempt: 5, exitCode: 0, headSha: 'newhead', changedFiles: ['a.ts'], log: 'worker log', use: null },
   checks_done: { type: 'checks_done', actor: system, attempt: 5, sha: 'head', results: [result('lint'), result('unit')] },
   review_done: { type: 'review_done', actor: system, attempt: 5, sha: 'head', review: { summary: 's', findings: [] }, use: null },
   approve: { type: 'approve', actor: human, sha: 'head' },
   reject: { type: 'reject', actor: human, comment: 'do better' },
+  writing: { type: 'writing', actor: system },
   published: { type: 'published', actor: system, sha: 'head', ref: 'refs/heads/factory/r1' },
   failed: { type: 'failed', actor: system, attempt: 5, reason: 'crashed' },
   retry: { type: 'retry', actor: human },
@@ -79,7 +80,7 @@ const table: Record<RunState, Partial<Record<Type, RunState>>> = {
   CHECKING: { checks_done: 'REVIEWING', failed: 'NEEDS_ATTENTION', cancel: 'CANCELLED' },
   REVIEWING: { review_done: 'AWAITING_APPROVAL', failed: 'NEEDS_ATTENTION', cancel: 'CANCELLED' },
   AWAITING_APPROVAL: { approve: 'PUBLISHING', reject: 'BUILDING', cancel: 'CANCELLED' },
-  PUBLISHING: { published: 'DONE', failed: 'NEEDS_ATTENTION', cancel: 'CANCELLED' },
+  PUBLISHING: { writing: 'PUBLISHING', published: 'DONE', failed: 'NEEDS_ATTENTION' },
   DONE: {},
   NEEDS_ATTENTION: { retry: 'QUEUED', cancel: 'CANCELLED' },
   CANCELLED: {},
@@ -91,7 +92,8 @@ describe('every state with every event type', () => {
       const run = runIn(state);
       if (!to) {
         refused(run, { ...good[type], ...('attempt' in good[type] ? { attempt: run.attempt } : {}) } as RunEvent);
-        // Not even with every sha of the run set and equal.
+        // Not even with every sha of the run set and equal; but for the one way to publish from needing attention (below).
+        if (state === 'NEEDS_ATTENTION' && type === 'published') return;
         refused(runIn(state, { attempt: 5, headSha: 'head', checkedSha: 'head', reviewedSha: 'head', approvedSha: 'head' }), good[type]);
       } else assert.equal(apply(run, good[type]).state, to);
     });
@@ -100,7 +102,7 @@ describe('every state with every event type', () => {
 
 describe('QUEUED', () => {
   test('start sets the worktree and counts the attempt', () => {
-    gives(runIn('QUEUED'), good.start, { state: 'BUILDING', attempt: 1, triesUsed: 1, baseSha: 'newbase', branch: 'factory/new', worktreePath: '/w/new' });
+    gives(runIn('QUEUED'), good.start, { state: 'BUILDING', attempt: 1, triesUsed: 1, baseSha: 'newbase', branch: 'factory/new', worktreePath: '/w/new', project: '1:2' });
   });
   test('start after a retry keeps base, branch, worktree, head and feedback, and clears the evidence', () => {
     const run = runIn('QUEUED', { attempt: 4, triesUsed: 0, baseSha: 'base', branch: 'factory/r1', worktreePath: '/w/r1', headSha: 'head', checkedSha: 'x', reviewedSha: 'y', approvedSha: 'z', feedback: 'fix it' });
@@ -168,7 +170,7 @@ describe('REVIEWING', () => {
 
 describe('AWAITING_APPROVAL', () => {
   const run = runIn('AWAITING_APPROVAL');
-  test('approve', () => gives(run, good.approve, { state: 'PUBLISHING', approvedSha: 'head' }));
+  test('approve', () => gives(run, good.approve, { state: 'PUBLISHING', approvedSha: 'head', written: false }));
   test('approve needs all four to be the same', () => {
     refused(run, { ...good.approve, sha: 'other' });
     refused(run, { ...good.approve, sha: '' });
@@ -192,13 +194,25 @@ describe('failed, retry, cancel', () => {
   for (const state of ['BUILDING', 'CHECKING', 'REVIEWING', 'PUBLISHING'] as const) {
     test(`failed in ${state}`, () => gives(runIn(state), good.failed, { state: 'NEEDS_ATTENTION', reason: 'crashed' }));
   }
+  test('approval notes that nothing is written yet, and writing that it is', () => {
+    assert.equal(apply(runIn('AWAITING_APPROVAL'), good.approve).written, false);
+    gives(runIn('PUBLISHING', { written: false }), good.writing, { written: true });
+  });
+  test('what could not be checked stays on a cancelled run', () => {
+    gives(runIn('NEEDS_ATTENTION'), { ...good.cancel, unchecked: 'not looked' }, { state: 'CANCELLED', reason: 'not looked' });
+  });
+  test('an approved run that needs attention is published once its branch was seen', () => {
+    gives(runIn('NEEDS_ATTENTION', { approvedSha: 'head' }), good.published, { state: 'DONE', reason: null });
+    refused(runIn('NEEDS_ATTENTION', { approvedSha: 'other' }), good.published);
+    refused(runIn('NEEDS_ATTENTION'), good.published);
+  });
   test('retry publishes again only what was approved', () => {
     gives(runIn('NEEDS_ATTENTION', { approvedSha: 'head' }), good.retry, { state: 'PUBLISHING', reason: null });
     for (const changes of [{ approvedSha: 'other' }, { approvedSha: null }, { approvedSha: null, headSha: null }]) {
       gives(runIn('NEEDS_ATTENTION', changes), good.retry, { state: 'QUEUED', triesUsed: 0, reason: null });
     }
   });
-  for (const state of STATES.filter((s) => s !== 'DONE' && s !== 'CANCELLED')) test(`cancel in ${state} keeps the record`, () => gives(runIn(state), good.cancel, { state: 'CANCELLED', reason: null }));
+  for (const state of STATES.filter((s) => s !== 'DONE' && s !== 'CANCELLED' && s !== 'PUBLISHING')) test(`cancel in ${state} keeps the record`, () => gives(runIn(state), good.cancel, { state: 'CANCELLED', reason: null }));
 });
 
 describe('attempts', () => {

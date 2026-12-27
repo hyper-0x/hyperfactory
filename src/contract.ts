@@ -30,13 +30,17 @@ export interface Run {
   baseSha: string | null;
   branch: string | null;
   worktreePath: string | null;
+  /** What tells the project's git folder apart, noted at the start (git.ts, projectMark). Missing on older runs. */
+  project?: string | null;
+  /** False: approved, and we have not yet set about making the branch in the project. Missing on older runs. */
+  written?: boolean;
   headSha: string | null;
   checkedSha: string | null;
   reviewedSha: string | null;
   approvedSha: string | null;
   /** What the next build must fix: failing check log, review findings or the human's comment. */
   feedback: string | null;
-  /** Why the run is in NEEDS_ATTENTION. */
+  /** Why the run is in NEEDS_ATTENTION, or what could not be checked when it was cancelled. */
   reason: string | null;
   /** Where the request came from; null: typed in the app. No transition reads it. */
   source: RunSource | null;
@@ -76,7 +80,7 @@ export interface Review {
 }
 
 export type RunEvent =
-  | { type: 'start'; actor: Actor; baseSha: string; branch: string; worktreePath: string }
+  | { type: 'start'; actor: Actor; baseSha: string; branch: string; worktreePath: string; project?: string | null }
   | { type: 'worker_exit'; actor: Actor; attempt: number; exitCode: number | null; headSha: string | null; changedFiles: string[]; log: string; use: ToolUse | null }
   | { type: 'checks_done'; actor: Actor; attempt: number; sha: string; results: CheckResult[] }
   /** `review` is null when the reviewer's output was not valid. `use`: evidence only, null when no tool ran. */
@@ -84,10 +88,13 @@ export type RunEvent =
   | { type: 'approve'; actor: Actor; sha: string }
   | { type: 'reject'; actor: Actor; comment: string }
   | { type: 'published'; actor: Actor; sha: string; ref: string }
+  /** Publishing is about to make the branch in the project. */
+  | { type: 'writing'; actor: Actor }
   /** Timeout, crash, restart or publish failure. */
   | { type: 'failed'; actor: Actor; attempt: number; reason: string }
   | { type: 'retry'; actor: Actor }
-  | { type: 'cancel'; actor: Actor };
+  /** `unchecked`: what could not be found out about an approved run, in a sentence for the person. */
+  | { type: 'cancel'; actor: Actor; unchecked?: string };
 
 export interface CheckConfig {
   name: string;

@@ -164,7 +164,8 @@ test('a project whose folder is away is named as that', async (t) => {
   renameSync(f.repo, `${f.repo}-away`);
   await f.engine.act(run.id, { type: 'approve', sha: run.headSha! }, human);
   await f.engine.idle();
-  assert.equal(f.get(run.id).reason, `the project's folder is not there: ${f.repo}`);
+  assert.ok(f.get(run.id).reason!.startsWith("the project's folder is not there"), f.get(run.id).reason!);
+  assert.ok(f.get(run.id).reason!.includes(`put the original folder back at ${f.repo} and press Retry`));
 });
 
 test('canStart asks the commit of the base branch, not the open checkout, also of a bare project', async (t) => {

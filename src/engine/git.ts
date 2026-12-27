@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { run } from './process.ts';
@@ -138,6 +138,63 @@ async function ask(project: string, args: string[]): Promise<string> {
 
 /** Untrusted text for a message: one line, printable, short. */
 const clean = (text: string): string => text.replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
+
+/** A folder's inode and time of creation. Not the device number, which changes for an external disk. */
+function folderMark(folder: string): string {
+  const { ino, birthtimeNs } = statSync(folder, { bigint: true });
+  return `${ino}:${birthtimeNs}`;
+}
+
+/** What tells the project's git folder apart from a copy, a clone or another one at the same path; null: there is none. */
+export async function projectMark(project: string): Promise<string | null> {
+  try {
+    return folderMark(await ask(project, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the project's folder is there and, for a run that noted it, still the one it started from. Throws
+ * where that cannot be told: something that may be it is there, and git cannot read it.
+ */
+export async function sameProject(project: string, mark: string | null | undefined): Promise<boolean> {
+  if (!statSync(project, { throwIfNoEntry: false })?.isDirectory()) return false;
+  const now = await projectMark(project);
+  if (now !== null) return !mark || now === mark;
+  // Neither a `.git` nor the `HEAD` of a bare repository: not a repository at all.
+  if (!['.git', 'HEAD'].some((name) => statSync(join(project, name), { throwIfNoEntry: false }))) return false;
+  throw new Error(`git cannot read the project's folder: ${project}`);
+}
+
+export async function assertSameProject(project: string, mark: string | null | undefined): Promise<void> {
+  if (await sameProject(project, mark).catch(() => false)) return;
+  throw new Error(
+    "the project's folder is not there, or is not the one this run started from (a copy, a clone or a restored backup counts as another): " +
+      `put the original folder back at ${project} and press Retry, or open the project at its new place and start a new run`,
+  );
+}
+
+/**
+ * Whether the project's branch is at the commit, or with `ahead` has it under later ones: it was published. "No"
+ * only where git says so cleanly; every failure throws.
+ */
+export async function hasPublished(project: string, branch: string, sha: string, ahead: boolean): Promise<boolean> {
+  const ref = `refs/heads/${branch}`;
+  const said = async (args: string[]) => {
+    const result = await exec(project, args);
+    if (result.exitCode === 0 || result.exitCode === 1) return { found: result.exitCode === 0, out: result.stdout.trim() };
+    throw new Error(`git could not look for ${branch} in the project: ${result.log.trim() || 'it did not finish'}`);
+  };
+  const at = await said(['rev-parse', '-q', '--verify', ref]);
+  if (at.found) return at.out === sha || (ahead && (await said(['merge-base', '--is-ancestor', sha, at.out])).found);
+  // git says the same of a branch it cannot read. So: no file of that name, and the branches can be read at all.
+  const common = await ask(project, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (statSync(join(common, ref), { throwIfNoEntry: false }) || !(await ask(project, ['for-each-ref', '--count=1']))) {
+    throw new Error(`git could not look for ${branch} in the project: its branches cannot be read`);
+  }
+  return false;
+}
 
 /**
  * The factory's own repository for one project. All copies, run branches, diffs and commits live in it, so
@@ -630,27 +687,41 @@ function assertNoLinks(common: string, ref: string): void {
  */
 export async function publish(
   repo: Repo,
-  { branch, baseSha, sha }: { branch: string; baseSha: string; sha: string },
+  { branch, baseSha, sha, project, writing }: { branch: string; baseSha: string; sha: string; project?: string | null; writing?: () => void },
   signal?: AbortSignal,
 ): Promise<void> {
   const ref = `refs/heads/${branch}`;
   if ((await tip(repo.git, ours(repo), ref, signal)) !== sha) throw new Error(`${branch} no longer points at the approved commit`);
+  if (!(await tip(repo.project, [], baseSha, signal))) {
+    throw new Error(`the project no longer has the commit this run started from (${baseSha}), so nothing is published: bring that commit back and press Retry, or start a new run`);
+  }
   await assertOwnGitFolder(repo.project);
-  assertNoLinks(repo.common, ref);
+  // Asked now: the git folder of a linked worktree can have moved since the start, and another be where it was.
+  const common = await ask(repo.project, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  assertNoLinks(common, ref);
   await assertNoRefHook(repo.project, signal);
   // When the first fails, the pack is cut short and the second refuses it.
   const script =
     'git --git-dir="$1" pack-objects --revs --stdout -q --thin |\n' +
     `GIT_OBJECT_DIRECTORY="$2" git --git-dir="$1" index-pack --stdin --fix-thin --strict=${OLD_FAULTS.map((fault) => `${fault}=ignore`)}`;
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
-  const moved = await run(['/bin/sh', '-c', script, 'sh', repo.git, join(repo.common, 'objects')], {
+  const moved = await run(['/bin/sh', '-c', script, 'sh', repo.git, join(common, 'objects')], {
     cwd: repo.git,
     env: identity,
     input: `${sha}\n^${baseSha}\n`,
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
+  // Before the branch: nothing is published into another repository than the run started from. A folder
+  // swapped meanwhile is also why, more likely than what git says of it.
+  await assertSameProject(repo.project, project);
   if (moved.exitCode !== 0) throw new Error(`could not copy the commit into the project: ${moved.log.trim()}`);
-  if ((await tip(repo.project, [], ref, signal)) === sha) return;
+  const there = await tip(repo.project, [], ref, signal);
+  if (there === sha) return;
+  if (there) {
+    throw new Error(`the project already has a branch ${branch} that is not the approved commit, so nothing is published: rename or delete that branch, then press Retry`);
+  }
+  // Noted right before the one step that publishes: until here, a branch of that name is not our doing.
+  writing?.();
   // The empty old value: only if there is no such branch.
   const made = await exec(repo.project, ['update-ref', '--no-deref', ref, sha, ''], signal);
   if (made.exitCode !== 0) throw new Error(`could not create ${branch} in the project: ${made.log.trim()}`);
