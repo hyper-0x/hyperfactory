@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Engine, PaperclipStatus, Store } from '../contract.ts';
 import { redact } from '../connections/redact.ts';
 import { LOG_LIMIT, run } from '../engine/process.ts';
+import { onWsl } from '../engine/sandbox-linux.ts';
 import { api, ID, id, ok, type Api } from './api.ts';
 import { setDatabasePort } from './config.ts';
 import { openState } from './state.ts';
@@ -46,8 +47,10 @@ export interface PaperclipService {
   call(body: unknown): void;
 }
 
-export function createPaperclip(options: { dataDir: string; engine: Engine; store: Store; startMs?: number; handoverMs?: number }): PaperclipService {
+export function createPaperclip(options: { dataDir: string; engine: Engine; store: Store; startMs?: number; handoverMs?: number; wsl?: boolean }): PaperclipService {
   const dataDir = resolve(options.dataDir);
+  // Paperclip runs agents and keeps their keys, which the Windows user's programs could read in WSL.
+  const wsl = options.wsl ?? onWsl();
   const installed = join(dataDir, 'tools', 'paperclip', 'node_modules');
   const program = join(installed, '.bin', 'paperclipai');
   const folder = join(dataDir, 'paperclip');
@@ -195,6 +198,7 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
     status,
 
     on() {
+      if (wsl) throw new PaperclipError(409, 'Paperclip does not work on Windows yet.');
       const { state: now } = status();
       if (now !== 'off' && now !== 'failed') throw new PaperclipError(409, `Paperclip is ${now === 'missing' ? 'not installed' : now}`);
       saved.enabled = true;
@@ -222,7 +226,7 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
 
     boot(own) {
       address = own;
-      if ((saved.enabled || state.unreadable) && existsSync(program)) void start();
+      if (!wsl && (saved.enabled || state.unreadable) && existsSync(program)) void start();
     },
 
     stop: end,

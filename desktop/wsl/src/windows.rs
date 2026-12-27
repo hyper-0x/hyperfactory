@@ -161,26 +161,33 @@ pub fn wsl_version() -> Result<Option<[u32; 3]>, String> {
     }
 }
 
-/// An installed WSL is used as it is when it is new enough; without one, Microsoft's installer is
-/// downloaded into `data`, checked and run. `others`: Linux systems of the person are registered.
-pub fn ensure_wsl(data: &Path, others: bool, say: &dyn Fn(&str)) -> Result<(), String> {
+pub const WSL_NEEDED: &str = "Microsoft's Windows Subsystem for Linux (WSL) 3.0.5 is not installed. It is downloaded from Microsoft (about 370 MB) and installed, which takes an administrator's permission. It stays when Hyperfactory is removed.";
+
+/// Whether WSL has to be installed. An installed one is used as it is when it is new enough, and
+/// otherwise left alone. `others`: Linux systems of the person are registered.
+pub fn wsl_missing(others: bool, say: &dyn Fn(&str)) -> Result<bool, String> {
     let [a, b, c] = MINIMUM;
     if let Some(found) = wsl_version()? {
         let [x, y, z] = found;
         say(&format!("WSL {x}.{y}.{z} is installed."));
         return if found >= MINIMUM {
-            Ok(())
+            Ok(false)
         } else {
             Err(format!(
-                "WSL {x}.{y}.{z} is installed, and {a}.{b}.{c} or newer is needed. We do not update it: WSL is shared with your other Linux systems. If you update it yourself (\"wsl --update\"), that affects them too."
+                "WSL {x}.{y}.{z} is installed, and {a}.{b}.{c} or newer is needed. We do not update it: WSL is shared with your other Linux systems. If you update it yourself (\"wsl --update\"), that affects them too. Nothing was changed."
             ))
         };
     }
     if others {
         return Err(format!(
-            "An older WSL, the one built into Windows, is here with your Linux systems, and {a}.{b}.{c} or newer is needed. We do not update it. If you update it yourself (\"wsl --update\"), that affects your Linux systems too."
+            "An older WSL, the one built into Windows, is here with your Linux systems, and {a}.{b}.{c} or newer is needed. We do not update it. If you update it yourself (\"wsl --update\"), that affects your Linux systems too. Nothing was changed."
         ));
     }
+    Ok(true)
+}
+
+/// Downloads Microsoft's installer into `data`, checks it and runs it. Only after the person agreed.
+pub fn install_wsl(data: &Path, say: &dyn Fn(&str)) -> Result<(), String> {
     say("Downloading WSL from Microsoft (about 370 MB).");
     let file = data.join("wsl.msi");
     let _ = fs::remove_file(&file);
@@ -199,16 +206,21 @@ pub fn ensure_wsl(data: &Path, others: bool, say: &dyn Fn(&str)) -> Result<(), S
     .arg(MSI.0);
     let fetched = run(&mut curl, Input::None, INSTALL)?;
     if !fetched.ok() {
-        return Err(format!("WSL could not be downloaded: {}", fetched.said()));
+        let _ = fs::remove_file(&file);
+        return Err(format!(
+            "WSL could not be downloaded, and nothing was installed: {}",
+            fetched.said()
+        ));
     }
     let held = microsofts(&file, MSI.1)?;
     say("Installing WSL. Windows asks you for permission.");
     let code = elevated(
         &system32("msiexec.exe"),
         &format!("/i \"{}\" /quiet /norestart", held.path.display()),
-    )?;
+    );
     drop(held);
     let _ = fs::remove_file(&file);
+    let code = code?;
     // 3010: done, and Windows wants a restart.
     if (code != 0 && code != 3010) || wsl_version()?.is_none() {
         return Err(format!(
@@ -221,6 +233,7 @@ pub fn ensure_wsl(data: &Path, others: bool, say: &dyn Fn(&str)) -> Result<(), S
 pub const PLATFORM_NEEDED: &str = "The Windows feature \"Virtual Machine Platform\" is off, and Linux inside Windows needs it. Turning it on takes an administrator's permission and then a restart of the computer, which you do yourself. Some other virtual machine programs may run slower afterwards.";
 pub const RESTART_NEEDED: &str = "Restart the computer yourself, then start this again: the Windows feature \"Virtual Machine Platform\" starts working after a restart.";
 
+#[derive(Clone, Copy, PartialEq)]
 pub enum Platform {
     Ready,
     Off,
@@ -239,6 +252,18 @@ pub fn platform() -> Result<Platform, String> {
         Some(("1", _)) => Platform::Restart,
         _ => Platform::Off,
     })
+}
+
+/// Whether the firmware has virtualization off. Only a clear answer counts: with a hypervisor running,
+/// Windows says nothing true about the firmware.
+pub fn virtualization_off() -> Result<bool, String> {
+    let off = powershell(
+        "if (-not (Get-CimInstance Win32_ComputerSystem).HypervisorPresent -and \
+         -not (@(Get-CimInstance Win32_Processor) | Where-Object VirtualizationFirmwareEnabled)) { 'off' }",
+        &[],
+        QUICK,
+    )?;
+    Ok(off == "off")
 }
 
 /// Turns "Virtual Machine Platform" on. Only after the person agreed. We never restart the computer.
@@ -300,7 +325,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("in")).unwrap();
         fs::canonicalize(&dir)
-            .map(|d| d.to_str().unwrap().trim_start_matches(r"\\?\").into())
+            .map(|d| crate::plain_path(d.to_str().unwrap()).into())
             .unwrap()
     }
 

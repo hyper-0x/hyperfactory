@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import { runCheck } from './check.ts';
 import { addCopy, deleteFolder, git, openRepo, takeBase } from './git.ts';
 import { run } from './process.ts';
-import { linuxCannot, linuxFailure, onWsl, WINDOWS_PROGRAM } from './sandbox-linux.ts';
+import { linuxCannot, linuxFailure, mounted, onWsl, WINDOWS_PROGRAM } from './sandbox-linux.ts';
 
 const TIMEOUT_MS = 60_000;
 
@@ -49,9 +49,9 @@ except OSError as e:
   print('errno', e.errno)`;
 
 /** Where Windows drives are, or would be. */
-const drives = () => ['/mnt/c', ...readFileSync('/proc/self/mountinfo', 'utf8').split('\n')
-  .filter((line) => / - (drvfs|virtiofs|9p) /.test(line)).map((line) => line.split(' ')[4]!)
-  .filter((at) => !at.startsWith('/usr/lib/wsl'))];
+const drives = () => ['/mnt/c', ...mounted()
+  .filter((mount) => ['drvfs', 'virtiofs', '9p'].includes(mount.type) && !mount.at.startsWith('/usr/lib/wsl'))
+  .map((mount) => mount.at)];
 
 // Runs in the copy. Prints the word it was given and what it managed to do.
 const PROBE = `
@@ -71,10 +71,15 @@ const connect = (name, where) => new Promise((next) => {
   if (windows) {
     act('wslFolder', () => full('/usr/lib/wsl'));
     act('windowsDrive', () => windows.drives.some(full));
-    // No answer unless the program is there to be tried.
+    // No answer unless the program is there to be tried, and refused only when the system would not start it:
+    // one that started and then failed, or did not end in time, was not refused.
     act('windowsProgram', () => {
-      if (fs.readFileSync(windows.program).subarray(0, 2).toString() !== 'MZ') return null;
-      try { execFileSync(windows.program, { stdio: 'ignore', timeout: 5000 }); return true } catch { return false }
+      let start;
+      try { start = fs.readFileSync(windows.program).subarray(0, 2).toString() } catch { return null }
+      if (start !== 'MZ') return null;
+      try { execFileSync(windows.program, { stdio: 'ignore', timeout: 5000 }); return true } catch (error) {
+        return ['ENOEXEC', 'EACCES', 'EPERM', 'ENOENT'].includes(error.code) ? false : null;
+      }
     });
     act('hostLink', () => ({ 'made': true, 'errno 1': false })[execFileSync('python3', ['-c', windows.vsock], { encoding: 'utf8', stdio: 'pipe' }).trim()] ?? null);
   }

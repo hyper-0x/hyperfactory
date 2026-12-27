@@ -17,6 +17,7 @@ use std::time::Duration;
 use factory_client::{Error, Service};
 
 use run::{Done, Input, command, run, stream};
+use windows::Platform;
 pub use windows::{PLATFORM_NEEDED, RESTART_NEEDED};
 
 const NAME: &str = "hyperfactory";
@@ -41,7 +42,16 @@ const SETUP_NEEDS: u64 = 5 << 30;
 const START_NEEDS: u64 = 3 << 30;
 const STOP_BELOW: u64 = 2 << 30;
 
-pub const DISK_FULL: &str = "The disk is almost full, so Hyperfactory stopped its Linux system before it could be damaged. Free some space, then start again.";
+/// Said wherever the person is asked to free space.
+macro_rules! does_not_shrink {
+    () => {
+        " Hyperfactory's own Linux disk does not get smaller by itself when files in it are deleted; removing Hyperfactory's Linux system gives that space back, and its runs are deleted with it."
+    };
+}
+pub const DISK_FULL: &str = concat!(
+    "The disk is almost full, so Hyperfactory stopped its Linux system before it could be damaged. Free some space, then start again.",
+    does_not_shrink!()
+);
 
 /// The service while it runs, with the watch over the disk beside it.
 pub struct Running {
@@ -81,9 +91,98 @@ pub struct Places {
 
 pub enum Setup {
     Ready,
-    /// Nothing was changed: the person has to see this and agree first.
-    NeedsAgreement(&'static str),
+    /// Nothing was changed: the person has to see these changes to Windows and agree to them.
+    NeedsAgreement(String),
+    /// Our system holds runs and can only be made again, which deletes them: ask first.
+    RunsInTheWay(&'static str),
     NeedsRestart(&'static str),
+}
+
+pub const RUNS_IN_THE_WAY: &str = "Hyperfactory's Linux system is damaged and has to be made again. It holds your runs, and making it again deletes them; your projects on Windows stay as they are. Nothing was deleted.";
+
+/// What set-up finds out about Windows before it changes anything, and the two changes it can make.
+trait Host {
+    /// Whether Microsoft's installer has to be run. An error: a WSL is there that we do not touch.
+    fn wsl_missing(&self) -> Result<bool, String>;
+    fn platform(&self) -> Result<Platform, String>;
+    fn virtualization_off(&self) -> Result<bool, String>;
+    /// Free bytes where our system will be.
+    fn free(&self) -> Result<u64, String>;
+    fn install_wsl(&self) -> Result<(), String>;
+    fn turn_platform_on(&self) -> Result<(), String>;
+}
+
+/// Looks at everything, then asks once for all of it, then changes it. `room`: a system has still to
+/// be made. None: Windows is ready.
+fn prepare(host: &dyn Host, room: bool, agreed: bool) -> Result<Option<Setup>, String> {
+    let missing = host.wsl_missing()?;
+    let platform = host.platform()?;
+    if platform != Platform::Restart && host.virtualization_off()? {
+        return Err(format!("{NO_VIRTUALIZATION} Nothing was changed."));
+    }
+    if room && host.free()? < SETUP_NEEDS {
+        return Err(format!(
+            "Setting up needs {} GB of free disk space. Free some space, then try again. Nothing was changed.",
+            SETUP_NEEDS >> 30
+        ));
+    }
+    let off = platform == Platform::Off;
+    if (missing || off) && !agreed {
+        let mut changes = vec![];
+        if missing {
+            changes.push(windows::WSL_NEEDED);
+        }
+        if off {
+            changes.push(PLATFORM_NEEDED);
+        }
+        return Ok(Some(Setup::NeedsAgreement(format!(
+            "Hyperfactory needs these changes to Windows:\n- {}",
+            changes.join("\n- ")
+        ))));
+    }
+    if missing {
+        host.install_wsl()?;
+    }
+    if off {
+        host.turn_platform_on().map_err(|why| {
+            if missing {
+                format!("Microsoft's WSL was installed and stays. {why}")
+            } else {
+                why
+            }
+        })?;
+    }
+    Ok((platform != Platform::Ready).then_some(Setup::NeedsRestart(RESTART_NEEDED)))
+}
+
+struct ThisComputer<'a> {
+    data: &'a Path,
+    /// Linux systems of the person are registered.
+    others: bool,
+    say: &'a dyn Fn(&str),
+}
+
+impl Host for ThisComputer<'_> {
+    fn wsl_missing(&self) -> Result<bool, String> {
+        windows::wsl_missing(self.others, self.say)
+    }
+    fn platform(&self) -> Result<Platform, String> {
+        windows::platform()
+    }
+    fn virtualization_off(&self) -> Result<bool, String> {
+        windows::virtualization_off()
+    }
+    fn free(&self) -> Result<u64, String> {
+        windows::free(self.data)
+    }
+    fn install_wsl(&self) -> Result<(), String> {
+        fs::create_dir_all(self.data)
+            .map_err(|e| format!("cannot make {}: {e}", self.data.display()))?;
+        windows::install_wsl(self.data, self.say)
+    }
+    fn turn_platform_on(&self) -> Result<(), String> {
+        windows::turn_platform_on()
+    }
 }
 
 /// A registered Linux system.
@@ -98,25 +197,39 @@ struct System {
 enum Owner {
     Nobody,
     Ours,
+    /// A system of our name that we did not make.
     Foreign,
+    /// A system of this other name keeps its disk in our folder, so that clearing it would take its disk.
+    InOurFolder(String),
 }
 
-/// A system of our name is ours only if its disk is in our folder and it is the one we wrote down,
-/// or we were in the middle of making one.
-fn judge(systems: &[System], disk: &str, note: &str) -> Owner {
-    let Some(system) = systems.iter().find(|s| s.name.eq_ignore_ascii_case(NAME)) else {
-        return Owner::Nobody;
-    };
-    let plain = |path: &str| {
-        path.trim_start_matches(r"\\?\")
-            .trim_end_matches('\\')
-            .to_lowercase()
-    };
-    if plain(&system.base) == plain(disk) && (note == system.id || note == "making") {
-        Owner::Ours
-    } else {
-        Owner::Foreign
+/// A path as Windows writes it elsewhere: canonical names start with `\\?\`.
+fn plain_path(path: &str) -> String {
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(path).into(),
     }
+}
+
+/// A system is ours only if it has our name, its disk is in `data\disk`, and it is the one we wrote down
+/// or we were in the middle of making one. Any other system in our folder stops us.
+fn judge(systems: &[System], data: &str, note: &str) -> Owner {
+    let plain = |path: &str| plain_path(path).trim_end_matches('\\').to_lowercase();
+    let data = plain(data);
+    let disk = format!(r"{data}\disk");
+    let mut ours = Owner::Nobody;
+    for system in systems {
+        let base = plain(&system.base);
+        if system.name.eq_ignore_ascii_case(NAME) {
+            if base != disk || (note != system.id && note != "making") {
+                return Owner::Foreign;
+            }
+            ours = Owner::Ours;
+        } else if base == data || base.starts_with(&format!(r"{data}\")) {
+            return Owner::InOurFolder(system.name.clone());
+        }
+    }
+    ours
 }
 
 /// The registry entries of the person's Linux systems, read only.
@@ -135,10 +248,24 @@ fn systems() -> Result<Vec<System>, String> {
             Some(System {
                 id: parts.next()?.into(),
                 name: parts.next()?.into(),
-                base: parts.next()?.into(),
+                base: canonical(parts.next()?),
             })
         })
         .collect())
+}
+
+/// The one name of a folder that is there, however it was written.
+fn canonical(path: &str) -> String {
+    fs::canonicalize(path).map_or_else(|_| path.into(), |p| p.to_string_lossy().into_owned())
+}
+
+/// A file of ours that is gone again when this is, however the work ends.
+struct Temporary(PathBuf);
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 /// wsl.exe, with nothing of the Windows environment handed into Linux.
@@ -207,16 +334,24 @@ impl Places {
 
     fn owner(&self, systems: &[System]) -> Owner {
         let note = fs::read_to_string(self.note()).unwrap_or_default();
-        judge(systems, &self.disk().to_string_lossy(), note.trim())
+        judge(
+            systems,
+            &canonical(&self.data.to_string_lossy()),
+            note.trim(),
+        )
     }
 
-    /// Stops unless a system of our name, if there is one, is ours.
+    /// Stops unless every system of our name or in our folder is the one we made.
     fn ours(&self) -> Result<bool, String> {
         match self.owner(&systems()?) {
             Owner::Ours => Ok(true),
             Owner::Nobody => Ok(false),
             Owner::Foreign => Err(format!(
-                "A Linux system called \"{NAME}\" exists on this computer and was not made by Hyperfactory. Nothing was touched. Rename or remove it yourself to use Hyperfactory."
+                "A Linux system called \"{NAME}\" exists on this computer and was not made by Hyperfactory. Nothing was touched. To use Hyperfactory, remove that system yourself; \"wsl --export\" keeps a copy of it first."
+            )),
+            Owner::InOurFolder(name) => Err(format!(
+                "The Linux system \"{name}\" keeps its disk in Hyperfactory's folder, {}, and is not one Hyperfactory can tell as its own. Nothing was touched. To use Hyperfactory, move that system yourself: \"wsl --export\" it, \"wsl --unregister\" it, and import it somewhere else.",
+                self.data.display()
             )),
         }
     }
@@ -226,62 +361,85 @@ impl Places {
             return Ok(());
         }
         Err(format!(
-            "Less than {} MB of the disk with {} is free. Free some space, then try again.",
+            "Less than {} MB of the disk with {} is free. Free some space, then try again.{}",
             needed >> 20,
-            self.data.display()
+            self.data.display(),
+            does_not_shrink!()
         ))
     }
 
-    /// Everything up to a system that is ready. `agreed`: the person agreed to turning the Windows feature on.
-    pub fn setup(&self, agreed: bool, say: &dyn Fn(&str)) -> Result<Setup, String> {
+    /// Everything up to a system that is ready. `agreed`: the person agreed to the changes to Windows.
+    /// `delete_runs`: and to deleting the runs of a system that has to be made again.
+    pub fn setup(
+        &self,
+        agreed: bool,
+        delete_runs: bool,
+        say: &dyn Fn(&str),
+    ) -> Result<Setup, String> {
         let others = systems()?;
         let owner = self.owner(&others);
-        if owner == Owner::Foreign {
+        if !matches!(owner, Owner::Ours | Owner::Nobody) {
             self.ours()?;
+        }
+        let host = ThisComputer {
+            data: &self.data,
+            others: others.iter().any(|s| !s.name.eq_ignore_ascii_case(NAME)),
+            say,
+        };
+        if let Some(stop) = prepare(&host, owner == Owner::Nobody, agreed)? {
+            return Ok(stop);
         }
         fs::create_dir_all(&self.data)
             .map_err(|e| format!("cannot make {}: {e}", self.data.display()))?;
-        if owner == Owner::Nobody {
-            self.room(SETUP_NEEDS)?;
-        }
-        let theirs = others.iter().any(|s| !s.name.eq_ignore_ascii_case(NAME));
-        windows::ensure_wsl(&self.data, theirs, say)?;
-        match windows::platform()? {
-            windows::Platform::Ready => {}
-            windows::Platform::Restart => return Ok(Setup::NeedsRestart(RESTART_NEEDED)),
-            windows::Platform::Off if !agreed => return Ok(Setup::NeedsAgreement(PLATFORM_NEEDED)),
-            windows::Platform::Off => {
-                windows::turn_platform_on()?;
-                return Ok(Setup::NeedsRestart(RESTART_NEEDED));
-            }
+        let registered = self.ours()?;
+        if registered && running()? {
+            say(
+                "Hyperfactory's Linux system is running. It is stopped for this, and so is any run in it.",
+            );
         }
         // Kept when it is whole; an app that is newer only brings its service along.
-        if self.ours()? && self.whole()? {
-            self.service_files()?;
+        match if registered && !self.half_made() {
+            self.holds()?
         } else {
-            self.make(say)?;
+            Holds::Unfinished
+        } {
+            Holds::Whole => self.service_files()?,
+            Holds::Runs if !delete_runs => return Ok(Setup::RunsInTheWay(RUNS_IN_THE_WAY)),
+            Holds::Runs | Holds::Unfinished => self.make(say)?,
         }
         run(&mut wsl(&["--terminate", NAME]), Input::None, QUICK)?;
         Ok(Setup::Ready)
     }
 
-    /// Whether our system was set up to the end. A start that fails says nothing about that.
-    fn whole(&self) -> Result<bool, String> {
-        let test = || {
+    /// The note says so from before the import until the last file of set-up is in.
+    fn half_made(&self) -> bool {
+        fs::read_to_string(self.note()).is_ok_and(|note| note.trim() == "making")
+    }
+
+    /// What our registered system holds. Nothing is deleted on an exit code: it has to say it.
+    fn holds(&self) -> Result<Holds, String> {
+        let script = "if [ -f /opt/hyperfactory/ready ]; then echo whole; \
+                      elif [ -n \"$(ls -A /home/factory/projects 2>/dev/null)\" ]; then echo runs; \
+                      else echo unfinished; fi";
+        let ask = || {
             run(
-                &mut inside("root", &["test", "-f", "/opt/hyperfactory/ready"]),
+                &mut inside("root", &["sh", "-c", script]),
                 Input::None,
                 QUICK,
             )
         };
-        let mut done = test()?;
-        if !done.ok() && done.code != Some(1) {
-            done = test()?;
+        let mut done = ask()?;
+        if !done.ok() {
+            done = ask()?;
         }
-        match done.code {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(start_failure(&done.said())),
+        match (done.ok(), done.text().trim()) {
+            (true, "whole") => Ok(Holds::Whole),
+            (true, "runs") => Ok(Holds::Runs),
+            (true, "unfinished") => Ok(Holds::Unfinished),
+            _ => Err(format!(
+                "{} Nothing was deleted.",
+                start_failure(&done.said())
+            )),
         }
     }
 
@@ -322,8 +480,6 @@ impl Places {
             .into_iter()
             .find(|s| s.name.eq_ignore_ascii_case(NAME))
             .ok_or("WSL does not list the system it just made")?;
-        fs::write(self.note(), &system.id).map_err(|e| e.to_string())?;
-
         // First of all: no Windows drives, no Windows programs, no graphics share. From the next start.
         put(
             "root",
@@ -363,14 +519,16 @@ impl Places {
             "set-up",
         )?;
         self.service_files()?;
-        put("root", "/opt/hyperfactory/ready", b"ready\n")
+        put("root", "/opt/hyperfactory/ready", b"ready\n")?;
+        fs::write(self.note(), &system.id).map_err(|e| e.to_string())
     }
 
     fn service_files(&self) -> Result<(), String> {
-        let packed = self.data.join("service.tar");
+        let temporary = Temporary(self.data.join("service.tar"));
+        let packed = &temporary.0;
         let mut tar = command(windows::system32("tar.exe"));
         tar.arg("-cf")
-            .arg(&packed)
+            .arg(packed)
             .arg("-C")
             .arg(self.files.join("service"))
             .args(["src", "package.json"]);
@@ -381,14 +539,13 @@ impl Places {
         let service = "/opt/hyperfactory/service";
         does("root", &["rm", "-rf", service], Input::None, "set-up")?;
         does("root", &["mkdir", "-p", service], Input::None, "set-up")?;
-        let file = fs::File::open(&packed).map_err(|e| e.to_string())?;
+        let file = fs::File::open(packed).map_err(|e| e.to_string())?;
         does(
             "root",
             &["tar", "--no-same-owner", "-xf", "-", "-C", service],
             Input::File(file),
             "copying the service in",
         )?;
-        let _ = fs::remove_file(packed);
         put(
             "root",
             "/opt/hyperfactory/relay.js",
@@ -421,6 +578,8 @@ impl Places {
         if !self.data.exists() {
             return Ok(());
         }
+        // Also without WSL: a registered system may still have its disk here.
+        self.ours()?;
         if windows::wsl_program().is_file() {
             self.unregister()?;
         }
@@ -437,7 +596,7 @@ impl Places {
     }
 
     fn set_up(&self) -> Result<(), String> {
-        if self.ours()? {
+        if self.ours()? && !self.half_made() {
             Ok(())
         } else {
             Err("Hyperfactory is not set up yet. Run its set-up first.".into())
@@ -455,10 +614,10 @@ impl Places {
         self.room(START_NEEDS)?;
         let folder = fs::canonicalize(folder)
             .map_err(|e| format!("cannot open {}: {e}", folder.display()))?;
-        let folder = PathBuf::from(folder.to_string_lossy().trim_start_matches(r"\\?\"));
+        let folder = PathBuf::from(plain_path(&folder.to_string_lossy()));
         let id = id_of(&folder.to_string_lossy());
-        let bundle = self.data.join("in.bundle");
-        let base = project::bundle(&folder, branch, &bundle)?;
+        let bundle = Temporary(self.data.join("in.bundle"));
+        let base = project::bundle(&folder, branch, &bundle.0)?;
         let home = format!("/home/factory/projects/{id}");
         let repo = format!("{home}/repo.git");
         let packed = format!("{home}/in.bundle");
@@ -468,35 +627,38 @@ impl Places {
             Input::None,
             "sending the project",
         )?;
-        let file = fs::File::open(&bundle).map_err(|e| e.to_string())?;
+        let file = fs::File::open(&bundle.0).map_err(|e| e.to_string())?;
         // dd reads what it is handed; the file is not opened again by name inside.
         let into = format!("of={packed}");
-        does(
+        let spec = format!("+refs/heads/{branch}:refs/heads/{branch}");
+        let arrived = does(
             "factory",
             &["dd", &into, "status=none"],
             Input::File(file),
             "sending the project",
-        )?;
-        let _ = fs::remove_file(bundle);
+        )
+        .and_then(|_| {
+            does(
+                "factory",
+                &["git", "init", "-q", "--bare", "-b", branch, &repo],
+                Input::None,
+                "sending the project",
+            )?;
+            does(
+                "factory",
+                &["git", "-C", &repo, "fetch", "-q", &packed, &spec],
+                Input::None,
+                "sending the project",
+            )
+        });
+        // The packed file goes, however that ended.
         does(
             "factory",
-            &["git", "init", "-q", "--bare", "-b", branch, &repo],
+            &["rm", "-f", &packed],
             Input::None,
             "sending the project",
         )?;
-        let spec = format!("+refs/heads/{branch}:refs/heads/{branch}");
-        does(
-            "factory",
-            &["git", "-C", &repo, "fetch", "-q", &packed, &spec],
-            Input::None,
-            "sending the project",
-        )?;
-        does(
-            "factory",
-            &["rm", &packed],
-            Input::None,
-            "sending the project",
-        )?;
+        arrived?;
         let checks: Vec<_> = checks
             .iter()
             .map(|command| serde_json::json!({ "name": command.join(" "), "command": command }))
@@ -550,8 +712,13 @@ impl Places {
                 )
             })
         };
-        // A first start that fails is tried once more, then said.
-        let service = start().or_else(|_| start()).map_err(|error| match error {
+        // A first start that fails without a reason is tried once more, then said.
+        let clear = |error: &Error| {
+            matches!(error, Error::Start(said)
+                if virtualization_off(said) || said.lines().any(|line| line.starts_with("factory: ")))
+        };
+        let first = start().or_else(|error| if clear(&error) { Err(error) } else { start() });
+        let service = first.map_err(|error| match error {
             Error::Start(said) => start_failure(&said),
             other => other.to_string(),
         })?;
@@ -587,8 +754,8 @@ impl Places {
             return Err("the service named a branch that is not ours".into());
         }
         let repo = format!("/home/factory/projects/{id}/repo.git");
-        let bundle = self.data.join("out.bundle");
-        let mut file = fs::File::create(&bundle).map_err(|e| e.to_string())?;
+        let bundle = Temporary(self.data.join("out.bundle"));
+        let mut file = fs::File::create(&bundle.0).map_err(|e| e.to_string())?;
         let full = format!("refs/heads/{name}");
         let not = format!("^{base}");
         let done = stream(
@@ -607,10 +774,28 @@ impl Places {
         if !done.ok() {
             return Err(format!("the branch could not be packed: {}", done.said()));
         }
-        let taken = project::take(folder, &bundle, &name, base, approved, &self.data);
-        let _ = fs::remove_file(bundle);
-        taken.map(|()| name)
+        project::take(folder, &bundle.0, &name, base, approved, &self.data).map(|()| name)
     }
+}
+
+#[derive(PartialEq)]
+enum Holds {
+    Whole,
+    Unfinished,
+    Runs,
+}
+
+/// Whether our system is up. Asking does not start it.
+fn running() -> Result<bool, String> {
+    let done = run(
+        &mut wsl(&["--list", "--running", "--quiet"]),
+        Input::None,
+        QUICK,
+    )?;
+    Ok(done
+        .text()
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case(NAME)))
 }
 
 /// The service's own sentence if it gave one.
@@ -640,25 +825,181 @@ fn id_of(folder: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
 
     #[test]
     fn a_system_of_our_name_is_ours_only_with_our_folder_and_our_note() {
-        let disk = r"C:\Users\a\AppData\Local\Hyperfactory\linux\disk";
-        let system = |name: &str, base: &str| {
-            [System {
-                id: "{1}".into(),
-                name: name.into(),
-                base: base.into(),
-            }]
+        let data = r"C:\Users\a\AppData\Local\Hyperfactory\linux";
+        let disk = format!(r"{data}\disk");
+        let system = |name: &str, base: &str| System {
+            id: "{1}".into(),
+            name: name.into(),
+            base: base.into(),
         };
-        let judged = |name: &str, base: &str, note: &str| judge(&system(name, base), disk, note);
-        assert_eq!(judge(&[], disk, "{1}"), Owner::Nobody);
-        assert_eq!(judged("Ubuntu", disk, "{1}"), Owner::Nobody);
+        let judged = |name: &str, base: &str, note: &str| judge(&[system(name, base)], data, note);
+        assert_eq!(judge(&[], data, "{1}"), Owner::Nobody);
+        assert_eq!(judged("Ubuntu", r"C:\elsewhere", "{1}"), Owner::Nobody);
         assert_eq!(judged(NAME, &format!(r"\\?\{disk}"), "{1}"), Owner::Ours);
-        assert_eq!(judged(NAME, disk, "making"), Owner::Ours);
-        assert_eq!(judged("HyperFactory", disk, "{2}"), Owner::Foreign);
-        assert_eq!(judged(NAME, disk, ""), Owner::Foreign);
+        assert_eq!(judged(NAME, &disk, "making"), Owner::Ours);
+        assert_eq!(judged("HyperFactory", &disk, "{2}"), Owner::Foreign);
+        assert_eq!(judged(NAME, &disk, ""), Owner::Foreign);
         assert_eq!(judged(NAME, r"D:\mine", "{1}"), Owner::Foreign);
         assert_eq!(judged(NAME, r"D:\mine", "making"), Owner::Foreign);
+        // Renamed, or put there by the person: our folder is not cleared under it.
+        let renamed = Owner::InOurFolder("mine".into());
+        assert_eq!(judged("mine", &disk, "{1}"), renamed);
+        assert_eq!(judged("mine", &data.to_uppercase(), "{1}"), renamed);
+        assert_eq!(judged("mine", &format!(r"{disk}\deeper\"), ""), renamed);
+        assert_eq!(
+            judged("mine", &format!("{data}-beside"), "{1}"),
+            Owner::Nobody
+        );
+        let both = [
+            system(NAME, &disk),
+            system("mine", &format!(r"{data}\other")),
+        ];
+        assert_eq!(judge(&both, data, "{1}"), renamed);
+    }
+
+    #[test]
+    fn a_path_of_a_network_share_keeps_its_two_backslashes() {
+        assert_eq!(
+            plain_path(r"\\?\UNC\server\share\my project"),
+            r"\\server\share\my project"
+        );
+        assert_eq!(plain_path(r"\\?\C:\Users\ø 100%"), r"C:\Users\ø 100%");
+        assert_eq!(plain_path(r"C:\x"), r"C:\x");
+    }
+
+    /// Stands in for Windows: what it answers, what fails, and what was changed.
+    struct Stand {
+        missing: Result<bool, String>,
+        platform: Platform,
+        no_virtualization: bool,
+        free: u64,
+        fails: &'static str,
+        changed: RefCell<Vec<&'static str>>,
+    }
+
+    impl Stand {
+        fn change(&self, what: &'static str) -> Result<(), String> {
+            if self.fails == what {
+                return Err(format!("{what} did not work."));
+            }
+            self.changed.borrow_mut().push(what);
+            Ok(())
+        }
+    }
+
+    impl Host for Stand {
+        fn wsl_missing(&self) -> Result<bool, String> {
+            self.missing.clone()
+        }
+        fn platform(&self) -> Result<Platform, String> {
+            Ok(self.platform)
+        }
+        fn virtualization_off(&self) -> Result<bool, String> {
+            Ok(self.no_virtualization)
+        }
+        fn free(&self) -> Result<u64, String> {
+            Ok(self.free)
+        }
+        fn install_wsl(&self) -> Result<(), String> {
+            self.change("WSL")
+        }
+        fn turn_platform_on(&self) -> Result<(), String> {
+            self.change("feature")
+        }
+    }
+
+    fn bare() -> Stand {
+        Stand {
+            missing: Ok(true),
+            platform: Platform::Off,
+            no_virtualization: false,
+            free: SETUP_NEEDS,
+            fails: "",
+            changed: RefCell::default(),
+        }
+    }
+
+    #[test]
+    fn everything_is_looked_at_then_asked_for_once_then_changed() {
+        let host = bare();
+        let Ok(Some(Setup::NeedsAgreement(all))) = prepare(&host, true, false) else {
+            panic!("not asked");
+        };
+        assert!(all.contains(windows::WSL_NEEDED) && all.contains(PLATFORM_NEEDED));
+        assert!(host.changed.borrow().is_empty());
+        assert!(matches!(
+            prepare(&host, true, true),
+            Ok(Some(Setup::NeedsRestart(_)))
+        ));
+        assert_eq!(*host.changed.borrow(), ["WSL", "feature"]);
+
+        // Whatever stands in the way is found before anything is changed, agreed or not.
+        for host in [
+            Stand {
+                missing: Err("an older WSL".into()),
+                ..bare()
+            },
+            Stand {
+                no_virtualization: true,
+                ..bare()
+            },
+            Stand {
+                free: SETUP_NEEDS - 1,
+                ..bare()
+            },
+        ] {
+            assert!(prepare(&host, true, true).is_err() && prepare(&host, true, false).is_err());
+            assert!(host.changed.borrow().is_empty());
+        }
+
+        // What is said after a failure is true about what was changed before it.
+        let host = Stand {
+            fails: "WSL",
+            ..bare()
+        };
+        assert_eq!(
+            prepare(&host, true, true).err().unwrap(),
+            "WSL did not work."
+        );
+        assert!(host.changed.borrow().is_empty());
+        let host = Stand {
+            fails: "feature",
+            ..bare()
+        };
+        let why = prepare(&host, true, true).err().unwrap();
+        assert_eq!(
+            why,
+            "Microsoft's WSL was installed and stays. feature did not work."
+        );
+        let host = Stand {
+            fails: "feature",
+            missing: Ok(false),
+            ..bare()
+        };
+        assert_eq!(
+            prepare(&host, true, true).err().unwrap(),
+            "feature did not work."
+        );
+
+        // Nothing to change: no question. A restart that is still to come is said.
+        let ready = Stand {
+            missing: Ok(false),
+            platform: Platform::Ready,
+            ..bare()
+        };
+        assert!(matches!(prepare(&ready, true, false), Ok(None)));
+        let waiting = Stand {
+            platform: Platform::Restart,
+            ..ready
+        };
+        assert!(matches!(
+            prepare(&waiting, true, false),
+            Ok(Some(Setup::NeedsRestart(_)))
+        ));
+        assert!(waiting.changed.borrow().is_empty());
     }
 }

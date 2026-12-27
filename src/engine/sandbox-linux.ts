@@ -135,7 +135,7 @@ function homes(): string[] {
 }
 
 interface Mount { device: string; root: string; at: string; type: string }
-const mounted = (): Mount[] => readFileSync('/proc/self/mountinfo', 'utf8').split('\n').filter(Boolean).map((line) => {
+export const mounted = (): Mount[] => readFileSync('/proc/self/mountinfo', 'utf8').split('\n').filter(Boolean).map((line) => {
   const fields = line.split(' ').map((field) => field.replace(/\\(\d{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))));
   const [, , device = '', root = '', at = ''] = fields;
   return { device, root, at, type: fields[fields.indexOf('-', 6) + 1] ?? '' };

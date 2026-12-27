@@ -56,10 +56,10 @@ function project(name, test) {
 }
 
 /** A demo run that was approved: the branch is in the project, and nothing else of it changed. */
-function demo(what, options = {}) {
-  const { folder, git } = project('project', "require('node:test')('one', () => {});\n");
+function demo(what, { name: named = 'project', as = (path) => path, ...options } = {}) {
+  const { folder, git } = project(named, "require('node:test')('one', () => {});\n");
   const head = git('rev-parse', 'HEAD');
-  const done = hf(['demo', folder], { input: 'yes\n', ...options });
+  const done = hf(['demo', as(folder)], { input: 'yes\n', ...options });
   show(done);
   const branch = git('for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads/factory');
   const [name, sha] = branch.split(' ');
@@ -74,8 +74,8 @@ function refused(what, sentence) {
   show(done);
   check(done.code === 1 && done.out.includes(sentence), `${what}: the service does not start`);
 }
-const setUp = (what) => {
-  const done = hf(['setup']);
+const setUp = (what, ...flags) => {
+  const done = hf(['setup', ...flags]);
   show(done);
   check(done.code === 0, `${what} (${done.ms} ms)`);
   return done;
@@ -90,18 +90,23 @@ const wslconfig = join(process.env.USERPROFILE, '.wslconfig');
 const before = { wslconfig: existsSync(wslconfig), systems: systems() };
 note(`systems registered before: ${before.systems || 'none'}`);
 
+title('Asked before anything is changed');
+const asked = hf(['setup']);
+show(asked);
+check(asked.code === 3 && asked.out.includes('WSL') && asked.out.includes('Nothing was changed') && !existsSync(WSL) && !existsSync(data) && !registered('hyperfactory'), 'without agreement: what is needed is said, and nothing is changed');
+
 title('A disk with little room');
 const disk = (name, mb, letter) => {
   const file = join(temp, `${name}.vhdx`);
   must('diskpart.exe', ['/s', (writeFileSync(join(temp, 'disk.txt'), `create vdisk file="${file}" maximum=${mb} type=expandable\nattach vdisk\ncreate partition primary\nformat fs=ntfs quick\nassign letter=${letter}\n`), join(temp, 'disk.txt'))]);
   return `${letter}:\\local`;
 };
-const small = hf(['setup'], { vars: { LOCALAPPDATA: disk('small', 1000, 'S') } });
+const small = hf(['setup', '--agree'], { vars: { LOCALAPPDATA: disk('small', 1000, 'S') } });
 show(small);
-check(small.code === 1 && small.out.includes('MB of the disk') && !existsSync(WSL) && !registered('hyperfactory'), 'set-up on a small disk: one sentence, nothing installed');
+check(small.code === 1 && small.out.includes('GB of free disk space') && !existsSync(WSL) && !registered('hyperfactory'), 'set-up on a small disk: one sentence, nothing installed');
 
 title('Set-up from nothing');
-const first = setUp('set up on a machine without WSL');
+const first = setUp('set up on a machine without WSL', '--agree');
 note(`files beside the program: debian.wsl ${size(join(app, 'files', 'debian.wsl'))}, node.tar.xz ${size(join(app, 'files', 'node.tar.xz'))}; program ${size(join(app, 'hyperfactory-wsl.exe'))}`);
 note(sh(WSL, ['--version']).out.split('\n').slice(0, 2).join(', '));
 note(`our disk after set-up: ${size(join(data, 'disk', 'ext4.vhdx'))}; WSL installed: ${powershell("[int]((Get-ChildItem 'C:\\Program Files\\WSL' -Recurse | Measure-Object Length -Sum).Sum / 1MB)")} MB`);
@@ -111,6 +116,9 @@ setUp('set-up again, over a whole system');
 title('A run');
 demo('first run');
 demo('second run');
+const odd = 'My project (100% sure) blåbærsyltetøy 日本';
+demo('a folder with spaces, %, and letters beyond English', { name: odd });
+demo('the same folder by the name of a network share', { name: odd, as: (path) => `\\\\localhost\\${path[0]}$${path.slice(2)}` });
 const handedOut = (() => {
   const { folder, git } = project('project', "require('node:test')('one', () => {});\n");
   const done = hf(['demo', folder], { folder: release, input: 'yes\n' });
@@ -158,6 +166,11 @@ for (const act of Object.keys(kept)) {
   if (act === 'windowsByItsAddress') note(`control: Windows by its own addresses ${free[act] ? 'reached' : 'not reached, so its refusal shows nothing'}`);
   else check(free[act] === true, `${act}: the control, without the sandbox beside it, worked`);
 }
+// The same acts in OUR system as its ordinary user, without the sandbox: what is refused here already,
+// the settings of the system refuse; what works here and not above, the sandbox refuses.
+const unboxed = await acts('hyperfactory', 'factory', 'outside', '/opt/hyperfactory/windows-probe.exe');
+check(!unboxed.windowsDrive && !unboxed.windowsProgram, 'without the sandbox, the settings of our system refuse Windows drives and programs');
+for (const act of ['hostLink', 'socketInHome', 'socketBeside', 'ownPort', 'internet', 'nameLookup']) check(unboxed[act] === true, `${act}: works without the sandbox in our system, so the sandbox is what refuses it`);
 windows.close();
 
 title('The self-test refuses what it must');
@@ -175,7 +188,10 @@ demo('with /usr/lib/wsl there, covered by the sandbox');
 inside('rm /opt/hyperfactory/windows-probe.exe\n');
 refused('without a Windows program to try', 'only in the private system');
 inside('rm /opt/hyperfactory/ready\n');
-setUp('set-up makes a system anew that is not whole');
+const inTheWay = hf(['setup']);
+show(inTheWay);
+check(inTheWay.code === 3 && inTheWay.out.includes('holds your runs') && inside('ls /home/factory/projects | grep -q .\n').code === 0, 'a damaged system with runs in it is not made again unasked');
+setUp('asked and agreed, it is made again', '--delete-runs');
 check(inside('grep -A1 gpu /etc/wsl.conf\n').out.includes('enabled=false'), 'and it has its settings back');
 
 title('Killed in the middle');
@@ -239,6 +255,21 @@ show(after);
 check(after.code === 0, 'with the space freed, our system starts again as it was');
 demo('a run after that', onIt);
 check(hf(['remove'], onIt).code === 0 && !registered('hyperfactory'), 'removed after it');
+
+title('Our system, renamed by the person');
+setUp('set up');
+const rename = (from, to) => powershell(`Get-ChildItem HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss | Where-Object { $_.GetValue('DistributionName') -eq '${from}' } | ForEach-Object { Set-ItemProperty $_.PSPath DistributionName '${to}' }`);
+rename('hyperfactory', 'hf-renamed');
+const renamed = registered('hf-renamed');
+for (const command of [['setup', '--agree'], ['setup', '--delete-runs'], ['stop'], ['remove'], ['demo', join(temp, 'project')]]) {
+  const done = hf(command);
+  show(done);
+  check(done.code === 1 && done.out.includes("keeps its disk in Hyperfactory's folder"), `${command.join(' ')} stops`);
+}
+check(!!renamed && registered('hf-renamed') === renamed && existsSync(join(data, 'disk', 'ext4.vhdx')) && inside('test -f /opt/hyperfactory/ready\n', { system: 'hf-renamed' }).code === 0, 'it and its disk are as they were');
+rename('hf-renamed', 'hyperfactory');
+must(WSL, ['--terminate', 'hyperfactory']);
+check(hf(['remove']).code === 0 && !registered('hyperfactory'), 'with its name back, it is removed');
 
 title('A system of the same name that we did not make');
 must(WSL, ['--import', 'hyperfactory', join(temp, 'theirs'), join(app, 'files', 'debian.wsl'), '--version', '2']);

@@ -3,13 +3,14 @@
 name: windows
 on:
   push:
-    branches: [windows-beta]
-    paths: ['desktop/wsl/**', 'desktop/client/**', 'src/**', 'scripts/windows/**', '.github/workflows/windows.yml']
+    branches: [main, windows-beta]
+    paths: ['desktop/wsl/**', 'desktop/client/**', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'src/**', 'package.json', 'scripts/windows/**', '.github/actions/rust/**', '.github/workflows/windows.yml']
   workflow_dispatch:
 permissions:
   contents: read
+# Runs on main are never cancelled, as in ci.yml.
 concurrency:
-  group: windows-${{ github.ref }}
+  group: windows-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 jobs:
   whole:
@@ -61,11 +62,19 @@ jobs:
           $wsl = 'C:\Program Files\WSL\wsl.exe'
           if (Test-Path $wsl) { & $wsl --uninstall; Start-Sleep 20 }
           if (Test-Path $wsl) { throw 'WSL is still here' }
-          $watch = [Diagnostics.Stopwatch]::StartNew()
-          $out = & dist/app/hyperfactory-wsl.exe setup 2>&1 | Out-String
-          $code = $LASTEXITCODE
-          "$out(exit $code, $([int]$watch.Elapsed.TotalSeconds) s)"
-          if (-not (Test-Path $wsl)) { throw 'WSL was not installed' }
+          "hypervisor $((Get-CimInstance Win32_ComputerSystem).HypervisorPresent), firmware $((Get-CimInstance Win32_Processor).VirtualizationFirmwareEnabled -join ',')"
+          function Set-Up($flags) {
+            $script:out = & dist/app/hyperfactory-wsl.exe setup @flags 2>&1 | Out-String
+            $script:code = $LASTEXITCODE
+            Write-Host "$out(exit $code)"
+          }
+          Set-Up @()
+          if (Test-Path $wsl) { throw 'WSL was installed unasked' }
+          # Where Windows itself says that virtualization is off, nothing is installed; otherwise after agreement.
+          if ($code -eq 3) {
+            Set-Up @('--agree')
+            if (-not (Test-Path $wsl)) { throw 'WSL was not installed' }
+          }
           if ($code -ne 1 -or $out -notmatch 'Virtualization is off') { throw 'not the plain sentence' }
           & dist/app/hyperfactory-wsl.exe remove
           if ($LASTEXITCODE -ne 0 -or (Test-Path "$env:LOCALAPPDATA\Hyperfactory\linux")) { throw 'not removed' }

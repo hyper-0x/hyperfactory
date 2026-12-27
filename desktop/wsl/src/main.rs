@@ -11,9 +11,9 @@ use hyperfactory_wsl::{Places, Setup};
 const NOTICE: &str =
     "Hyperfactory for Windows, beta: never tried on an ordinary Windows 11 computer.";
 const NO_RUNS: &str = "Runs are not available yet.";
-const USAGE: &str = "hyperfactory-wsl setup [--enable-virtual-machine-platform] | demo <project folder> [branch [check ...]] | stop | remove";
+const USAGE: &str = "hyperfactory-wsl setup [--agree] [--delete-runs] | demo <project folder> [branch [check ...]] | stop | remove";
 
-/// 3: the person has to agree first; 4: the computer has to be restarted.
+/// 3: the person has to agree first (to changes of Windows, or to deleting runs); 4: the computer has to be restarted.
 fn main() -> ExitCode {
     println!("{NOTICE}");
     if !cfg!(feature = "test-runs") {
@@ -37,18 +37,26 @@ fn act(arguments: Vec<String>) -> Result<u8, String> {
     let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["setup", rest @ ..] => {
-            let agreed = match rest {
-                [] => false,
-                ["--enable-virtual-machine-platform"] => true,
-                _ => return Err(USAGE.into()),
-            };
+            if rest
+                .iter()
+                .any(|w| !["--agree", "--delete-runs"].contains(w))
+            {
+                return Err(USAGE.into());
+            }
             let started = Instant::now();
-            match places.setup(agreed, &|line| println!("{line}"))? {
+            let say = |line: &str| println!("{line}");
+            match places.setup(
+                rest.contains(&"--agree"),
+                rest.contains(&"--delete-runs"),
+                &say,
+            )? {
                 Setup::Ready => println!("Set up in {} s.", started.elapsed().as_secs()),
                 Setup::NeedsAgreement(why) => {
-                    println!(
-                        "{why}\nNothing was changed. To agree: setup --enable-virtual-machine-platform"
-                    );
+                    println!("{why}\nNothing was changed. To agree: setup --agree");
+                    return Ok(3);
+                }
+                Setup::RunsInTheWay(why) => {
+                    println!("{why}\nTo agree: setup --delete-runs");
                     return Ok(3);
                 }
                 Setup::NeedsRestart(why) => {
