@@ -1,8 +1,8 @@
 // Paperclip as a second program on this computer (SPEC.md, "Paperclip").
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { createServer } from 'node:net';
-import type { AddressInfo, Server } from 'node:net';
+import type { Server } from 'node:net';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Engine, PaperclipStatus, Store } from '../contract.ts';
@@ -15,6 +15,8 @@ import { openState } from './state.ts';
 import { createTasks, type Link } from './tasks.ts';
 
 const START_MS = 120_000;
+/** Ports the system does not hand out by itself: those start at 32768 on Linux, 49152 on macOS. */
+const PORTS = [20_000, 32_000] as const;
 /** Where Paperclip finds the system's programs; the user's own PATH is not its business. */
 const SYSTEM_PATH = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 /** How much of its output is shown when it stops by itself. */
@@ -255,15 +257,32 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
   };
 }
 
-/** Both are held until both are known, so they are never the same. */
+/**
+ * Two ports that are free now and stay so until Paperclip listens, a moment later: the system gives
+ * neither to another program or connection. Paperclip does not fail on a taken port, it moves to
+ * another one, and we would ask at the old one. Both are held until both are known.
+ */
 async function twoFreePorts(): Promise<[number, number]> {
-  const hold = () => new Promise<Server>((done, failed) => {
+  const listen = (port: number, host?: string) => new Promise<Server | null>((done) => {
     const server = createServer();
-    server.once('error', failed);
-    server.listen(0, '127.0.0.1', () => done(server));
+    server.once('error', () => done(null));
+    server.listen(port, host, () => done(server));
   });
-  const servers = [await hold(), await hold()] as const;
-  const ports = servers.map((server) => (server.address() as AddressInfo).port) as [number, number];
-  await Promise.all(servers.map((server) => new Promise((done) => server.close(done))));
-  return ports;
+  const close = (server: Server) => new Promise((done) => server.close(done));
+  const held: Server[] = [];
+  const ports: number[] = [];
+  for (let tries = 0; ports.length < 2; tries++) {
+    if (tries === 100) throw new Error('found no free port for Paperclip');
+    const port = randomInt(...PORTS);
+    // It moves also when the port is taken on another address, so all of them are asked first.
+    const everywhere = await listen(port);
+    if (!everywhere) continue;
+    await close(everywhere);
+    const server = await listen(port, '127.0.0.1');
+    if (!server) continue;
+    held.push(server);
+    ports.push(port);
+  }
+  await Promise.all(held.map(close));
+  return ports as [number, number];
 }
