@@ -76,7 +76,7 @@ const server = http.createServer((req, res) => {
     // Answered in part only.
     if (path === 'GET /api/runs/stalls') return void res.writeHead(200).write('{"run":');
     const tool = { id: 'codex', name: 'Codex', path: null, version: null, signIn: 'out', billing: 'unknown', detail: 'd',
-      install: { package: 'p', version: '1', folder: '/f', running: true, error: null }, providers: ['openai', 'new'] };
+      install: { package: 'p', version: '1', folder: '/f', offered: true, running: true, error: null }, providers: ['openai', 'new'] };
     const connections = (selected: unknown) => ({
       tools: [tool, { ...tool, id: 'demo', signIn: 'not-needed', install: null }, { ...tool, id: 'claude', signIn: 'unsupported' }],
       providers: [{ id: 'openai', name: 'OpenAI', hasKey: false }], selected,

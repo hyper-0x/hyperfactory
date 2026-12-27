@@ -159,6 +159,8 @@ export interface Way {
   lookup?: (host: string) => Promise<string[]>;
   connect?: (address: string, port: number) => net.Socket;
   connectMs?: number;
+  /** Host names that are not connected to, in any case and with or without the dot at the end. */
+  refused?: string[];
 }
 
 const lookupAll = async (host: string) => (await resolveName(host, { all: true, verbatim: true })).map((found) => found.address);
@@ -177,6 +179,7 @@ function aborted(signal: AbortSignal): Promise<never> {
 async function reach(authority: string, signal: { late: AbortSignal; gone: AbortSignal }, way: Required<Way>): Promise<net.Socket> {
   const to = target(authority);
   if (typeof to === 'string') throw new Refused(to);
+  if (way.refused.includes(to.host.toLowerCase().replace(/\.$/, ''))) throw new Refused('closed to this agent');
   const either = AbortSignal.any([signal.late, signal.gone]);
   // getaddrinfo cannot be stopped. libuv gives such slow work half of Node's threads, so hung lookups leave file
   // work alone but make every other name the service looks up wait (SPEC.md, limits). No limit of ours.
@@ -206,7 +209,7 @@ async function reach(authority: string, signal: { late: AbortSignal; gone: Abort
 
 /** Serves one sandbox over `link` until that closes; then every connection made for it ends too. */
 export function serveInternet(link: Duplex, way: Way = {}): void {
-  const full = { lookup: lookupAll, connect: plainConnect, connectMs: CONNECT_MS, ...way };
+  const full = { lookup: lookupAll, connect: plainConnect, connectMs: CONNECT_MS, ...way, refused: way.refused ?? [] };
   // Lookups and connections under way or open. A lookup cannot be stopped, so it counts until it has answered or
   // the time to connect is over, also when its stream is gone; else streams opened and closed at once would pile
   // them up.
