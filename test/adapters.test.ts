@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import type { ProviderId } from '../src/contract.ts';
@@ -69,7 +70,7 @@ describe('command lines', () => {
     }
   });
   test('with its own sign-in no key variable is set, and only sign-in files are opened', () => {
-    const own = { claude: /^$/, codex: /^\/home\/me\/\.codex\/auth\.(json|lock)$/, opencode: /^$/, pi: /^$/ };
+    const own = { claude: /^$/, codex: /^\/home\/me\/\.codex\/auth\.(json|lock|json\.lock)$/, opencode: /^$/, pi: /^$/ };
     for (const tool of tools) {
       const call = tool.prepare(options());
       assert.deepEqual(Object.keys(call.env).filter((name) => /KEY|TOKEN/.test(name)), [], tool.id);
@@ -187,4 +188,12 @@ describe('reading what a tool printed', () => {
     } else assert.equal(codex.status, null);
     for (const tool of [opencode, pi]) assert.ok(tool.note);
   });
+});
+
+test('codex: the second lock is beside the real sign-in file, under the name codex gives it', (t) => {
+  const home = realpathSync(tempDir(t));
+  put(home, { 'kept/codex-auth': '', '.codex/config.toml': '' });
+  symlinkSync(join(home, 'kept/codex-auth'), join(home, '.codex/auth.json'));
+  const { signInFiles } = codex.prepare({ mode: 'build', model: null, provider: null, key: null, stateDir: '/s', home, worktree: '/w', marker: 'm', program: 'codex', port: null });
+  assert.deepEqual(signInFiles.map(({ file }) => file.slice(home.length)), ['/kept/codex-auth', '/.codex/auth.lock', '/kept/codex-auth.json.lock']);
 });
