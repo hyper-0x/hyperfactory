@@ -122,7 +122,8 @@ describe('large and hidden changes', () => {
 });
 
 test('each check has its own temporary folder, removed afterwards', async (t) => {
-  const f = makeFactory(t, { config: { checks: ['a', 'b'].map((n) => sh(n, 'echo "$TMPDIR"; ls -A "$TMPDIR"; echo x > "$TMPDIR/left"')) } });
+  // .cargo and .rustup are the homes a check gets on Linux where there is Rust (check.ts).
+  const f = makeFactory(t, { config: { checks: ['a', 'b'].map((n) => sh(n, 'echo "$TMPDIR"; ls -A "$TMPDIR" | grep -vx -e .cargo -e .rustup; echo x > "$TMPDIR/left"')) } });
   const run = await f.go();
   assert.equal(run.state, 'AWAITING_APPROVAL', run.feedback ?? '');
   const folders = ['a', 'b'].map((n) => f.log(run.id, n).trim());
