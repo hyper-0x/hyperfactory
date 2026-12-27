@@ -56,8 +56,11 @@ export function affected(changed: string[], graph: Graph): Jobs {
     else if (file.startsWith('desktop/')) {
       rust = true;
       if (/^desktop\/Cargo\.(toml|lock)$/.test(file)) deps = true;
-    } else if (['package.json', 'package-lock.json', '.npmrc'].includes(file)) { allTests(); deps = true; }
-    else if (file === 'deps-allow.json' || file === 'scripts/deps-check.ts') deps = true;
+    } else if (['package.json', 'package-lock.json', '.npmrc'].includes(file) || file.startsWith('src/paperclip/package/')) { allTests(); deps = true; }
+    else if (file === 'deps-allow.json' || file === 'scripts/deps-check.ts') {
+      deps = true;
+      for (const test of Object.keys(graph).filter((test) => graph[test]!.includes(file))) { core = true; tests.add(test); }
+    }
     else if (file === 'tsconfig.json') allTests();
     else if (file.startsWith('web/')) core = true; // type check and web build; no test imports it
     else if (file.startsWith('src/') || file.startsWith('test/')) {

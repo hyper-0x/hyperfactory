@@ -10,12 +10,11 @@ import { redact } from '../connections/redact.ts';
 import { LOG_LIMIT, run } from '../engine/process.ts';
 import { api, ID, id, ok, type Api } from './api.ts';
 import { setDatabasePort } from './config.ts';
+import { createInstaller, SYSTEM_PATH, type InstallerOptions } from './install.ts';
 import { openState } from './state.ts';
 import { createTasks, type Link } from './tasks.ts';
 
 const START_MS = 120_000;
-/** Where Paperclip finds the system's programs; the user's own PATH is not its business. */
-const SYSTEM_PATH = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 /** How much of its output is shown when it stops by itself. */
 const LAST_LINES = 20;
 const UNREADABLE = 'The file paperclip.json in the data folder cannot be read.';
@@ -34,6 +33,11 @@ export interface PaperclipService {
   status(): PaperclipStatus;
   on(): PaperclipStatus;
   off(): PaperclipStatus;
+  /** Starts installing the Paperclip we checked. */
+  install(): Promise<PaperclipStatus>;
+  cancelInstall(): PaperclipStatus;
+  /** Deletes the program, never its data. */
+  remove(): Promise<PaperclipStatus>;
   /** Called when the status changes. Returns unsubscribe. */
   subscribe(listener: () => void): () => void;
   /** Our own address, once we listen; starts Paperclip if the user left it on. */
@@ -46,7 +50,15 @@ export interface PaperclipService {
   call(body: unknown): void;
 }
 
-export function createPaperclip(options: { dataDir: string; engine: Engine; store: Store; startMs?: number; handoverMs?: number }): PaperclipService {
+export function createPaperclip(options: {
+  dataDir: string;
+  engine: Engine;
+  store: Store;
+  startMs?: number;
+  handoverMs?: number;
+  /** For tests. */
+  installer?: Omit<InstallerOptions, 'dataDir' | 'changed'>;
+}): PaperclipService {
   const dataDir = resolve(options.dataDir);
   const installed = join(dataDir, 'tools', 'paperclip', 'node_modules');
   const program = join(installed, '.bin', 'paperclipai');
@@ -57,6 +69,11 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
   const listeners = new Set<() => void>();
   let phase: 'off' | 'starting' | 'on' | 'stopping' | 'failed' = 'off';
   let detail: string | null = null;
+  const installer = createInstaller({
+    ...options.installer,
+    dataDir,
+    changed: () => { for (const listener of listeners) listener(); },
+  });
   let address = '';
   /** The current start: its end, its secret, and once on, its link and address. */
   let session: { abort: AbortController; secret: string; link?: Link; url?: string } | undefined;
@@ -84,7 +101,7 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       url: phase === 'on' ? session!.url! : null,
       version: version(),
       detail: missing ? 'Paperclip is not installed.' : detail,
-      install: null, // installing from the app is not built yet
+      install: installer.info(),
     };
   }
 
@@ -215,6 +232,28 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       return status();
     },
 
+    async install() {
+      const refused = await installer.start();
+      if (refused) throw new PaperclipError(409, refused);
+      return status();
+    },
+
+    cancelInstall() {
+      if (!installer.cancel()) throw new PaperclipError(409, 'Paperclip is not being installed');
+      return status();
+    },
+
+    async remove() {
+      const running = () => phase === 'starting' || phase === 'on' || phase === 'stopping';
+      const refuse = () => { if (running()) throw new PaperclipError(409, 'Switch Paperclip off first'); };
+      refuse();
+      await gone; // after a failed start its program may still be ending
+      refuse();
+      if (!(await installer.remove())) throw new PaperclipError(409, 'Paperclip is not installed');
+      if (phase === 'failed') set('off');
+      return status();
+    },
+
     subscribe(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -225,7 +264,9 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       if ((saved.enabled || state.unreadable) && existsSync(program)) void start();
     },
 
-    stop: end,
+    async stop() {
+      await Promise.all([end(), installer.stop()]);
+    },
 
     authorize(secret) {
       if (phase !== 'on') throw new PaperclipError(503, 'Paperclip is not on');

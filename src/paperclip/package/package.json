@@ -1,0 +1,9 @@
+{
+  "name": "hyperfactory-paperclip",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The exact packages of the Paperclip that Hyperfactory installs.",
+  "dependencies": {
+    "paperclipai": "2026.1221.0"
+  }
+}

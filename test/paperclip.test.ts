@@ -101,8 +101,10 @@ const broken: RunEvent[] = [built[0]!, { type: 'failed', actor: system, attempt,
 
 describe('paperclip', { concurrency: 4 }, () => {
   test('not installed: missing, and nothing to switch', async (t) => {
-    const m = await connect(t, join(tempDir(t), 'data-without'));
-    assert.deepEqual((await m.app('/api/paperclip')).json, { state: 'missing', url: null, version: null, detail: 'Paperclip is not installed.', install: null });
+    const data = join(tempDir(t), 'data-without');
+    const m = await connect(t, data);
+    const install = { version: '2026.1221.0', folder: join(data, 'tools', 'paperclip'), megabytes: 2900, running: false, error: null };
+    assert.deepEqual((await m.app('/api/paperclip')).json, { state: 'missing', url: null, version: null, detail: 'Paperclip is not installed.', install });
     assert.equal((await m.app('/api/paperclip/on', {})).status, 409);
     assert.equal((await m.app('/api/paperclip/off', {})).status, 409);
     assert.equal(await m.raw('POST', {}, '{}'), 503);

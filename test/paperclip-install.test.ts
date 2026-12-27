@@ -1,0 +1,302 @@
+// SPEC.md, "Paperclip", installing it: with a small package list, a stand-in registry on 127.0.0.1 and the
+// real npm; with a stand-in npm where npm has to misbehave.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { delimiter, dirname, join } from 'node:path';
+import { describe, test, type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import type { Engine, PaperclipStatus } from '../src/contract.ts';
+import { createPaperclip } from '../src/paperclip/paperclip.ts';
+import type { InstallerOptions } from '../src/paperclip/install.ts';
+import { createServer } from '../src/server/server.ts';
+import { openStore } from '../src/store/store.ts';
+import { cleanup, eventually, makeConfig, node, processes, put, script, tempDir } from './helpers.ts';
+
+const WAIT = 30_000;
+const token = 'cd'.repeat(32);
+const VERSION = '1.2.3';
+/** A program that answers --version. */
+const says = (version: string) => `#!/usr/bin/env node\nconsole.log(${JSON.stringify(version)});\n`;
+
+interface Pack { name: string; files: Record<string, string>; json?: object }
+
+/** A package list and the registry that holds its files. `spoil` serves other bytes than were locked. */
+async function registry(t: TestContext, packs: Pack[], spoil = false) {
+  const root = tempDir(t);
+  const served = new Map<string, Buffer>();
+  const locked: Record<string, object> = {
+    '': { name: 'stand-in', version: '1.0.0', dependencies: { paperclipai: VERSION } },
+  };
+  packs.forEach(({ name, files, json }, i) => {
+    const source = join(root, `source-${i}`);
+    const manifest = { name, version: VERSION, ...json };
+    put(source, { ...Object.fromEntries(Object.entries(files).map(([path, text]) => [`package/${path}`, text])), 'package/package.json': JSON.stringify(manifest) });
+    execFileSync('tar', ['-czf', join(source, 'file.tgz'), '-C', source, 'package']);
+    const bytes = readFileSync(join(source, 'file.tgz'));
+    const path = `/${name}/-/${name.split('/').pop()}-${VERSION}.tgz`;
+    served.set(path, spoil ? Buffer.concat([bytes, Buffer.from('x')]) : bytes);
+    locked[`node_modules/${name}`] = {
+      version: VERSION,
+      resolved: `https://registry.npmjs.org${path}`,
+      integrity: `sha512-${createHash('sha512').update(bytes).digest('base64')}`,
+      ...('bin' in manifest ? { bin: (manifest as { bin: object }).bin } : {}),
+      ...(manifest.hasOwnProperty('scripts') ? { hasInstallScript: true } : {}),
+    };
+  });
+  const dependencies = Object.fromEntries(packs.map(({ name }) => [name, VERSION]));
+  locked[''] = { name: 'stand-in', version: '1.0.0', dependencies };
+  const packageDir = join(root, 'package');
+  put(packageDir, {
+    'package.json': JSON.stringify({ name: 'stand-in', version: '1.0.0', dependencies }),
+    'package-lock.json': JSON.stringify({ name: 'stand-in', version: '1.0.0', lockfileVersion: 3, requires: true, packages: locked }),
+  });
+  const asked: string[] = [];
+  const server = http.createServer((req, res) => {
+    asked.push(req.url!);
+    const bytes = served.get(req.url!);
+    res.writeHead(bytes ? 200 : 404).end(bytes);
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  cleanup(t, () => { server.close(); server.closeAllConnections(); });
+  return { packageDir, registry: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, asked,
+    // So that npm does not wait long before it tries a bad file again.
+    npmArgs: ['--fetch-retry-mintimeout=100', '--fetch-retry-maxtimeout=200'] };
+}
+
+const paperclipPack = (version = VERSION): Pack => ({ name: 'paperclipai', files: { 'cli.js': says(version) }, json: { bin: { paperclipai: 'cli.js' } } });
+const libraries = (list: object[]): Pack => ({
+  name: '@embedded-postgres/stand-in',
+  files: { 'native/lib/libz.1.2.so': 'library', 'native/pg-symlinks.json': JSON.stringify(list) },
+});
+const short = { source: 'native/lib/libz.1.2.so', target: 'native/lib/libz.so' };
+
+/** A stand-in npm: notes how it was called, then does what `behave` says. */
+function standInNpm(t: TestContext, behave: 'wait' | 'install' | 'fail') {
+  const folder = tempDir(t);
+  const seen = join(folder, 'seen.json');
+  const path = script(join(folder, 'npm'), `#!${node}
+const fs = require('node:fs'), path = require('node:path');
+const app = process.cwd();
+fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(2), env: process.env, pid: process.pid }));
+if (${JSON.stringify(behave)} === 'wait') setInterval(() => {}, 1000);
+else if (${JSON.stringify(behave)} === 'fail') { console.log('npm error no network'); process.exitCode = 1; }
+else {
+  fs.mkdirSync(path.join(app, 'node_modules/.bin'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'node_modules/.bin/paperclipai'), ${JSON.stringify(says('2026.1221.0'))}, { mode: 0o755 });
+}
+`);
+  const read = () => JSON.parse(readFileSync(seen, 'utf8')) as { args: string[]; env: Record<string, string>; pid: number };
+  return { npm: path, seen, read };
+}
+
+/** The service's Paperclip behind the real server. */
+async function connect(t: TestContext, installer: Omit<InstallerOptions, 'dataDir' | 'changed'> = {}, data = join(tempDir(t), 'data')) {
+  const store = openStore(':memory:');
+  const engine = { subscribe: () => () => {}, unready: () => null } as unknown as Engine;
+  const paperclip = createPaperclip({ dataDir: data, engine, store, installer });
+  const connections = { subscribe: () => () => {} } as never;
+  const server = createServer({ engine, store, config: makeConfig('/unused'), connections, paperclip, webDir: data, token });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  cleanup(t, async () => { await paperclip.stop(); server.close(); server.closeAllConnections(); store.close(); });
+  let changes = 0;
+  paperclip.subscribe(() => changes++);
+  const app = async (path: string, body: unknown = {}) => {
+    const reply = await fetch(address + path, { method: body === null ? 'GET' : 'POST', body: body === null ? undefined : JSON.stringify(body), headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' } });
+    return { status: reply.status, json: (await reply.json()) as PaperclipStatus & { error?: string } };
+  };
+  const tools = join(data, 'tools');
+  const folder = join(tools, 'paperclip');
+  const done = () => eventually('the install ends', WAIT, () => !paperclip.status().install?.running);
+  const install = async () => {
+    const started = await app('/api/paperclip/install');
+    assert.equal(started.status, 202, started.json.error);
+    await done();
+    return paperclip.status();
+  };
+  const inTools = () => (existsSync(tools) ? readdirSync(tools).sort() : []);
+  return { paperclip, app, data, tools, folder, done, install, inTools, address, changes: () => changes };
+}
+
+const fakeInstalled = (folder: string) => {
+  script(join(folder, 'node_modules/.bin/paperclipai'), says(VERSION));
+};
+
+describe('installing Paperclip', { concurrency: 4 }, () => {
+  test('exactly the listed files, from the registry, without their install scripts; then it is there', async (t) => {
+    const marked: Pack = { name: 'scripted', files: { 'run.js': "require('node:fs').writeFileSync('ran', '')" }, json: { scripts: { postinstall: 'node run.js' } } };
+    const r = await registry(t, [paperclipPack(), libraries([short]), marked]);
+    const m = await connect(t, r);
+    const before = m.paperclip.status();
+    assert.equal(before.state, 'missing');
+    assert.deepEqual(before.install, { version: VERSION, folder: m.folder, megabytes: 2900, running: false, error: null });
+    const after = await m.install();
+    assert.deepEqual([after.state, after.install, after.version], ['off', null, VERSION]);
+    assert.equal(r.asked.length, 3);
+    assert.ok(!existsSync(join(m.folder, 'node_modules/scripted/ran')), 'an install script ran');
+    const link = join(m.folder, 'node_modules/@embedded-postgres/stand-in/native/lib/libz.so');
+    assert.equal(readlinkSync(link), 'libz.1.2.so');
+    assert.equal(readFileSync(link, 'utf8'), 'library');
+    // Nothing of npm's own is kept, and nothing is left beside it.
+    assert.deepEqual(m.inTools(), ['paperclip']);
+    assert.deepEqual(readdirSync(m.folder).sort(), ['node_modules', 'package-lock.json', 'package.json']);
+    assert.ok(m.changes() >= 2);
+    assert.equal((await m.app('/api/paperclip/install')).status, 409);
+  });
+
+  test('a file that is not the locked one is refused, and nothing is put in place', async (t) => {
+    const m = await connect(t, await registry(t, [paperclipPack()], true));
+    const after = await m.install();
+    assert.equal(after.state, 'missing');
+    assert.match(after.install!.error!, /EINTEGRITY/);
+    assert.match(after.install!.error!, /npm could not install Paperclip\.$/);
+    assert.deepEqual(m.inTools(), []);
+  });
+
+  test('a program that does not answer with the pinned version is not put in place', async (t) => {
+    const m = await connect(t, await registry(t, [paperclipPack('9.9.9')]));
+    const after = await m.install();
+    assert.equal(after.state, 'missing');
+    assert.match(after.install!.error!, /installed but does not start/);
+    assert.deepEqual(m.inTools(), []);
+  });
+
+  test('a library list that points outside its package stops the install', async (t) => {
+    const m = await connect(t, await registry(t, [paperclipPack(), libraries([{ source: short.source, target: '../../../escaped' }])]));
+    const after = await m.install();
+    assert.match(after.install!.error!, /points outside its package/);
+    assert.deepEqual(m.inTools(), []);
+  });
+
+  test("npm gets none of the user's settings or secrets, and settings files of its own", async (t) => {
+    process.env.npm_config_registry = 'http://127.0.0.1:1/';
+    process.env.npm_config_ignore_scripts = 'false';
+    process.env.NPM_TOKEN = 'secret';
+    cleanup(t, () => { delete process.env.npm_config_registry; delete process.env.npm_config_ignore_scripts; delete process.env.NPM_TOKEN; });
+    const fake = standInNpm(t, 'install');
+    const m = await connect(t, { npm: fake.npm });
+    assert.equal((await m.install()).state, 'off');
+    const { args, env } = fake.read();
+    delete env.__CF_USER_TEXT_ENCODING; // macOS adds it itself
+    assert.deepEqual(Object.keys(env).sort(), ['DO_NOT_TRACK', 'HOME', 'LANG', 'PAPERCLIP_HOME', 'PAPERCLIP_TELEMETRY_DISABLED', 'PATH']);
+    assert.equal(env.PATH, [dirname(node), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(delimiter));
+    assert.ok(env.HOME!.startsWith(m.tools));
+    assert.equal(args[0], 'ci');
+    for (const needed of ['--ignore-scripts', '--registry=https://registry.npmjs.org/']) assert.ok(args.includes(needed), needed);
+    const file = (name: string) => args.find((a) => a.startsWith(`--${name}=`))!.split('=')[1]!;
+    for (const name of ['userconfig', 'globalconfig', 'cache']) assert.ok(file(name).startsWith(m.tools), name);
+    assert.notEqual(file('userconfig'), file('globalconfig'));
+  });
+
+  test('too little room: refused with what is needed, and npm is not started', async (t) => {
+    const fake = standInNpm(t, 'install');
+    const m = await connect(t, { npm: fake.npm, freeBytes: () => 5.9e9 });
+    const reply = await m.app('/api/paperclip/install');
+    assert.deepEqual([reply.status, reply.json.error], [409, 'Installing Paperclip needs 6 GB of free disk space. Free now: 5.9 GB.']);
+    assert.ok(!existsSync(fake.seen));
+    assert.equal(m.paperclip.status().install!.running, false);
+  });
+
+  test('one at a time; cancel ends npm and leaves nothing', async (t) => {
+    const fake = standInNpm(t, 'wait');
+    const m = await connect(t, { npm: fake.npm });
+    assert.equal((await m.app('/api/paperclip/install/cancel')).status, 409);
+    const started = await m.app('/api/paperclip/install');
+    assert.deepEqual([started.status, started.json.install!.running], [202, true]);
+    assert.equal((await m.app('/api/paperclip/install')).status, 409);
+    assert.equal((await m.app('/api/paperclip/on')).status, 409);
+    await eventually('npm runs', WAIT, () => existsSync(fake.seen));
+    const { pid } = fake.read();
+    assert.equal((await m.app('/api/paperclip/install/cancel')).status, 202);
+    await m.done();
+    assert.equal(m.paperclip.status().install!.error, null);
+    assert.deepEqual(m.inTools(), []);
+    assert.ok(!processes().some((p) => p.pid === pid));
+  });
+
+  test('npm that takes too long is ended', async (t) => {
+    const m = await connect(t, { npm: standInNpm(t, 'wait').npm, timeoutMs: 1500 });
+    const after = await m.install();
+    assert.match(after.install!.error!, /^Installing took more than/);
+    assert.deepEqual(m.inTools(), []);
+  });
+
+  test('a failure shows the end of what npm said, and leftovers of an earlier try are gone', async (t) => {
+    const m = await connect(t, { npm: standInNpm(t, 'fail').npm });
+    put(m.tools, { 'paperclip.tmp-old/app/half': 'x', 'codex/keep': 'x' });
+    const after = await m.install();
+    assert.match(after.install!.error!, /npm error no network/);
+    assert.deepEqual(m.inTools(), ['codex']);
+  });
+
+  test('when the service stops, npm stops', async (t) => {
+    const fake = standInNpm(t, 'wait');
+    const m = await connect(t, { npm: fake.npm });
+    assert.equal((await m.app('/api/paperclip/install')).status, 202);
+    await eventually('npm runs', WAIT, () => existsSync(fake.seen));
+    const { pid } = fake.read();
+    await m.paperclip.stop();
+    assert.ok(!processes().some((p) => p.pid === pid));
+  });
+
+  test('remove: the program folder only, and only when Paperclip is off', async (t) => {
+    const data = join(tempDir(t), 'data');
+    const m = await connect(t, {}, data);
+    assert.equal((await m.app('/api/paperclip/remove')).status, 409);
+    const fixture = pathToFileURL(join(import.meta.dirname, 'fixtures/fake-paperclip.ts')).href;
+    script(join(m.folder, 'node_modules/.bin/paperclipai'), `#!/usr/bin/env node\nimport(${JSON.stringify(fixture)});\n`);
+    put(data, { 'fake.json': '{}' });
+    cleanup(t, () => { for (const p of processes()) if (p.command.includes(data) && p.pid !== process.pid) try { process.kill(p.pid, 'SIGKILL'); } catch { /* gone */ } });
+    m.paperclip.boot(m.address);
+    assert.equal((await m.app('/api/paperclip/on')).status, 202);
+    await eventually('Paperclip is on', WAIT, () => m.paperclip.status().state === 'on');
+    put(data, { 'paperclip/instances/default/db/kept': 'x' });
+    assert.equal((await m.app('/api/paperclip/remove')).status, 409);
+    assert.ok(existsSync(m.folder));
+    assert.equal((await m.app('/api/paperclip/off')).status, 202);
+    await eventually('Paperclip is off', WAIT, () => m.paperclip.status().state === 'off');
+    const removed = await m.app('/api/paperclip/remove');
+    assert.deepEqual([removed.status, removed.json.state, removed.json.install?.running], [200, 'missing', false]);
+    assert.deepEqual(m.inTools(), []);
+    assert.equal(readFileSync(join(data, 'paperclip/instances/default/db/kept'), 'utf8'), 'x');
+    assert.ok(existsSync(join(data, 'paperclip.json')));
+  });
+
+  test('remove of a link: the link goes, what it points to stays', async (t) => {
+    const m = await connect(t);
+    const elsewhere = tempDir(t);
+    fakeInstalled(elsewhere);
+    mkdirSync(m.tools, { recursive: true });
+    symlinkSync(elsewhere, m.folder);
+    assert.equal((await m.app('/api/paperclip/remove')).status, 200);
+    assert.throws(() => lstatSync(m.folder));
+    assert.ok(existsSync(join(elsewhere, 'node_modules/.bin/paperclipai')));
+  });
+
+  test('every new route needs the token and an empty body', async (t) => {
+    const m = await connect(t);
+    for (const route of ['install', 'install/cancel', 'remove']) {
+      const reply = await fetch(`${m.address}/api/paperclip/${route}`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } });
+      assert.equal(reply.status, 401, route);
+      assert.equal((await m.app(`/api/paperclip/${route}`, { folder: '/' })).status, 400, route);
+    }
+  });
+});
+
+test('the package list the app installs from: pinned, and every file the registry\'s own with a checksum', () => {
+  const folder = join(import.meta.dirname, '../src/paperclip/package');
+  const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
+  const { packages } = JSON.parse(readFileSync(join(folder, 'package-lock.json'), 'utf8')) as { packages: Record<string, any> };
+  assert.deepEqual(manifest.dependencies, { paperclipai: '2026.1221.0' });
+  assert.equal(packages['node_modules/paperclipai'].version, '2026.1221.0');
+  for (const [path, entry] of Object.entries(packages)) {
+    if (!path || entry.inBundle) continue; // carried inside another's file: scripts/deps-check.ts compares it
+    assert.match(entry.resolved ?? '', /^https:\/\/registry\.npmjs\.org\/.+\.tgz$/, path);
+    assert.match(entry.integrity ?? '', /^sha512-/, path);
+  }
+  for (const platform of ['darwin-arm64', 'linux-x64', 'linux-arm64']) assert.ok(packages[`node_modules/@embedded-postgres/${platform}`], platform);
+});

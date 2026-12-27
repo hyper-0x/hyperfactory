@@ -30,6 +30,8 @@ test('rust and lockfiles', () => {
   assert.deepEqual(jobs('desktop/src/main.rs'), { core: false, tests: [], rust: true, deps: false });
   assert.deepEqual(jobs('desktop/vendor/gpui-kit/README.md').rust, true);
   assert.deepEqual(jobs('desktop/Cargo.lock'), { core: false, tests: [], rust: true, deps: true });
+  assert.ok(affected(['scripts/deps-check.ts'], scan(join(import.meta.dirname, '../..'))).tests.includes('test/deps-check.test.ts'));
+  assert.deepEqual(jobs('src/paperclip/package/package-lock.json'), { core: true, tests: Object.keys(graph), rust: false, deps: true });
   assert.deepEqual(jobs('package-lock.json'), { core: true, tests: Object.keys(graph), rust: false, deps: true });
   assert.deepEqual(jobs('deps-allow.json'), { core: false, tests: [], rust: false, deps: true });
 });
