@@ -1,4 +1,4 @@
-# TEMPORARY
+# TEMPORARY: the sandbox tests through the package's path and profile, without Ubuntu's profile for bubblewrap.
 name: try
 on:
   push:
@@ -8,46 +8,18 @@ permissions:
 jobs:
   try:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.6.0
+          package-manager-cache: false
       - run: |
-          set +e
-          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q bubblewrap apparmor-utils strace > /dev/null
-          sudo mkdir -p /usr/lib/hyperfactory && sudo cc -static -Os -s -Wall -Werror -o /usr/lib/hyperfactory/bwrap scripts/package/bwrap.c
-          sudo cp scripts/package/apparmor /etc/apparmor.d/hyperfactory
-          sudo apparmor_parser -r /etc/apparmor.d/hyperfactory; echo "load $?"
-          sudo cp scripts/package/apparmor /etc/apparmor.d/hyperfactory; sudo apparmor_parser -r /etc/apparmor.d/hyperfactory; echo "load $?"
-          B=/usr/lib/hyperfactory/bwrap
-          box="--unshare-all --die-with-parent --ro-bind / / --bind /tmp /tmp --dev /dev --proc /proc"
-          cat > /tmp/inside.sh <<'IN'
-          cat /proc/self/attr/current; grep -E "^CapEff" /proc/self/status
-          unshare -Ur true && echo USERNS-BAD
-          unshare -m true && echo MOUNTNS-BAD
-          node -e 'require("child_process").execSync("git --version")' && echo node-git-ok
-          cp /usr/bin/true /tmp/o$$ && /tmp/o$$ && echo own-program-ok
-          sleep 3 & sleep 0.3; cat /proc/$!/environ > /dev/null && echo ptrace-read-inside-ok
-          strace -o /dev/null true && echo strace-inside-ok
-          ps -e | head -3
-          aa-exec -p unconfined -- true && echo LEFT-BAD
-          aa-exec -p chrome -- true && echo LEFT-BAD
-          true
-          IN
-          try() { echo "--- $*"; "$@" 2>&1 | tail -20; echo "= ${PIPESTATUS[0]}"; }
-          echo 'void __attribute__((constructor)) x(){write(2,"PRELOADED\n",10);}' > /tmp/p.c; gcc -w -shared -fPIC -o /tmp/p.so /tmp/p.c
-          for v in 0 1; do
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_unconfined=$v
-            sudo dmesg -C
-            try /usr/bin/bwrap --ro-bind / / --unshare-net true
-            try $B $box sh /tmp/inside.sh
-            try $B $box --cap-add ALL sh -c 'grep CapEff /proc/self/status; mount -t tmpfs x /mnt && echo MOUNTED-BAD'
-            try env LD_PRELOAD=/tmp/p.so $B $box true
-            try strace -f -o /tmp/strace.$v $B $box true
-            $B $box sleep 20 & J=$!; sleep 1; P=$(pgrep -n -x bwrap); try timeout 3 strace -p $P -o /dev/null; kill $J
-            try aa-exec -p hyperfactory-bwrap -- unshare -Ur true
-            try aa-exec -p hyperfactory-bwrap -- sh -c 'unshare -Ur echo GOT-USERNS'
-            try aa-exec -p chrome -- unshare -Ur true
-            sudo dmesg | grep -i 'apparmor="DENIED"' | grep -v setpcap | cut -c40-300 | tail -12
-          done
+          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q bubblewrap at cron libsecret-tools gnome-keyring > /dev/null
+          sudo mkdir -p /usr/lib/hyperfactory && sudo install -m 755 scripts/package/bwrap /usr/lib/hyperfactory/bwrap
+          sudo cp scripts/package/apparmor /etc/apparmor.d/hyperfactory && sudo apparmor_parser -r /etc/apparmor.d/hyperfactory
+          sudo install -d -o "$USER" /srv/factory-tests; TMPDIR=/srv/factory-tests node --test test/sandbox*.test.ts test/internet-linux.test.ts test/attacks-linux.test.ts test/engine.test.ts
+          sudo dmesg | grep -i 'apparmor="DENIED"' | grep -v setpcap | grep hyperfactory | cut -c40-300 | sort -u -k3 | tail -20

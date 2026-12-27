@@ -1,6 +1,6 @@
 # Hyperfactory's sandbox, where the system keeps user namespaces from unprivileged programs (Ubuntu 23.10 and
-# later). Only /usr/lib/hyperfactory/bwrap gets this; the system's own bwrap stays as it was. What bwrap starts is
-# stacked with the second profile, so it has no capabilities and can make no user namespace.
+# later). Attached to /usr/lib/hyperfactory/bwrap only: the system's own bwrap stays as it was. What bubblewrap
+# starts is stacked with the second profile, so it has no capability and can make no user namespace.
 abi <abi/4.0>,
 
 profile hyperfactory-bwrap /usr/lib/hyperfactory/bwrap flags=(attach_disconnected,mediate_deleted) {
@@ -13,11 +13,9 @@ profile hyperfactory-bwrap /usr/lib/hyperfactory/bwrap flags=(attach_disconnecte
   network,
   unix,
   signal,
+  ptrace,
   mqueue,
   io_uring,
-  # Among the sandbox's own processes only: nobody outside can trace bwrap and use its rights.
-  ptrace peer=hyperfactory-bwrap,
-  ptrace peer=hyperfactory-bwrap//&hyperfactory-sandboxed,
   /usr/bin/bwrap rix,
   pix /** -> &hyperfactory-sandboxed,
 }
@@ -27,8 +25,8 @@ profile hyperfactory-sandboxed flags=(attach_disconnected,mediate_deleted) {
   network,
   unix,
   signal,
+  ptrace,
   mqueue,
   io_uring,
-  ptrace,
   ix /**,
 }

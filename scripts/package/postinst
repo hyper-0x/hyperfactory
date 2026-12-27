@@ -1,16 +1,14 @@
 #!/bin/sh
-# Only where Ubuntu forbids programs to make user namespaces, which the sandbox for checks (bubblewrap) needs.
-# It switches on the profile Ubuntu itself ships for this, unchanged and only for /usr/bin/bwrap. postrm undoes it.
-set -e                                                  # stop at the first failure
-theirs=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict  # Ubuntu's profile, from apparmor-profiles
-usual=/etc/apparmor.d/bwrap-userns-restrict             # where an administrator, or Ubuntu later, puts it
-ours=/etc/apparmor.d/hyperfactory-bwrap                 # the one file written here: a line that includes theirs
-
-if [ "$1" = configure ] &&                              # installing or upgrading
-  [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] &&  # a system that has the restriction
-  [ -e "$theirs" ] && [ ! -e "$usual" ]; then           # and has the profile, not already switched on
-  echo "include \"$theirs\"" > "$ours"                  # read at every boot, and follows Ubuntu's updates
-  if [ -d /sys/kernel/security/apparmor ] && command -v apparmor_parser > /dev/null; then  # AppArmor is running
-    apparmor_parser -r "$ours"                          # load it now, without a reboot
-  fi
+# Ubuntu 23.10 and later keep unprivileged programs from the user namespaces the sandbox is made of. Where that is
+# switched on, our own profile allows them to /usr/lib/hyperfactory/bwrap and to nothing else.
+set -e
+profile=/etc/apparmor.d/hyperfactory
+setting=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+# Only when the package is being set up, and only where the restriction is there and on.
+if [ "$1" = configure ] && [ -e "$setting" ] && [ "$(cat "$setting")" != 0 ]; then
+  # Our own file under our own name, in place of whatever an earlier version of this package put there.
+  cp /usr/lib/hyperfactory/apparmor "$profile"
+  # Load it now; at every boot AppArmor loads it by itself. A failure does not fail the installation: the
+  # application then says why it refuses to run.
+  apparmor_parser -r "$profile" || echo "hyperfactory: warning: AppArmor did not load $profile; the application will not run checks until it is loaded" >&2
 fi

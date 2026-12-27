@@ -106,8 +106,8 @@ printf 'Source: hyperfactory\n\nPackage: hyperfactory\nArchitecture: any\n' > "$
 LINKED=$(cd "$WORK/shlibs" && dpkg-shlibdeps -O "$LIB/hyperfactory" "$LIB/node/bin/node" | sed -n 's/^shlibs:Depends=//p')
 [ -n "$LINKED" ] || { echo "linux.sh: no libraries found" >&2; exit 1; }
 # What is not linked. git: src/engine/git.ts (2.40); bubblewrap, setpriv, prlimit, nice: src/engine/sandbox-linux.ts;
-# the AppArmor profile: postinst; secret-tool: keys; Vulkan, EGL and Wayland: loaded by the window while it runs.
-NEEDED="bubblewrap, util-linux, coreutils, git (>= 1:2.40), apparmor-profiles, libsecret-tools, libvulkan1, mesa-vulkan-drivers | vulkan-icd, libegl1, libwayland-client0, libwayland-egl1"
+# bubblewrap, util-linux, coreutils: the sandbox; secret-tool: keys; Vulkan, EGL and Wayland: loaded by the window while it runs.
+NEEDED="bubblewrap, util-linux, coreutils, git (>= 1:2.40), libsecret-tools, libvulkan1, mesa-vulkan-drivers | vulkan-icd, libegl1, libwayland-client0, libwayland-egl1"
 cat > "$PKG/DEBIAN/control" <<CONTROL
 Package: hyperfactory
 Version: $VERSION
@@ -115,7 +115,7 @@ Architecture: $ARCH
 Maintainer: Hyperfactory <hyper-0x@users.noreply.github.com>
 Installed-Size: $(du -sk --exclude=DEBIAN "$PKG" | cut -f1)
 Depends: $LINKED, $NEEDED
-Recommends: xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-backend, gnome-keyring | kwalletmanager
+Recommends: xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-backend, gnome-keyring | kwallet6 | libkf5wallet-bin
 Section: devel
 Priority: optional
 Homepage: https://github.com/hyper-0x/hyperfactory
@@ -127,9 +127,11 @@ Description: turns a task into a checked change to a git project
  saved API keys in your desktop's key store (service "factory-app"), and the
  branches it published in your own projects.
  .
- On Ubuntu, installing switches on Ubuntu's own AppArmor profile for bubblewrap,
- which the sandbox for checks needs; removing switches it off.
+ On Ubuntu, installing adds an AppArmor profile of its own for the sandbox it runs
+ code in; other programs' use of bubblewrap stays as it was. Removing takes it away.
 CONTROL
+install -m 755 "$ROOT/scripts/package/bwrap" "$LIB/bwrap"
+install -m 644 "$ROOT/scripts/package/apparmor" "$LIB/apparmor"
 cp "$ROOT/scripts/package/postinst" "$ROOT/scripts/package/postrm" "$PKG/DEBIAN/"
 chmod 755 "$PKG/DEBIAN/postinst" "$PKG/DEBIAN/postrm"
 (cd "$PKG" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)

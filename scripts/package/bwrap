@@ -1,0 +1,4 @@
+#!/bin/sh
+# The path Hyperfactory's AppArmor profile is attached to. It only starts the system's own bubblewrap, which so
+# keeps getting the system's security updates.
+exec /usr/bin/bwrap "$@"

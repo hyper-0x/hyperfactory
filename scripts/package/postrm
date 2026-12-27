@@ -1,12 +1,10 @@
 #!/bin/sh
-# Undoes postinst: switches the profile off again and removes the one file it wrote.
-set -e                                                  # stop at the first failure
-ours=/etc/apparmor.d/hyperfactory-bwrap
-
-if { [ "$1" = remove ] || [ "$1" = purge ]; } && [ -e "$ours" ]; then  # not at an upgrade
-  # Unload it, unless someone has switched Ubuntu's profile on their own way since: then it stays loaded.
-  if [ ! -e /etc/apparmor.d/bwrap-userns-restrict ] && [ -d /sys/kernel/security/apparmor ] && command -v apparmor_parser > /dev/null; then
-    apparmor_parser -R "$ours" || true                  # it may not be loaded
-  fi
-  rm -f "$ours" /var/cache/apparmor/*/hyperfactory-bwrap  # the file, and what AppArmor compiled from it
+# Takes back what postinst added: our own profile, nothing of anyone else's.
+set -e
+profile=/etc/apparmor.d/hyperfactory
+if { [ "$1" = remove ] || [ "$1" = purge ]; } && [ -e "$profile" ]; then
+  # Unload it from the running kernel.
+  apparmor_parser -R "$profile" || echo "hyperfactory: warning: AppArmor did not unload $profile" >&2
+  # And remove the file, with the compiled copy AppArmor keeps of it.
+  rm -f "$profile" /var/cache/apparmor/*/hyperfactory
 fi

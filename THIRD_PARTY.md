@@ -30,7 +30,7 @@ Every entry names the file here, where it came from, its licence and what we cha
 
 ## In the Linux package, not copied into this repository
 
-`scripts/package/linux.sh` puts the same two into the `.deb`, under `/usr/lib/hyperfactory`, with the notices in `licenses/THIRD-PARTY-NOTICES.txt` there. The AppArmor profile it switches on for bubblewrap on Ubuntu is Ubuntu's own file from the package `apparmor-profiles`; it is not copied.
+`scripts/package/linux.sh` puts the same two into the `.deb`, under `/usr/lib/hyperfactory`, with the notices in `licenses/THIRD-PARTY-NOTICES.txt` there. Its AppArmor profile (`scripts/package/apparmor`) is our own text: nothing is copied from AppArmor's or Ubuntu's profiles. The arrangement of two profiles, one for bubblewrap and one without capabilities for what it starts, is the one their `bwrap-userns-restrict` uses.
 
 | In the package | From | Licence | What we changed |
 |---|---|---|---|
