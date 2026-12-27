@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import type { Server } from 'node:net';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { stripVTControlCharacters } from 'node:util';
 import type { Engine, PaperclipStatus, Store } from '../contract.ts';
 import { redact } from '../connections/redact.ts';
 import { LOG_LIMIT, run } from '../engine/process.ts';
@@ -19,6 +20,8 @@ const START_MS = 120_000;
 const PORTS = [20_000, 26_000] as const;
 /** Held this far above a port while Paperclip has yet to listen on it: it tells another start that the port is spoken for. */
 const CLAIM = 6_000;
+/** What Paperclip writes once it listens: its own words, so check them again at each upgrade. */
+const LISTENING = /Server listener bound on 127\.0\.0\.1:(\d{1,5});/;
 /** Where Paperclip finds the system's programs; the user's own PATH is not its business. */
 const SYSTEM_PATH = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 /** How much of its output is shown when it stops by itself. */
@@ -161,8 +164,17 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
         PORT: String(port),
       };
       const command = [program, 'onboard', '--yes', '--no-install-service', '--bind', 'loopback', '--data-dir', folder];
+      // Where it says it listens: not the port asked for, when something took that one first.
+      let listening: string | undefined;
+      let said = '';
+      const onStdout = (text: string) => {
+        if (listening) return;
+        said += text;
+        listening = LISTENING.exec(stripVTControlCharacters(said))?.[1];
+        said = said.slice(-200); // the line may come in two pieces
+      };
       // Its own process group, with its database in it; the watchdog kills the group if we are killed.
-      gone = run(command, { cwd: folder, replaceEnv: env, signal: abort.signal }).then(({ log }) => {
+      gone = run(command, { cwd: folder, replaceEnv: env, signal: abort.signal, onStdout }).then(({ log }) => {
         if (abort.signal.aborted) return;
         const lines = redact(log, current.secret).trimEnd().split('\n');
         if (log.length >= LOG_LIMIT) lines.shift(); // cut in the middle, so perhaps in the middle of the secret
@@ -170,7 +182,9 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
         fail('Paperclip stopped by itself.');
       });
 
-      const url = `http://127.0.0.1:${port}`;
+      // Nothing is asked and no secret sent before it says so: until then, another program may answer there.
+      while (!listening) await sleep(100, undefined, { signal: abort.signal });
+      const url = `http://127.0.0.1:${listening}`;
       const call = api(url, abort.signal);
       while ((await call('GET', '/health').catch(() => null))?.status !== 200) {
         await sleep(200, undefined, { signal: abort.signal });
@@ -267,7 +281,7 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
  * no program or connection by itself, and no other start takes it while `claims` are open. Paperclip
  * does not fail on a taken port, it moves to another one, and we would ask at the old one.
  */
-async function freePort(claims: Server[]): Promise<number> {
+export async function freePort(claims: Server[], range: readonly [number, number] = PORTS): Promise<number> {
   const listen = (port: number, host?: string) => new Promise<Server | null>((done) => {
     const server = createServer();
     server.once('error', () => done(null));
@@ -275,12 +289,12 @@ async function freePort(claims: Server[]): Promise<number> {
   });
   const close = (server: Server) => new Promise((done) => server.close(done));
   for (let tries = 0; tries < 100; tries++) {
-    const port = randomInt(...PORTS);
+    const port = randomInt(...range);
     const claim = await listen(port + CLAIM, '127.0.0.1');
     if (!claim) continue;
-    // It moves also when the port is taken on another address, so all of them are asked first.
+    // A program on any of these has the port; on macOS each can be held while the others are free.
     let free = false;
-    for (const host of [undefined, '127.0.0.1']) {
+    for (const host of ['0.0.0.0', '::', '127.0.0.1']) {
       const server = await listen(port, host);
       free = server !== null;
       if (!server) break;
