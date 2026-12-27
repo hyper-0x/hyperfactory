@@ -163,11 +163,11 @@ function writableByUs(path: string): boolean {
 const outermost = (paths: string[]) => paths.filter((path, i) => paths.indexOf(path) === i && !paths.some((other) => other !== path && within(path, other)));
 
 /** Nothing in a `hidden` folder can be seen but what `writable` and `readable` name. Each must be there. */
-export interface Places { writable: string[]; readable?: string[]; hidden?: string[]; agent?: boolean }
+export interface Places { writable: string[]; readable?: string[]; shown?: { from: string; at: string }[]; hidden?: string[]; agent?: boolean }
 /** Where sign-ins are: `paths` in the home folder or moved, `moved` the folders outside it that hold them. */
 export interface Secrets { paths: string[]; moved: string[] }
 
-function view({ writable, readable = [], hidden = [], agent = false }: Places, secrets: Secrets): string[] {
+function view({ writable, readable = [], shown = [], hidden = [], agent = false }: Places, secrets: Secrets): string[] {
   const own = homes();
   if (own.includes(sep)) throw new Error('the home folder of this user is /, which cannot be kept from checks');
   const mounts = mounted();
@@ -205,6 +205,8 @@ function view({ writable, readable = [], hidden = [], agent = false }: Places, s
     ...places.flatMap((path) => (empty(path) ? ['--tmpfs', path] : ['--ro-bind', '/dev/null', path])),
     ...back.flatMap(bind('--ro-bind')),
     ...writable.map((path) => realpathSync.native(path)).flatMap(bind('--bind')),
+    // On top of a writable folder: it cannot be written, renamed, removed or replaced there.
+    ...shown.flatMap(({ from, at }) => ['--ro-bind', realpathSync.native(from), realpathSync.native(at)]),
     // The empty folders too are for reading only.
     ...places.filter(empty).flatMap((path) => ['--remount-ro', path]),
   ];

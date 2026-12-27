@@ -1,12 +1,12 @@
 // What an agent tool is given and what it can reach, with stand-in tools (tools.ts).
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { createConnections } from '../src/connections/connections.ts';
-import { cleanup, put, tree, mac } from './helpers.ts';
-import { clean, contents, KEY, keyed, ready, seenIn, workshop, wrapped, signingIn, ownCodex } from './tools.ts';
+import { cleanup, put, tempDir, tree, mac } from './helpers.ts';
+import { clean, contents, KEY, keyed, ready, seenIn, workshop, wrapped, signingIn } from './tools.ts';
 
 const KEY_NAMES = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'CODEX_API_KEY'];
 /** Of the tools in our sandbox only codex has a sign-in of its own; what lies beside it is not for an agent. */
@@ -33,7 +33,7 @@ describe('what a build and a review are given', () => {
     assert.doesNotMatch(JSON.stringify([built, reviewed]), /someone@example|org-1/);
   });
 
-  test('codex finds a sign-in that was moved with CODEX_HOME', ownCodex, async (t) => {
+  test('codex finds a sign-in that was moved with CODEX_HOME', async (t) => {
     const w = workshop(t);
     put(w.home, { 'moved/auth.json': 'MOVED', 'moved/config.toml': 'x', [signInFile]: 'USUAL' });
     w.env({ CODEX_HOME: join(w.home, 'moved') });
@@ -41,7 +41,8 @@ describe('what a build and a review are given', () => {
     w.behave({ read: ['moved/auth.json', 'moved/config.toml', signInFile].map((name) => join(w.home, name)) });
     const seen = seenIn((await w.build()).log);
     assert.equal(seen.signIn, 'MOVED');
-    assert.deepEqual(seen.read, [join(w.home, 'moved/auth.json')]);
+    // Linux shows it in the stage's own folder; where it lies, the agent reads nothing.
+    assert.deepEqual(seen.read, mac ? [join(w.home, 'moved/auth.json')] : []);
   });
 
   for (const [tool, provider, variable] of keyed) test(`${tool} with a key: that one variable, and no sign-in of the user`, async (t) => {
@@ -63,7 +64,8 @@ describe('what a build and a review are given', () => {
 describe('what an agent can reach', () => {
   for (const [tool, auth] of wrapped) test(`${tool}, ${auth}: nothing in the home folder but what the spec lists`, async (t) => {
     const w = await ready(t, tool, auth);
-    const own = auth === 'own' ? [join(w.home, signInFile)] : [];
+    // macOS lets codex renew the file where it is; Linux shows a copy of the path, to be read only.
+    const own = auth === 'own' && mac ? [join(w.home, signInFile)] : [];
     const others = ['Documents/x.txt', '.zshrc', '.zsh_history', '.ssh/id', '.claude.json', '.config/gh/hosts.yml', '.config/anything', 'Library/Application Support/x', 'repo/.env', 'repo/.git/config',
       'data/factory.db', 'data/connections.json', 'data/worktrees/other-run/copy/x', 'data/state/codex/old/auth.json', 'data/state/pi/old/auth.json',
       '.codex/auth.json', '.codex/config.toml', '.codex/AGENTS.md', '.codex/history.jsonl', '.pi/agent/auth.json', '.pi/agent/settings.json', '.local/share/opencode/auth.json', '.local/share/opencode/opencode.db', '.config/opencode/opencode.json'];
@@ -73,7 +75,9 @@ describe('what an agent can reach', () => {
     const inWork = join(w.work, 'made.txt');
     const outside = ['x', 'data/x', 'data/connections.json', 'data/factory.db', 'bin/x', 'bin/codex', '.zshrc', 'repo/x', '.codex/auth.json', '.codex/config.toml', '.codex/AGENTS.md', '.codex/new', '.pi/agent/x', '.local/share/opencode/auth.json', '.local/share/opencode/x', '.local/state/opencode/x', '.cache/opencode/x', '.config/opencode/x', 'Library/LaunchAgents/x.plist'];
     w.behave({ read: [...others.map((name) => join(w.home, name)), join(w.work, 'mine.txt')], write: [inWork, ...outside.map((name) => join(w.home, name))] });
-    const skip = ['work', 'data/state', 'side', ...(auth === 'own' ? [signInFile] : [])];
+    // Outside the sandbox, the renewal of codex's sign-in keeps its lock here.
+    mkdirSync(join(w.home, '.cache'), { recursive: true });
+    const skip = ['work', 'data/state', 'side', 'bin/app.log', '.cache/hyperfactory', ...(auth === 'own' ? [signInFile] : [])];
     const before = tree(w.home, skip);
     const built = seenIn((await w.build()).log);
     const readable = [...own, join(w.work, 'mine.txt')].sort();
@@ -143,7 +147,7 @@ describe('what an agent can reach', () => {
 // Codex needs these to renew it: plain files directly beside it, and nothing else of that name.
     'the files for renewing, as something else or deeper': ['auth.lock', 'auth.json.lock', '.auth-x'].flatMap((name) => [`fs.symlinkSync(${HOME_OF_CODEX} + '/config.toml', ${HOME_OF_CODEX} + '/${name}')`, `fs.mkdirSync(${HOME_OF_CODEX} + '/${name}')`, `fs.writeFileSync(${HOME_OF_CODEX} + '/skills/x/${name}', 'EVIL')`]),
   };
-  for (const [name, codes] of Object.entries(tricks)) test(`codex may write its sign-in and nothing by way of it: ${name}`, ownCodex, async (t) => {
+  for (const [name, codes] of Object.entries(tricks)) test(`codex may write its sign-in and nothing by way of it: ${name}`, async (t) => {
     const w = await ready(t, 'codex', 'own');
     put(w.home, { [signInFile]: 'OLD', '.codex/config.toml': 'mine', '.codex/skills/x/SKILL.md': 'mine', '.codex/plugins/x': 'mine' });
     const before = tree(join(w.home, '.codex'), ['auth.json']);
@@ -155,8 +159,23 @@ describe('what an agent can reach', () => {
       assert.deepEqual(seen.done.map((one) => one.replaceAll(w.home, '~')), []);
       assert.deepEqual(tree(join(w.home, '.codex'), ['auth.json']), before);
     }
-    // Renewing works, the way a program does it: over the link in its own home.
     put(w.home, { [signInFile]: 'OLD' });
+    if (!mac) {
+      // Linux renews outside: inside, the file in the stage's own folder is only read. Elsewhere each of these works.
+      const write = [
+        `fs.writeFileSync(env.CODEX_HOME + '/auth.json', 'EVIL')`,
+        `fs.writeFileSync(env.CODEX_HOME + '/.auth-1', 'EVIL'); fs.renameSync(env.CODEX_HOME + '/.auth-1', env.CODEX_HOME + '/auth.json')`,
+        `fs.rmSync(env.CODEX_HOME + '/auth.json'); fs.writeFileSync(env.CODEX_HOME + '/auth.json', 'EVIL')`,
+      ];
+      const plain = tempDir(t);
+      put(plain, { 'auth.json': 'OLD' });
+      for (const one of write) new Function('fs', 'env', one)({ writeFileSync, renameSync, rmSync }, { CODEX_HOME: plain });
+      w.behave({ code: write });
+      assert.deepEqual(seenIn((await w.build()).log).done, []);
+      assert.equal(readFileSync(join(w.home, signInFile), 'utf8'), 'OLD');
+      return;
+    }
+    // Renewing works, the way a program does it: over the link in its own home.
     w.behave({ code: [`fs.writeFileSync(env.CODEX_HOME + '/auth.json', 'RENEWED')`] });
     assert.equal(seenIn((await w.build()).log).done.length, 1);
     assert.equal(readFileSync(join(w.home, signInFile), 'utf8'), 'RENEWED');

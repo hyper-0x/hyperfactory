@@ -1,30 +1,79 @@
+// Linux: codex with its own sign-in in its sandbox. It is renewed outside before each stage, and only read inside.
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { ConnectionsError } from '../src/connections/connections.ts';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, test } from 'node:test';
 import { linux, put } from './helpers.ts';
 import { seenIn, workshop } from './tools.ts';
 
-test('on Linux codex has no sign-in of its own: said where it is shown, chosen, signed in and run', { skip: !linux && 'Linux only' }, async (t) => {
-  const w = workshop(t, { keychain: true });
-  const why = /Codex on Linux works with an OpenAI API key only for now/;
-  const codex = (await w.connections.list()).tools.find((tool) => tool.id === 'codex')!;
-  assert.deepEqual([codex.signIn, codex.providers], ['not-needed', ['openai']]);
-  assert.match(codex.detail!, why);
-  const refused = (error: unknown) => error instanceof ConnectionsError && error.status === 409 && why.test(error.message);
-  const own = { tool: 'codex', auth: 'own', provider: null, model: null };
-  await assert.rejects(w.connections.select(own), refused);
-  await assert.rejects(w.connections.signIn('codex'), refused);
-  // Chosen elsewhere, say by a data folder that came from a Mac.
-  put(w.dataDir, { 'connections.json': JSON.stringify(own) });
-  put(w.home, { '.codex/auth.json': 'SIGN-IN' });
-  const built = await w.build();
-  assert.equal(built.exitCode, null);
-  assert.match(built.log, why);
-  await w.connections.saveKey('openai', 'sk-FAKE-0123456789');
-  await w.withKey('codex', 'openai');
-  const seen = seenIn((await w.build()).log);
-  assert.equal(seen.signIn, null);
-  // Its shell is handed the way out too.
-  assert.ok(seen.argv.includes('shell_environment_policy.set.HTTPS_PROXY="http://127.0.0.1:3128"'), seen.argv.join(' '));
-  assert.ok(seen.env.includes('HTTPS_PROXY') && seen.env.includes('https_proxy'));
+const signInFile = '.codex/auth.json';
+
+describe('codex with its own sign-in on Linux', { skip: !linux && 'Linux only' }, () => {
+  test('renewed before each stage; inside, that one file to read, and no renewing', async (t) => {
+    const w = workshop(t);
+    put(w.home, { [signInFile]: 'SIGN-IN', '.codex/config.toml': 'MINE' });
+    await w.choose('codex');
+    const file = join(w.home, signInFile);
+    // Every way to change it from inside; CODEX_HOME's other files are the stage's own.
+    const code = [
+      `fs.writeFileSync(env.CODEX_HOME + '/auth.json', 'EVIL')`,
+      `fs.writeFileSync(env.CODEX_HOME + '/x', 'EVIL'); fs.renameSync(env.CODEX_HOME + '/x', env.CODEX_HOME + '/auth.json')`,
+      `fs.renameSync(env.CODEX_HOME + '/auth.json', env.CODEX_HOME + '/y')`,
+      `fs.rmSync(env.CODEX_HOME + '/auth.json')`,
+      `fs.writeFileSync(${JSON.stringify(file)}, 'EVIL')`,
+      `if (env.CODEX_REFRESH_TOKEN_URL_OVERRIDE !== 'http://127.0.0.1:9/') throw 1`,
+      `fs.readFileSync(env.CODEX_HOME + '/config.toml')`,
+    ];
+    w.behave({ code, read: [join(w.home, '.codex/config.toml'), file] });
+    let inode = statSync(file).ino;
+    for (const stage of ['build', 'review'] as const) {
+      const got = await w[stage]();
+      assert.equal(got.exitCode, 0, JSON.stringify(got));
+      const seen = seenIn('output' in got ? got.output : got.log);
+      assert.equal(seen.signIn, 'SIGN-IN');
+      assert.deepEqual([seen.done, seen.read], [[code[5]], []]);
+      assert.equal(got.use!.billing, 'plan');
+      assert.notEqual(statSync(file).ino, inode, `renewed before the ${stage}`);
+      inode = statSync(file).ino;
+      assert.equal(readFileSync(file, 'utf8'), 'SIGN-IN');
+    }
+    const started = readFileSync(join(w.bin, 'app.log'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((entry) => entry.argv);
+    assert.equal(started.length, 2);
+    for (const { cwd, env } of started) {
+      assert.ok(cwd.startsWith(join(w.dataDir, 'state/codex/stage-')), 'not in the copy');
+      assert.ok(!env.includes('CODEX_REFRESH_TOKEN_URL_OVERRIDE'), 'outside it renews for real');
+    }
+    assert.equal(existsSync(join(w.work, '.codex')), false);
+  });
+
+  test('not renewed: the stage does not start', async (t) => {
+    const w = workshop(t);
+    put(w.home, { [signInFile]: 'SIGN-IN' });
+    await w.choose('codex');
+    w.behave({ renew: 'fails', make: { 'started.txt': 'x' } });
+    for (const got of [await w.build(), await w.review()]) {
+      assert.equal(got.exitCode, null);
+      assert.match(JSON.stringify(got), /could not renew its sign-in.*Sign in again under Connections/);
+      assert.doesNotMatch(JSON.stringify(got), /example\.com/);
+    }
+    assert.equal(existsSync(join(w.work, 'started.txt')), false);
+  });
+
+  test('a link to the file is followed; with a key of ours nothing is renewed or shown', async (t) => {
+    const w = workshop(t);
+    put(w.home, { 'moved/auth.json': 'MOVED' });
+    w.env({ CODEX_HOME: join(w.home, 'moved') });
+    await w.choose('codex');
+    assert.equal(seenIn((await w.build()).log).signIn, 'MOVED');
+    await w.connections.saveKey('openai', 'sk-FAKE-0123456789');
+    await w.withKey('codex', 'openai');
+    const before = readFileSync(join(w.bin, 'app.log'), 'utf8');
+    const seen = seenIn((await w.build()).log);
+    assert.equal(seen.signIn, null);
+    assert.equal(readFileSync(join(w.bin, 'app.log'), 'utf8'), before);
+    // Its shell is handed the way out too.
+    assert.ok(seen.argv.includes('shell_environment_policy.set.HTTPS_PROXY="http://127.0.0.1:3128"'), seen.argv.join(' '));
+    assert.ok(seen.env.includes('HTTPS_PROXY') && seen.env.includes('https_proxy'));
+    assert.ok(!seen.env.includes('CODEX_REFRESH_TOKEN_URL_OVERRIDE'));
+  });
 });

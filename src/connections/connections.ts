@@ -123,7 +123,7 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
       version: found,
       signIn: sign.signIn,
       billing: sign.billing,
-      detail: [path ? null : missing, tool.keyOnly, sign.reason, sign.signIn === 'out' ? tool.signedOutHint : null, tool.note].filter(Boolean).join(' ') || null,
+      detail: [path ? null : missing, sign.reason, sign.signIn === 'out' ? tool.signedOutHint : null, tool.note].filter(Boolean).join(' ') || null,
       install: tool.install
         ? {
             package: tool.install.package,
@@ -155,8 +155,6 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
       const selection = parseSelection(value);
       if (typeof selection === 'string') throw new ConnectionsError(400, selection);
       if (selection.tool !== 'demo') supported();
-      const keyOnly = TOOLS.find((t) => t.id === selection.tool)?.keyOnly;
-      if (selection.auth === 'own' && keyOnly) throw new ConnectionsError(409, keyOnly);
       writeSelection(places.dataDir, selection);
       notify();
       return list();
@@ -195,7 +193,6 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
     async signIn(id) {
       const tool = adapter(id);
       supported();
-      if (tool.keyOnly) throw new ConnectionsError(409, tool.keyOnly);
       if (!tool.signInArgs) throw new ConnectionsError(400, `${tool.name} has no sign-in of its own here`);
       const path = findTool(tool, places);
       if (!path) throw new ConnectionsError(409, `${tool.name} was not found`);

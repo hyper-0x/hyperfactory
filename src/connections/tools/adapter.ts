@@ -1,4 +1,5 @@
 import type { Billing, ProviderId, ToolId, ToolStatus, Usage } from '../../contract.ts';
+import type { Renewal } from '../codex-renewal.ts';
 
 export interface StageOptions {
   mode: 'build' | 'review';
@@ -26,6 +27,10 @@ export interface Invocation {
   files: Record<string, string>;
   /** Files of the tool's own sign-in: linked at `at` below `stateDir`, the only thing of the user's it gets. */
   signInFiles: { at: string; file: string }[];
+  /** Linux: files of the user's shown at `at` below `stateDir`, to be read and nothing else. */
+  shown?: { at: string; file: string }[];
+  /** Linux: hosts this stage cannot connect to. */
+  refused?: string[];
 }
 
 export interface Output {
@@ -63,8 +68,8 @@ export interface ToolAdapter {
     /** For an answer that `read` cannot settle from the one reply. */
     confirm?(sign: Sign, stdout: string, ask: Ask): Promise<Sign>;
   } | null;
-  /** Why its own sign-in cannot be used on this system, in one sentence; then only a key. */
-  keyOnly?: string;
+  /** Before each stage with its own sign-in: renews it outside the sandbox. Gives why the stage cannot start, or null. */
+  renew?(options: Renewal): Promise<string | null>;
   /** Said when signed out: a way to sign in that the sign-in button does not take. */
   signedOutHint?: string;
   /** Always shown with the tool: a limit the user should know. */

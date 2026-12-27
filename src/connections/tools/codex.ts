@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs';
 import { dirname, join, parse } from 'node:path';
 import { proxyEnv } from '../../engine/relay.ts';
 import { MARKER } from '../../engine/sweep.ts';
+import { renewCodex } from '../codex-renewal.ts';
 import { jsonLines, number, object, string } from './adapter.ts';
 import type { ToolAdapter } from './adapter.ts';
 
@@ -14,10 +15,7 @@ function real(path: string): string {
   }
 }
 
-// Its sign-in file is replaced by renaming a new one over it, which a file shown alone in the sandbox does not allow.
-const KEY_ONLY = process.platform === 'linux'
-  ? 'Codex on Linux works with an OpenAI API key only for now: its own sign-in cannot be renewed inside the sandbox.'
-  : undefined;
+const LINUX = process.platform === 'linux';
 
 export const codex: ToolAdapter = {
   id: 'codex',
@@ -25,9 +23,8 @@ export const codex: ToolAdapter = {
   program: 'codex',
   providers: ['openai'],
   install: { package: '@openai/codex', version: '0.179.0', bin: 'node_modules/.bin/codex' },
-  keyOnly: KEY_ONLY,
-  signInArgs: KEY_ONLY ? null : ['login'],
-  status: KEY_ONLY ? null : {
+  signInArgs: ['login'],
+  status: {
     args: ['login', 'status'],
     read(exitCode, _stdout, all) {
       if (exitCode === null) return { signIn: 'unknown', billing: 'unknown' };
@@ -43,6 +40,8 @@ export const codex: ToolAdapter = {
   runsCommands: true,
   wrap: true,
   loopback: false,
+  // On macOS it renews from inside, by the sandbox's `replaceable`.
+  ...(LINUX ? { renew: renewCodex } : {}),
 
   prepare({ mode, model, key, stateDir, home, marker, program }) {
     // Codex follows a link to these and replaces the file behind it, so a refreshed sign-in reaches the user's own.
@@ -52,7 +51,12 @@ export const codex: ToolAdapter = {
     const signIn = real(join(codexHome, 'auth.json'));
     const signInFiles = Object.entries({ 'auth.json': signIn, 'auth.lock': real(join(codexHome, 'auth.lock')), 'auth.json.lock': join(dirname(signIn), `${parse(signIn).name}.json.lock`) })
       .map(([name, file]) => ({ at: `codex/${name}`, file }));
+    // Linux: renewed already, so it is only shown, and only read. Inside, renewing is sent where nothing answers,
+    // and Codex goes on with the token it has. The shell of a misled agent can take that variable away again, so
+    // the way to the sign-in server is closed outside too.
+    const own = key === null;
     return {
+      ...(LINUX && own ? { shown: [{ at: 'codex/auth.json', file: signIn }], refused: ['auth.openai.com'] } : {}),
       command: [
         program,
         'exec',
@@ -73,10 +77,14 @@ export const codex: ToolAdapter = {
         ...(model ? ['-m', model] : []),
         '-',
       ],
-      env: { CODEX_HOME: join(stateDir, 'codex'), ...(key === null ? {} : { CODEX_API_KEY: key }) } as Record<string, string>,
+      env: {
+        CODEX_HOME: join(stateDir, 'codex'),
+        ...(key === null ? {} : { CODEX_API_KEY: key }),
+        ...(LINUX && own ? { CODEX_REFRESH_TOKEN_URL_OVERRIDE: 'http://127.0.0.1:9/' } : {}),
+      } as Record<string, string>,
       // Codex wants the folder to be there.
       files: { 'codex/.factory': '' },
-      signInFiles: key === null ? signInFiles : [],
+      signInFiles: own && !LINUX ? signInFiles : [],
     };
   },
 

@@ -73,10 +73,11 @@ describe('command lines', () => {
     const own = { claude: /^$/, codex: /^\/home\/me\/\.codex\/auth\.(json|lock|json\.lock)$/, opencode: /^$/, pi: /^$/ };
     for (const tool of tools) {
       const call = tool.prepare(options());
-      assert.deepEqual(Object.keys(call.env).filter((name) => /KEY|TOKEN/.test(name)), [], tool.id);
-      for (const { file } of call.signInFiles) assert.match(file, own[tool.id]);
+      // Linux sends codex's renewing to an address that refuses; a variable with a key or a token there is none.
+      assert.deepEqual(Object.keys(call.env).filter((name) => /KEY|TOKEN/.test(name) && !name.endsWith('_URL_OVERRIDE')), [], tool.id);
+      for (const { file } of [...call.signInFiles, ...(call.shown ?? [])]) assert.match(file, own[tool.id]);
     }
-    assert.deepEqual(tools.map((tool) => tool.signInArgs), [['auth', 'login'], mac ? ['login'] : null, null, null]);
+    assert.deepEqual(tools.map((tool) => tool.signInArgs), [['auth', 'login'], ['login'], null, null]);
   });
   test('the model is passed on, for a key with its provider', () => {
     assert.equal(after(claude.prepare(options({ model: 'opus' })).command, '--model'), 'opus');
@@ -180,17 +181,15 @@ describe('reading what a tool printed', () => {
     assert.deepEqual(ask({ authMethod: 'api_key', subscriptionType: null }), { signIn: 'in', billing: 'key' });
     assert.equal(ask({ loggedIn: false }).signIn, 'out');
     assert.deepEqual(claude.status!.read(1, 'unknown command', 'unknown command'), { signIn: 'unknown', billing: 'unknown' });
-    if (mac) {
-      assert.deepEqual(codex.status!.read(0, '', 'Logged in using ChatGPT'), { signIn: 'in', billing: 'plan' });
-      assert.deepEqual(codex.status!.read(0, '', 'Logged in using an API key - sk-***'), { signIn: 'in', billing: 'key' });
-      assert.equal(codex.status!.read(1, '', 'Not logged in').signIn, 'out');
-      assert.equal(codex.status!.read(null, '', '').signIn, 'unknown');
-    } else assert.equal(codex.status, null);
+    assert.deepEqual(codex.status!.read(0, '', 'Logged in using ChatGPT'), { signIn: 'in', billing: 'plan' });
+    assert.deepEqual(codex.status!.read(0, '', 'Logged in using an API key - sk-***'), { signIn: 'in', billing: 'key' });
+    assert.equal(codex.status!.read(1, '', 'Not logged in').signIn, 'out');
+    assert.equal(codex.status!.read(null, '', '').signIn, 'unknown');
     for (const tool of [opencode, pi]) assert.ok(tool.note);
   });
 });
 
-test('codex: the second lock is beside the real sign-in file, under the name codex gives it', (t) => {
+test('codex: the second lock is beside the real sign-in file, under the name codex gives it', { skip: !mac && 'Linux renews outside the sandbox: inside there are no lock files to open' }, (t) => {
   const home = realpathSync(tempDir(t));
   put(home, { 'kept/codex-auth': '', '.codex/config.toml': '' });
   symlinkSync(join(home, 'kept/codex-auth'), join(home, '.codex/auth.json'));
