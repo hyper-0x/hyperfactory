@@ -1,0 +1,39 @@
+# TEMPORARY: the two routes to rights through our script, with the old profile and the new, and the sandbox tests
+# through the new one.
+name: try
+on:
+  push:
+    branches: [linux-package]
+permissions:
+  contents: read
+jobs:
+  try:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.6.0
+          package-manager-cache: false
+      - run: |
+          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q bubblewrap at cron libsecret-tools gnome-keyring > /dev/null
+          sudo mkdir -p /usr/lib/hyperfactory /srv/probes
+          sudo cc -w -o /srv/probes/probe scripts/package/probe.c
+          sudo cc -w -DPRELOAD -shared -fPIC -o /srv/probes/probe.so scripts/package/probe.c
+          for side in e8f1162 HEAD; do
+            git show $side:scripts/package/bwrap | sudo tee /usr/lib/hyperfactory/bwrap > /dev/null; sudo chmod 755 /usr/lib/hyperfactory/bwrap
+            git show $side:scripts/package/apparmor | sudo tee /etc/apparmor.d/hyperfactory > /dev/null
+            sudo apparmor_parser -r /etc/apparmor.d/hyperfactory
+            for v in 0 1; do
+              sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_unconfined=$v
+              echo "== $side unconfined=$v"; sh scripts/package/routes.sh /srv/probes
+              echo "through our script, TMPDIR: $(TMPDIR=/srv /usr/lib/hyperfactory/bwrap --ro-bind / / --unshare-net sh -c 'echo $TMPDIR; cat /proc/self/attr/current' | tr '\n' ' ')"
+            done
+          done
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_unconfined=0
+          sudo install -d -o "$USER" /srv/factory-tests
+          TMPDIR=/srv/factory-tests node --test test/sandbox*.test.ts test/internet-linux.test.ts test/connections-linux.test.ts test/attacks-linux.test.ts test/engine.test.ts test/codex-renewal.test.ts || true

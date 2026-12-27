@@ -79,6 +79,8 @@ ok "installed with apt from the file"
 BUILT=$(cat "$LIB/source-commit")
 [[ $BUILT == "${2:-}"* ]] || fail "built from $BUILT, not from $2"
 ok "built from commit $BUILT"
+# Codex's sign-in is renewed under this lock program, which the service looks for at exactly this path.
+[ -x /usr/bin/flock ] && [ "$(dpkg -S /usr/bin/flock | cut -d: -f1)" = util-linux ] || fail "/usr/bin/flock is not util-linux's"
 for program in "$LIB/hyperfactory" "$LIB/node/bin/node"; do
   ! ldd "$program" | grep 'not found' || fail "$program lacks libraries"
 done
