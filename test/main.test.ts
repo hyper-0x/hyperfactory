@@ -256,7 +256,7 @@ test('nothing selected: no run is made, and the refusal says where to choose', a
   assert.deepEqual(await m.runs(), []);
 });
 
-test('a sign-in that CARGO_HOME has moved is hidden from checks, also after the service has cleared its environment', { skip: linux && 'a check on Linux has no home folder; a moved one is not seen to yet' }, async (t) => {
+test('a sign-in that CARGO_HOME has moved is hidden from checks, also after the service has cleared its environment', async (t) => {
   const root = tempDir(t);
   put(root, { 'cargo/credentials.toml': 'SECRET-TOKEN\n', 'cargo/plain': 'PLAIN\n' });
   const config = makeConfig(initRepo(join(root, 'repo')), { checks: [sh('read', 'cat "$1" "$2" 2>/dev/null; echo OVER', join(root, 'cargo/credentials.toml'), join(root, 'cargo/plain'))] });
@@ -264,7 +264,8 @@ test('a sign-in that CARGO_HOME has moved is hidden from checks, also after the 
   const m = main(t, root, config, { CARGO_HOME: join(root, 'cargo'), SOME_DROPPED: 'x' });
   const { events } = await m.judged(await m.create());
   const done = events.map((e) => e.event).find((e) => e.type === 'checks_done')!;
-  assert.equal(done.results[0]!.log, 'PLAIN\nOVER\n');
+  // Linux keeps the whole of such a folder from a check.
+  assert.equal(done.results[0]!.log, linux ? 'OVER\n' : 'PLAIN\nOVER\n');
 });
 
 test('Rust homes that variables have moved are used by checks, and their sign-ins hidden, after a real start', { skip: !linux && 'Linux only' }, async (t) => {

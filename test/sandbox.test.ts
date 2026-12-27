@@ -154,7 +154,7 @@ describe('sign-ins in the home folder', () => {
 
   test('folders moved by CARGO_HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and XDG_* are covered too, and the usual ones still', (t) => {
     const { home, inside } = atHome(t, (root) => ({ CARGO_HOME: join(root, 'rust'), CLAUDE_CONFIG_DIR: join(root, 'c'), CODEX_HOME: join(root, 'x'), XDG_CONFIG_HOME: join(root, 'conf'), XDG_DATA_HOME: join(root, 'share') }));
-    const moved = [...(linux ? [] : ['rust/credentials.toml', 'rust/credentials']), 'c/.credentials.json', 'c/deep/x.json', 'x/auth.json', 'conf/gh/hosts.yml', 'conf/gcloud/credentials.db', 'conf/git/credentials', 'share/opencode/auth.json', 'conf/pip/pip.conf', 'conf/pypoetry/auth.toml', 'conf/containers/auth.json', 'share/uv/credentials/x', 'share/gem/credentials'];
+    const moved = ['rust/credentials.toml', 'rust/credentials', 'c/.credentials.json', 'c/deep/x.json', 'x/auth.json', 'conf/gh/hosts.yml', 'conf/gcloud/credentials.db', 'conf/git/credentials', 'share/opencode/auth.json', 'conf/pip/pip.conf', 'conf/pypoetry/auth.toml', 'conf/containers/auth.json', 'share/uv/credentials/x', 'share/gem/credentials'];
     put(join(home, '..'), { ...Object.fromEntries(moved.map((p) => [p, `${FAKE} ${p}\n`])), 'conf/other/x': 'plain\n' });
     const got = inside(`for p in ${moved.join(' ')}; do cat "$HOME/../$p"; done; for p in .claude/x.json .codex/auth.json .config/gh/hosts.yml .local/share/opencode/auth.json; do cat "$HOME/$p"; done; cat "$HOME/../conf/other/x"`);
     // Linux hides the whole of such a folder, so that a file replaced during a check stays hidden.
