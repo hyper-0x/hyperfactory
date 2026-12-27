@@ -209,6 +209,56 @@ fn many(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
+/// What speaks against the run, what failed first: the bar and the question
+/// before approving both say exactly this.
+pub fn against(detail: &RunDetail, diff: &str) -> Vec<(Option<Status>, String)> {
+    let mut failed = Vec::new();
+    let mut to_read = None;
+    if let Some(results) = check_results(detail) {
+        let names: Vec<String> = results
+            .iter()
+            .filter(|r| r.exit_code != Some(0))
+            .map(|r| factory_ui::visible_line(&r.name).to_string())
+            .collect();
+        if !names.is_empty() {
+            failed.push(format!(
+                "{} of {} failed: {}",
+                names.len(),
+                many(results.len(), "check"),
+                names.join(", ")
+            ));
+        }
+    }
+    match review(detail) {
+        Some(None) => failed.push("The reviewer's answer could not be read.".to_owned()),
+        Some(Some(review)) => {
+            let all = review.findings.len();
+            let blocking = review
+                .findings
+                .iter()
+                .filter(|f| f.severity == Severity::Blocking)
+                .count();
+            match (all, blocking) {
+                (0, _) => {}
+                (_, 0) => {
+                    to_read = Some(format!(
+                        "The review has {} to read, none blocking.",
+                        many(all, "finding")
+                    ));
+                }
+                _ => failed.push(format!(
+                    "The review has {}, {blocking} blocking.",
+                    many(all, "finding")
+                )),
+            }
+        }
+        None => {}
+    }
+    failed.extend(left_out(diff, detail.run.branch.as_deref()));
+    let failed = failed.into_iter().map(|t| (Some(Status::NeedsPerson), t));
+    failed.chain(to_read.map(|t| (None, t))).collect()
+}
+
 /// What the decision bar says before a person decides: each with a state for
 /// its icon and colour, or none for a thing to know that is no failure. Only
 /// counts and what the service itself says: no word an agent wrote, and no
@@ -219,53 +269,26 @@ pub fn facts(
     end_seen: bool,
     check_folders: &[String],
 ) -> Vec<(Option<Status>, String)> {
-    let mut failed = Vec::new();
+    let (failed, to_read): (Vec<_>, Vec<_>) = against(detail, diff)
+        .into_iter()
+        .partition(|(status, _)| status.is_some());
     let mut passed = Vec::new();
     let mut hints = Vec::new();
     match check_results(detail) {
         None => hints.push("The results of the checks are not known.".to_owned()),
         Some([]) => hints.push("No checks ran.".to_owned()),
-        Some(results) => {
-            let names: Vec<String> = results
-                .iter()
-                .filter(|r| r.exit_code != Some(0))
-                .map(|r| factory_ui::visible_line(&r.name).to_string())
-                .collect();
-            let of = results.len();
-            match names.len() {
-                0 => passed.push(format!("{} passed", many(of, "check"))),
-                n => failed.push(format!(
-                    "{n} of {} failed: {}",
-                    many(of, "check"),
-                    names.join(", ")
-                )),
-            }
+        Some(results) if results.iter().all(|r| r.exit_code == Some(0)) => {
+            passed.push(format!("{} passed", many(results.len(), "check")));
         }
+        Some(_) => {}
     }
     match review(detail) {
         None => hints.push("No review is known.".to_owned()),
-        Some(None) => failed.push("The reviewer's answer could not be read.".to_owned()),
-        Some(Some(review)) => {
-            let all = review.findings.len();
-            let blocking = review
-                .findings
-                .iter()
-                .filter(|f| f.severity == Severity::Blocking)
-                .count();
-            match (all, blocking) {
-                (0, _) => passed.push("Review passed".to_owned()),
-                (_, 0) => hints.push(format!(
-                    "The review has {} to read, none blocking.",
-                    many(all, "finding")
-                )),
-                _ => failed.push(format!(
-                    "The review has {}, {blocking} blocking.",
-                    many(all, "finding")
-                )),
-            }
+        Some(Some(review)) if review.findings.is_empty() => {
+            passed.push("Review passed".to_owned());
         }
+        Some(_) => {}
     }
-    failed.extend(left_out(diff, detail.run.branch.as_deref()));
     if !diff.is_empty() && !end_seen {
         hints.push("You have not scrolled to the end of the change.".to_owned());
     }
@@ -277,10 +300,15 @@ pub fn facts(
             many(lists, "package list")
         ));
     }
-    let failed = failed.into_iter().map(|t| (Some(Status::NeedsPerson), t));
     let passed = passed.into_iter().map(|t| (Some(Status::Done), t));
     let hints = hints.into_iter().map(|t| (None, t));
-    failed.chain(passed).chain(hints).collect()
+    let to_read = to_read.into_iter();
+    failed
+        .into_iter()
+        .chain(passed)
+        .chain(to_read)
+        .chain(hints)
+        .collect()
 }
 
 /// How many things each tab of a run holds; the first holds no list.
@@ -1133,6 +1161,22 @@ mod tests {
     }
 
     /// A run that waits, with these results of its current attempt.
+    #[test]
+    fn what_is_against_a_run_is_the_same_for_the_bar_and_the_question() {
+        for findings in [&["blocking"][..], &["non-blocking"], &[]] {
+            let detail = made(&[0, 1], findings, &[]);
+            let cut = "+a\n[diff cut: too long]";
+            let against = against(&detail, cut);
+            let bar = facts(&detail, cut, true, &[]);
+            assert!(against.iter().all(|fact| bar.contains(fact)), "{bar:?}");
+            assert!(against[0].1.contains("1 of 2 checks failed"), "{against:?}");
+            assert_eq!(
+                against.iter().any(|(_, t)| t.contains("1 finding")),
+                !findings.is_empty()
+            );
+        }
+    }
+
     fn made(checks: &[i64], findings: &[&str], files: &[&str]) -> RunDetail {
         let system = serde_json::json!({ "kind": "system", "name": "x" });
         let results: Vec<_> = checks

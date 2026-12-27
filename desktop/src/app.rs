@@ -218,11 +218,14 @@ pub(crate) fn seen_key(run: &str, attempt: u32, sha: &str) -> String {
 
 /// A run and its diff, of the same commit: they are two questions, and the run
 /// can move on between them.
-fn both(client: &Client, id: &str) -> Result<(RunDetail, String), Error> {
-    let mut before = client.run(id)?;
+fn both(
+    run: impl Fn() -> Result<RunDetail, Error>,
+    diff: impl Fn() -> Result<String, Error>,
+) -> Result<(RunDetail, String), Error> {
+    let mut before = run()?;
     loop {
-        let diff = client.diff(id)?;
-        let after = client.run(id)?;
+        let diff = diff()?;
+        let after = run()?;
         if (after.run.attempt, &after.run.head_sha) == (before.run.attempt, &before.run.head_sha) {
             return Ok((after, diff));
         }
@@ -442,7 +445,7 @@ impl App {
         self.shown_choice = None;
         self.close_question();
         self.busy = false;
-        self.sending = false;
+        self.cut_off();
         self.error = None;
         self.state_slot = Slot::default();
         self.detail_slot = Slot::default();
@@ -551,7 +554,7 @@ impl App {
                             app.link = Link::Down(why);
                             app.close_question();
                             app.busy = false;
-                            app.sending = false;
+                            app.cut_off();
                         }
                     }
                     cx.notify();
@@ -646,7 +649,7 @@ impl App {
         let asked = id.clone();
         self.request(
             cx,
-            move |client| both(&client, &id),
+            move |client| both(|| client.run(&id), || client.diff(&id)),
             move |app, result, cx| {
                 app.detail_slot.loading = false;
                 // The person may have moved on to another run meanwhile.
@@ -945,16 +948,35 @@ impl App {
         self.failures.forget(&Screen::Runs);
         self.request(
             cx,
-            move |client| client.create(&title, &description),
-            move |app, result, cx| app.answered(typed, result.map(|run| run.id), cx),
+            // The error as it is: whether the request was taken depends on it.
+            move |client| Ok(client.create(&title, &description)),
+            move |app, result, cx| {
+                let result = result.unwrap_or_else(|why| Err(Error::Io(why)));
+                app.answered(typed, result.map(|run| run.id), cx)
+            },
         );
+    }
+
+    /// The service's answer will not be heard: a request on its way may or may
+    /// not have been taken.
+    pub(crate) fn cut_off(&mut self) {
+        if self.sending {
+            self.sending = false;
+            self.failures.put(
+                Screen::Runs,
+                "The connection or the project changed while a request was being sent. The \
+                 request may have been accepted: look in the list of runs of the project it \
+                 was sent to before starting it again."
+                    .to_owned(),
+            );
+        }
     }
 
     /// The service's answer to a request.
     pub(crate) fn answered(
         &mut self,
         typed: String,
-        result: Result<String, String>,
+        result: Result<String, Error>,
         cx: &mut Context<Self>,
     ) {
         self.sending = false;
@@ -967,9 +989,22 @@ impl App {
                     self.go(Screen::Run(run), cx);
                 }
             }
+            // Only these say that the service did not take it.
+            Err(Error::Refused(why)) => self
+                .failures
+                .put(Screen::Runs, format!("The request was not started: {why}")),
+            Err(error @ (Error::Unauthorized | Error::Node(_) | Error::Start(_))) => {
+                self.failures.put(
+                    Screen::Runs,
+                    format!("The request was not started: {error}"),
+                )
+            }
             Err(error) => self.failures.put(
                 Screen::Runs,
-                format!("The request was not started: {error}"),
+                format!(
+                    "The request may have been accepted: {error}. Look in the list of runs \
+                     before starting it again."
+                ),
             ),
         }
         self.refresh_state(cx);
@@ -1178,6 +1213,40 @@ fn textarea(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run that moves to another commit while its change is asked for, just
+    /// before the answer or just after: the two returned are of one commit.
+    #[test]
+    fn a_run_and_its_change_are_of_one_commit() {
+        for moves_first in [true, false] {
+            let at = std::cell::Cell::new("a");
+            let run = || {
+                Ok(serde_json::from_value::<RunDetail>(serde_json::json!({
+                    "run": {
+                        "id": "r", "title": "t", "description": "", "state": "AWAITING_APPROVAL",
+                        "attempt": 1, "triesUsed": 0, "headSha": at.get(),
+                        "createdAt": "", "updatedAt": "",
+                    },
+                    "events": [],
+                }))
+                .expect("a run"))
+            };
+            let diff = || {
+                if moves_first {
+                    at.set("b");
+                }
+                let answer = at.get().to_owned();
+                at.set("b");
+                Ok(answer)
+            };
+            let (detail, diff) = both(run, diff).expect("both");
+            assert_eq!(
+                detail.run.head_sha,
+                Some(diff),
+                "moves first: {moves_first}"
+            );
+        }
+    }
 
     #[test]
     fn an_answer_on_its_way_keeps_its_question_open() {

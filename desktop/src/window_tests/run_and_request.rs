@@ -549,7 +549,8 @@ fn a_request_is_typed_sent_once_and_kept_until_taken(cx: &mut TestAppContext) {
 
     // Refused: kept, and said.
     app.update(cx, |app, cx| {
-        app.answered("A title\nmore".into(), Err("No.".into()), cx)
+        let refused = factory_client::Error::Refused("No.".into());
+        app.answered("A title\nmore".into(), Err(refused), cx)
     });
     settle(cx);
     assert_eq!(typed(&app, cx), "A title\nmore");
@@ -650,5 +651,125 @@ fn another_runs_bar_starts_at_its_top(cx: &mut TestAppContext) {
         assert!(!top(cx), "scrolled away");
         show(&app, cx, &other, &diff);
         assert!(top(cx), "{} {}", other.id, other.attempt);
+    }
+}
+
+/// Whatever length the refusal has, it takes no height from the bar, and all
+/// of it can be read.
+#[gpui::test]
+fn a_long_failure_leaves_the_bar_whole_and_can_be_read(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    show(&app, cx, &Made::default(), SHORT);
+    choose(&app, cx, Tab::Overview);
+    let bar = cx.debug_bounds("run-bar").expect("the bar");
+    for length in [200, 1_000, 10_000] {
+        for word in ["no ", "x"] {
+            let why = format!("Not approved: {}", word.repeat(length / word.len()));
+            app.update(cx, |app, cx| {
+                app.failures.put(Screen::Run("r".into()), why);
+                cx.notify();
+            });
+            settle(cx);
+            assert_eq!(
+                cx.debug_bounds("run-bar"),
+                Some(bar),
+                "{length} of {word:?}"
+            );
+            assert!(bar.bottom() <= tokens::layout::MIN_HEIGHT);
+            let note = cx.debug_bounds("run-failure").expect("the note");
+            let view = cx.debug_bounds("run-content").expect("the view");
+            assert!(note.left() >= view.left() && note.right() <= view.right());
+            assert!(note.top() >= view.top(), "it starts where it is seen");
+            // All its lines are there to scroll to.
+            if length == 10_000 {
+                assert!(note.size.height > view.size.height, "it wraps");
+                wheel(cx, "run-content", note.bottom() - view.bottom());
+                let note = cx.debug_bounds("run-failure").expect("the note");
+                assert!(note.bottom() <= view.bottom() + Pixels::from(1.));
+                app.update(cx, |app, cx| {
+                    app.failures.forget(&Screen::Run("r".into()));
+                    cx.notify();
+                });
+                settle(cx);
+            }
+        }
+    }
+}
+
+/// The path of the project is as long as it likes; the button stays.
+#[gpui::test]
+fn a_long_project_path_does_not_push_the_request_button_away(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    app.update(cx, |app, cx| {
+        let mut long = state(json!([]));
+        long.config.repo_path = "/deep".repeat(2_000);
+        app.state = Some(Ok(long));
+        cx.notify();
+    });
+    settle(cx);
+    let send = cx.debug_bounds("send").expect("the button");
+    assert!(send.bottom() <= tokens::layout::MIN_HEIGHT, "{send:?}");
+}
+
+/// The question names what failed and what the review found, above the rest.
+#[gpui::test]
+fn the_question_before_approving_names_what_is_against_it(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    show(
+        &app,
+        cx,
+        &Made::default(),
+        &format!("{SHORT}\n[diff cut: too long]"),
+    );
+    app.update_in(cx, |app, window, cx| {
+        let ask = Ask::Approve {
+            run: "r".into(),
+            sha: Made::default().sha,
+        };
+        app.ask(ask, window, cx);
+    });
+    settle(cx);
+    let order = [
+        "approve-against-0",
+        "approve-against-1",
+        "approve-against-2",
+        "approve-unseen",
+    ];
+    let tops = order.map(|name| cx.debug_bounds(name).expect(name).top());
+    assert!(tops.is_sorted(), "{tops:?}");
+    assert!(inside(cx, "approve-against-1", "dialog-body"));
+}
+
+/// The service stops or the project changes while a request is on its way.
+#[gpui::test]
+fn a_request_cut_off_on_its_way_may_have_been_accepted(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    write(&app, cx, "A title");
+    let told = |app: &Entity<App>, cx: &mut VisualTestContext| {
+        app.read_with(cx, |app, _| {
+            app.failures
+                .get(&Screen::Runs)
+                .map(str::to_owned)
+                .unwrap_or_default()
+        })
+    };
+    // With nothing on its way there is nothing to say.
+    app.update(cx, |app, cx| app.start(cx));
+    assert_eq!(told(&app, cx), "");
+    app.update(cx, |app, cx| {
+        app.sending = true;
+        app.start(cx);
+    });
+    assert!(told(&app, cx).contains("may have been accepted"));
+    assert!(!app.read_with(cx, |app, _| app.sending));
+    assert_eq!(typed(&app, cx), "A title");
+    // An answer that never came says no less; a refusal is one.
+    for (error, maybe) in [
+        (factory_client::Error::Io("timed out".into()), true),
+        (factory_client::Error::Status(500, "x".into()), true),
+        (factory_client::Error::Refused("No.".into()), false),
+    ] {
+        app.update(cx, |app, cx| app.answered("A title".into(), Err(error), cx));
+        assert_eq!(told(&app, cx).contains("may have been"), maybe);
     }
 }

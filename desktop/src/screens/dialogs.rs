@@ -13,6 +13,13 @@ use crate::{
 };
 
 /// Named, so that a test can see where it is drawn.
+/// One for each thing `model::against` can say: checks, review, cut change.
+const AGAINST: [&str; 3] = [
+    "approve-against-0",
+    "approve-against-1",
+    "approve-against-2",
+];
+
 fn marked(name: &'static str, child: impl IntoElement) -> impl IntoElement {
     div()
         .flex_none()
@@ -76,7 +83,17 @@ impl App {
                     _ => None,
                 };
                 let branch = shown.and_then(|(detail, _)| detail.run.branch.clone());
-                // What must be known first, so that it is seen without scrolling.
+                // What must be known first, so that it is seen without
+                // scrolling: what failed before anything else. It is said here
+                // too because the keyboard reaches the bar's buttons with the
+                // facts scrolled away.
+                let against = shown.map(|(detail, diff)| model::against(detail, diff));
+                for ((status, text), name) in against.into_iter().flatten().zip(AGAINST) {
+                    dialog = dialog.child(match status {
+                        Some(_) => marked(name, ErrorNote::new(text)).into_any_element(),
+                        None => marked(name, text).into_any_element(),
+                    });
+                }
                 if shown.is_some_and(|(detail, diff)| {
                     !diff.is_empty() && !self.end_seen(&detail.run, sha)
                 }) {
@@ -84,11 +101,6 @@ impl App {
                         "approve-unseen",
                         "You have not scrolled to the end of the change.",
                     ));
-                }
-                if let Some((_, diff)) = shown
-                    && let Some(warning) = model::left_out(diff, branch.as_deref())
-                {
-                    dialog = dialog.child(marked("approve-cut", ErrorNote::new(warning)));
                 }
                 if let Some((detail, _)) = shown
                     && let Some(note) = self.packages_untried(detail)

@@ -185,10 +185,13 @@ impl App {
             }
             Some(Ok(state)) => state,
         };
-        let header = header.note(format!(
-            "{} · branch {}",
-            state.config.repo_path, state.config.base_branch
-        ));
+        // One line: a path as long as it likes must not push the page away.
+        let header = header
+            .note(format!(
+                "{} · branch {}",
+                state.config.repo_path, state.config.base_branch
+            ))
+            .one_line();
 
         let mut body = Vec::new();
         if let Some(error) = self.failures.get(&self.screen) {

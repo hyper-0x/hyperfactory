@@ -128,12 +128,16 @@ impl App {
             run.id.chars().take(8).collect::<String>()
         )));
 
+        // As long as whoever refused likes, so it scrolls with the view and
+        // takes no height from the bar.
         let failure = self.failures.get(&self.screen).map(|error| {
             div()
                 .flex_none()
-                .px(tokens::space::M)
+                .debug_selector(|| "run-failure".into())
                 .child(ErrorNote::new(error.to_owned()))
+                .into_any_element()
         });
+        let failed = failure.is_some();
         let content = match tab {
             Tab::Overview => self.overview(detail, cx),
             Tab::Checks => vec![
@@ -144,8 +148,9 @@ impl App {
             Tab::Changes => vec![changes(detail, diff, &me, cx)],
             Tab::Events => vec![events(detail, cx)],
         };
-        // Its own place in each view of each run.
-        let view = SharedString::from(format!("run-{id}-{tab:?}"));
+        // Its own place in each view of each run, and at the top again when
+        // something has gone wrong, so that it is seen.
+        let view = SharedString::from(format!("run-{id}-{tab:?}-{failed}"));
 
         v_flex()
             .size_full()
@@ -158,14 +163,13 @@ impl App {
                     .py(tokens::space::XS)
                     .child(tabs),
             )
-            .children(failure)
             .child(
                 v_flex()
                     .debug_selector(|| "run-content".into())
                     .track_focus(&self.areas[2])
                     .flex_1()
                     .min_h(tokens::layout::CONTENT_MIN)
-                    .child(ScrollArea::new(view).children(content)),
+                    .child(ScrollArea::new(view).children(failure).children(content)),
             )
             .children(self.bar(detail, diff, cx).map(|bar| {
                 v_flex()
