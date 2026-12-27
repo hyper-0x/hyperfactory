@@ -109,7 +109,8 @@ describe('Rust in a check', { skip: !linux && 'Linux only' }, () => {
     const said = 'attempting to make an HTTP request, but --offline was specified';
     const fails = await w.check(['/bin/sh', '-c', `echo "${said}"; exit 101`]);
     assert.match(fails.log, /--offline was specified\n\nHyperfactory: cargo runs offline .*cargo fetch.*only this run's change adds/);
-    for (const script of [`echo "${said}"`, 'echo other; exit 101']) assert.doesNotMatch((await w.check(['/bin/sh', '-c', script])).log, /Hyperfactory/);
+    // Each check has a temporary folder of its own.
+    for (const script of [`echo "${said}"`, 'echo other; exit 101']) assert.doesNotMatch((await folders(t).check(['/bin/sh', '-c', script])).log, /Hyperfactory/);
   });
 
   // With the Rust of this computer and a package from crates.io, so only where GitHub asks for it.
@@ -123,8 +124,9 @@ describe('Rust in a check', { skip: !linux && 'Linux only' }, () => {
     const result = await w.check(['cargo', 'run', '--quiet']);
     assert.deepEqual([result.exitCode, result.log.trim().split('\n').at(-1)], [0, 'built 7'], result.log);
     // A package that was never fetched: cargo's words, and ours.
-    put(w.copy, { 'Cargo.toml': '[package]\nname = "p"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nitoa = "1"\nryu = "1"\n' });
-    const missing = await w.check(['cargo', 'build']);
+    const next = folders(t);
+    put(next.copy, { 'Cargo.toml': '[package]\nname = "p"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nitoa = "1"\nryu = "1"\n', 'src/main.rs': 'fn main() {}\n' });
+    const missing = await next.check(['cargo', 'build']);
     assert.match(missing.log, /ryu[^]*Hyperfactory: cargo runs offline/);
   });
 });
