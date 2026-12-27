@@ -13,7 +13,8 @@ const NOTICE: &str =
 const NO_RUNS: &str = "Runs are not available yet.";
 const USAGE: &str = "hyperfactory-wsl setup [--agree] [--delete-runs] | demo <project folder> [branch [check ...]] | stop | remove";
 
-/// 3: the person has to agree first (to changes of Windows, or to deleting runs); 4: the computer has to be restarted.
+/// 3: the person has to agree first (to changes of Windows, or to deleting runs); 4: the computer has to be restarted;
+/// 5: a new system waits until the runs in the old one are finished.
 fn main() -> ExitCode {
     println!("{NOTICE}");
     if !cfg!(feature = "test-runs") {
@@ -59,6 +60,10 @@ fn act(arguments: Vec<String>) -> Result<u8, String> {
                 Setup::RunsInTheWay(why) => {
                     println!("{why}\nTo agree: setup --delete-runs");
                     return Ok(3);
+                }
+                Setup::RunsUnfinished(why) => {
+                    println!("{why}");
+                    return Ok(5);
                 }
                 Setup::NeedsRestart(why) => {
                     println!("{why}");

@@ -23,18 +23,9 @@ pub use windows::{PLATFORM_NEEDED, RESTART_NEEDED};
 const NAME: &str = "hyperfactory";
 /// Said where the person sets up.
 pub const BOUNDARY: &str = "Checks run your project's code in Hyperfactory's own sandbox. WSL itself is not a security barrier.";
-/// Debian 13's official image, as Microsoft's list of systems names it, and Node, with their SHA-256.
-/// Both are files beside the program.
-const DEBIAN: &str = if cfg!(target_arch = "aarch64") {
-    "09120df4fadc36fb2a0f7298e197785e6f599f12aaf95d43cba07a8ac7fb316b"
-} else {
-    "5ec7dc68216e75d1d4d4761474e99d8461a98d316537110314b137122a879e0f"
-};
-const NODE: &str = if cfg!(target_arch = "aarch64") {
-    "974e6f0332fb26179b34d49c57f35339e089a89faf8b82a81e44c0e1164b7923"
-} else {
-    "e53a8c8ca2ee7135de38e63859bd4f43002ae2d222f5b3a98ac1945db9f544bb"
-};
+/// The SHA-256 of the finished Linux system beside the program, which the workflow builds before the program
+/// (scripts/windows/system.mjs). Without it the program cannot set anything up.
+const SYSTEM: Option<&str> = option_env!("HF_SYSTEM_SHA256");
 const SOCKET: &str = "/home/factory/run/service.sock";
 const QUICK: Duration = Duration::from_secs(120);
 const LONG: Duration = Duration::from_secs(900);
@@ -55,29 +46,51 @@ pub const DISK_FULL: &str = concat!(
     does_not_shrink!()
 );
 
-/// The service while it runs, with the watch over the disk beside it.
-pub struct Running {
-    pub service: Service,
-    watch: Child,
+/// Stops our system before the disk fills up under it, as long as this lives.
+struct Watch {
+    child: Child,
     /// The watch has said that it stops our system.
     full: Arc<AtomicBool>,
 }
 
-impl Running {
-    /// Why the service is gone, or None while it runs.
-    pub fn exited(&self) -> Option<String> {
-        if self.full.load(Ordering::SeqCst) {
-            Some(DISK_FULL.into())
-        } else {
-            self.service.exited()
-        }
+impl Watch {
+    fn over(data: &Path) -> Result<Watch, String> {
+        let mut child = windows::watch_disk(data, STOP_BELOW, NAME)?;
+        let full = Arc::new(AtomicBool::new(false));
+        let (mut said, low) = (child.stdout.take().expect("stdout is piped"), full.clone());
+        std::thread::spawn(move || {
+            if said.read(&mut [0]).is_ok_and(|n| n > 0) {
+                low.store(true, Ordering::SeqCst);
+            }
+        });
+        Ok(Watch { child, full })
+    }
+
+    fn full(&self) -> bool {
+        self.full.load(Ordering::SeqCst)
     }
 }
 
-impl Drop for Running {
+impl Drop for Watch {
     fn drop(&mut self) {
-        let _ = self.watch.kill();
-        let _ = self.watch.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The service while it runs, with the watch over the disk beside it.
+pub struct Running {
+    pub service: Service,
+    watch: Watch,
+}
+
+impl Running {
+    /// Why the service is gone, or nothing while it runs.
+    pub fn exited(&self) -> Option<String> {
+        if self.watch.full() {
+            return Some(DISK_FULL.into());
+        }
+        self.service.exited()
     }
 }
 
@@ -87,7 +100,7 @@ pub const NO_VIRTUALIZATION: &str = "Virtualization is off on this computer, so 
 pub struct Places {
     /// Ours alone: the system's disk and the note of which system is ours.
     pub data: PathBuf,
-    /// The files beside the program: `debian.wsl`, `node.tar.xz` and `service/` (src and package.json).
+    /// The files beside the program: `system.tar.xz` and `service/` (src and package.json).
     pub files: PathBuf,
 }
 
@@ -97,6 +110,8 @@ pub enum Setup {
     NeedsAgreement(String),
     /// Our system holds runs and can only be made again, which deletes them: ask first.
     RunsInTheWay(&'static str),
+    /// This version brings a new system, and runs in the old one are not finished. Nothing was changed.
+    RunsUnfinished(String),
     NeedsRestart(&'static str),
 }
 
@@ -378,6 +393,9 @@ impl Places {
         delete_runs: bool,
         say: &dyn Fn(&str),
     ) -> Result<Setup, String> {
+        let system = SYSTEM.ok_or(
+            "This build of Hyperfactory carries no Linux system, so it cannot set one up.",
+        )?;
         let others = systems()?;
         let owner = self.owner(&others);
         if !matches!(owner, Owner::Ours | Owner::Nobody) {
@@ -394,23 +412,116 @@ impl Places {
         fs::create_dir_all(&self.data)
             .map_err(|e| format!("cannot make {}: {e}", self.data.display()))?;
         let registered = self.ours()?;
-        if registered && running()? {
+        let was_running = registered && running()?;
+        let holds = if registered && !self.half_made() {
+            self.holds(system)?
+        } else {
+            Holds::Unfinished
+        };
+        if holds == Holds::Older {
+            let unfinished = self.unfinished()?;
+            if unfinished > 0 {
+                return Ok(Setup::RunsUnfinished(format!(
+                    "This version of Hyperfactory brings a new Linux system, and {unfinished} of your runs are not finished. Finish or cancel them, then set up again. Nothing was changed."
+                )));
+            }
+        }
+        if holds == Holds::Runs && !delete_runs {
+            return Ok(Setup::RunsInTheWay(RUNS_IN_THE_WAY));
+        }
+        if was_running {
             say(
                 "Hyperfactory's Linux system is running. It is stopped for this, and so is any run in it.",
             );
         }
-        // Kept when it is whole; an app that is newer only brings its service along.
-        match if registered && !self.half_made() {
-            self.holds()?
+        // Kept when it is this version's and whole; an app that is newer then only brings its service along.
+        if holds == Holds::Whole {
+            self.service_files()?;
         } else {
-            Holds::Unfinished
-        } {
-            Holds::Whole => self.service_files()?,
-            Holds::Runs if !delete_runs => return Ok(Setup::RunsInTheWay(RUNS_IN_THE_WAY)),
-            Holds::Runs | Holds::Unfinished => self.make(say)?,
+            if holds == Holds::Runs {
+                self.forget_projects()?;
+            }
+            self.watched(|| {
+                if holds == Holds::Older {
+                    self.room(SETUP_NEEDS)?;
+                    say("Keeping your projects for the new Linux system.");
+                    self.keep_projects()?;
+                }
+                self.make(system, say)
+            })?;
         }
         run(&mut wsl(&["--terminate", NAME]), Input::None, QUICK)?;
         Ok(Setup::Ready)
+    }
+
+    /// Work that fills the disk, watched: a disk that fills under our system damages it.
+    fn watched(&self, work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let watch = Watch::over(&self.data)?;
+        let done = work();
+        if !watch.full() {
+            return done;
+        }
+        drop(watch);
+        // What is half made goes, which also gives its room back. A whole system stays.
+        if self.half_made() {
+            self.unregister()?;
+            let _ = fs::remove_dir_all(self.disk());
+        }
+        Err(format!(
+            "The disk became almost full while Hyperfactory was being set up, so it stopped. Free some space, then set up again.{}",
+            does_not_shrink!()
+        ))
+    }
+
+    /// The projects of a system that is about to be replaced, until the new one has them.
+    fn kept_projects(&self) -> PathBuf {
+        self.data.join("projects.tar")
+    }
+
+    fn forget_projects(&self) -> Result<(), String> {
+        match fs::remove_file(self.kept_projects()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("cannot remove the kept projects: {e}"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn keep_projects(&self) -> Result<(), String> {
+        let part = Temporary(self.data.join("projects.part"));
+        let mut file = fs::File::create(&part.0).map_err(|e| e.to_string())?;
+        let script = "mkdir -p /home/factory/projects && exec tar -C /home/factory -cf - projects";
+        let done = stream(
+            &mut inside("factory", &["sh", "-c", script]),
+            Input::None,
+            &mut file,
+            windows::free(&self.data)?.saturating_sub(STOP_BELOW),
+            LONG,
+        )?;
+        if !done.ok() {
+            return Err(format!(
+                "your projects could not be copied out, so the old system stays: {}",
+                done.said()
+            ));
+        }
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        // Under this name only when it is whole.
+        fs::rename(&part.0, self.kept_projects()).map_err(|e| e.to_string())
+    }
+
+    /// Runs in our system that are neither done nor cancelled.
+    fn unfinished(&self) -> Result<u32, String> {
+        let done = does(
+            "factory",
+            &["/usr/local/bin/node", "-"],
+            Input::Bytes(include_bytes!("../inside/unfinished.js").to_vec()),
+            "looking for unfinished runs",
+        )?;
+        let said = done.text();
+        said.trim()
+            .parse()
+            .map_err(|_| format!("cannot tell whether runs are unfinished: {said}"))
     }
 
     /// The note says so from before the import until the last file of set-up is in.
@@ -419,13 +530,16 @@ impl Places {
     }
 
     /// What our registered system holds. Nothing is deleted on an exit code: it has to say it.
-    fn holds(&self) -> Result<Holds, String> {
-        let script = "if [ -f /opt/hyperfactory/ready ]; then echo whole; \
-                      elif [ -n \"$(ls -A /home/factory/projects 2>/dev/null)\" ]; then echo runs; \
-                      else echo unfinished; fi";
+    fn holds(&self, system: &str) -> Result<Holds, String> {
+        let script = format!(
+            "if [ -f /opt/hyperfactory/ready ]; then \
+             if [ \"$(cat /opt/hyperfactory/ready)\" = {system} ]; then echo whole; else echo older; fi; \
+             elif [ -n \"$(ls -A /home/factory/projects 2>/dev/null)\" ]; then echo runs; \
+             else echo unfinished; fi"
+        );
         let ask = || {
             run(
-                &mut inside("factory", &["sh", "-c", script]),
+                &mut inside("factory", &["sh", "-c", &script]),
                 Input::None,
                 QUICK,
             )
@@ -436,6 +550,7 @@ impl Places {
         }
         match (done.ok(), done.text().trim()) {
             (true, "whole") => Ok(Holds::Whole),
+            (true, "older") => Ok(Holds::Older),
             (true, "runs") => Ok(Holds::Runs),
             (true, "unfinished") => Ok(Holds::Unfinished),
             _ => Err(format!(
@@ -445,9 +560,9 @@ impl Places {
         }
     }
 
-    fn make(&self, say: &dyn Fn(&str)) -> Result<(), String> {
-        let image = windows::pinned(&self.files.join("debian.wsl"), DEBIAN)?;
-        let node = windows::pinned(&self.files.join("node.tar.xz"), NODE)?;
+    /// Our system from the finished one beside the program. Nothing is downloaded.
+    fn make(&self, system: &str, say: &dyn Fn(&str)) -> Result<(), String> {
+        let image = windows::pinned(&self.files.join("system.tar.xz"), system)?;
         say("Making our private Linux system.");
         let disk = self.disk();
         let mut tries = 0;
@@ -478,39 +593,11 @@ impl Places {
                 });
             }
         }
-        let system = systems()?
+        let id = systems()?
             .into_iter()
             .find(|s| s.name.eq_ignore_ascii_case(NAME))
-            .ok_or("WSL does not list the system it just made")?;
-        // First of all: no Windows drives, no Windows programs, no graphics share. From the next start.
-        put(
-            "root",
-            "/etc/wsl.conf",
-            include_bytes!("../inside/wsl.conf"),
-        )?;
-        run(&mut wsl(&["--terminate", NAME]), Input::None, QUICK)?;
-        say("Adding the programs checks need, from Debian (needs the internet).");
-        let script = include_str!("../inside/provision.sh");
-        does(
-            "root",
-            &["bash", "-s"],
-            Input::Bytes(script.as_bytes().to_vec()),
-            "installing Debian's packages",
-        )?;
-        let node_file = node.file.try_clone().map_err(|e| e.to_string())?;
-        does(
-            "root",
-            &[
-                "tar",
-                "-xJf",
-                "-",
-                "-C",
-                "/usr/local",
-                "--strip-components=1",
-            ],
-            Input::File(node_file),
-            "installing Node",
-        )?;
+            .ok_or("WSL does not list the system it just made")?
+            .id;
         // A harmless Windows program, for the service to see at each start that it cannot run it.
         let probe = fs::read(windows::system32("hostname.exe")).map_err(|e| e.to_string())?;
         put("root", "/opt/hyperfactory/windows-probe.exe", &probe)?;
@@ -521,8 +608,23 @@ impl Places {
             "set-up",
         )?;
         self.service_files()?;
-        put("root", "/opt/hyperfactory/ready", b"ready\n")?;
-        fs::write(self.note(), &system.id).map_err(|e| e.to_string())
+        if self.kept_projects().is_file() {
+            let kept = fs::File::open(self.kept_projects()).map_err(|e| e.to_string())?;
+            does(
+                "factory",
+                &["tar", "-xf", "-", "-C", "/home/factory"],
+                Input::File(kept),
+                "bringing your projects back",
+            )?;
+        }
+        put(
+            "root",
+            "/opt/hyperfactory/ready",
+            format!("{system}\n").as_bytes(),
+        )?;
+        fs::write(self.note(), &id).map_err(|e| e.to_string())?;
+        // Last: until here a failed set-up finds the projects again.
+        self.forget_projects()
     }
 
     fn service_files(&self) -> Result<(), String> {
@@ -681,6 +783,8 @@ impl Places {
     pub fn start(&self, id: &str) -> Result<Running, String> {
         self.set_up()?;
         self.room(START_NEEDS)?;
+        // At every start, so that an older service cannot stay behind in the system.
+        self.service_files()?;
         let start = || {
             let home = format!("/home/factory/projects/{id}");
             let mut service = wsl(&[
@@ -730,19 +834,8 @@ impl Places {
             Error::Start(said) => start_failure(&said),
             other => other.to_string(),
         })?;
-        let mut watch = windows::watch_disk(&self.data, STOP_BELOW, NAME)?;
-        let full = Arc::new(AtomicBool::new(false));
-        let (mut said, low) = (watch.stdout.take().expect("stdout is piped"), full.clone());
-        std::thread::spawn(move || {
-            if said.read(&mut [0]).is_ok_and(|n| n > 0) {
-                low.store(true, Ordering::SeqCst);
-            }
-        });
-        Ok(Running {
-            service,
-            watch,
-            full,
-        })
+        let watch = Watch::over(&self.data)?;
+        Ok(Running { service, watch })
     }
 
     /// Takes the approved branch of run `run_id` out of project `id` into the project at `folder`.
@@ -789,6 +882,8 @@ impl Places {
 #[derive(PartialEq)]
 enum Holds {
     Whole,
+    /// Whole, and made by another version of Hyperfactory.
+    Older,
     Unfinished,
     Runs,
 }

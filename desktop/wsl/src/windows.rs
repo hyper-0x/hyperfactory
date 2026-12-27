@@ -70,7 +70,8 @@ pub fn powershell(
 /// included: Windows refuses that to everyone while the file is open and shared for reading only.
 /// `path` has no links in it, so no name on the way can be pointed somewhere else.
 pub struct Held {
-    pub file: File,
+    /// Open as long as this lives, so that nobody can change or swap it meanwhile.
+    pub _file: File,
     pub path: PathBuf,
 }
 
@@ -87,7 +88,7 @@ pub fn hold(path: &Path) -> Result<Held, String> {
         Some(plain) if !plain.starts_with("UNC") => plain.into(),
         _ => real.clone(),
     };
-    Ok(Held { file, path })
+    Ok(Held { _file: file, path })
 }
 
 /// The file, held, if it has this SHA-256.

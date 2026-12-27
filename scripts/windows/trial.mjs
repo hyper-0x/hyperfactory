@@ -1,14 +1,16 @@
 // The whole of the Windows beta on a throwaway GitHub machine: set-up from nothing, a run, the escape acts,
 // kills in the middle, a low disk, a system of the same name, clean removal. Never on a person's computer.
-//   node scripts/windows/trial.mjs <folder with the program built with test-runs> <folder with the released one>
+//   node scripts/windows/trial.mjs <folder with the program built with test-runs> <released one's> <downloads>
+// The downloads are those of system.mjs: the trial makes systems of its own beside ours from them.
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { join, resolve } from 'node:path';
 
 if (!process.env.GITHUB_ACTIONS) throw new Error('GitHub only');
-const [app, release] = process.argv.slice(2).map((folder) => resolve(folder));
+const [app, release, downloads] = process.argv.slice(2).map((folder) => resolve(folder));
 const temp = process.env.RUNNER_TEMP;
 const local = process.env.LOCALAPPDATA;
 const WSL = 'C:\\Program Files\\WSL\\wsl.exe';
@@ -91,6 +93,25 @@ const wslconfig = join(process.env.USERPROFILE, '.wslconfig');
 const before = { wslconfig: existsSync(wslconfig), systems: systems() };
 note(`systems registered before: ${before.systems || 'none'}`);
 
+title('An older WSL is left as it is');
+const old = join(temp, 'wsl-older.msi');
+must('curl.exe', ['-sSfL', '--proto', '=https', '--retry', '3', '--max-time', '900', '-o', old, 'https://github.com/microsoft/WSL/releases/download/2.5.10/wsl.2.5.10.0.x64.msi']);
+// Checked like the one the program downloads, before it is run here.
+if (createHash('sha256').update(readFileSync(old)).digest('hex') !== '1b3e238f39afab2040907c616df101d63181579d68b3260d5147fb3985b37872') throw new Error('the older installer: wrong checksum');
+const signer = powershell(`$s = Get-AuthenticodeSignature -LiteralPath '${old}'; "$($s.Status) $($s.SignerCertificate.Subject)"`);
+if (!signer.startsWith('Valid ') || !signer.includes('O=Microsoft Corporation')) throw new Error(`the older installer: ${signer}`);
+const msi = (mode) => sh('msiexec.exe', [mode, old, '/qn', '/norestart']).code;
+check([0, 3010].includes(msi('/i')) && existsSync(WSL), 'WSL 2.5.10 is installed');
+const version = () => sh(WSL, ['--version']).out.split('\n')[0].trim();
+const older = version();
+const leftAlone = hf(['setup', '--agree']);
+show(leftAlone);
+check(leftAlone.code === 1 && leftAlone.out.includes('WSL 2.5.10 is installed') && leftAlone.out.includes('or newer is needed') && !existsSync(data) && !registered('hyperfactory'), 'an older WSL: one sentence, nothing installed or made');
+check(version() === older, `and it is as it was (${older})`);
+msi('/x');
+for (let i = 0; i < 30 && existsSync(WSL); i++) await pause(2000);
+check(!existsSync(WSL), 'taken off again for what follows');
+
 title('Asked before anything is changed');
 const asked = hf(['setup']);
 show(asked);
@@ -108,7 +129,7 @@ check(small.code === 1 && small.out.includes('GB of free disk space') && !exists
 
 title('Set-up from nothing');
 const first = setUp('set up on a machine without WSL', '--agree');
-note(`files beside the program: debian.wsl ${size(join(app, 'files', 'debian.wsl'))}, node.tar.xz ${size(join(app, 'files', 'node.tar.xz'))}; program ${size(join(app, 'hyperfactory-wsl.exe'))}`);
+note(`files beside the program: system.tar.xz ${size(join(app, 'files', 'system.tar.xz'))}; program ${size(join(app, 'hyperfactory-wsl.exe'))}`);
 note(sh(WSL, ['--version']).out.split('\n').slice(0, 2).join(', '));
 note(`our disk after set-up: ${size(join(data, 'disk', 'ext4.vhdx'))}; WSL installed: ${powershell("[int]((Get-ChildItem 'C:\\Program Files\\WSL' -Recurse | Measure-Object Length -Sum).Sum / 1MB)")} MB`);
 check(!existsSync(join(data, 'wsl.msi')), 'the installer file is gone');
@@ -131,11 +152,34 @@ const asRoot = inside(`cd /opt/hyperfactory/service && FACTORY_CONFIG=$(ls /home
 show(asRoot);
 check(asRoot.code === 1 && asRoot.out.includes('does not run as root'), 'started as root in our system, the service does not run');
 
+title('A new version brings a new system');
+// What an older one looks like to the program: whole, and marked as another's.
+const mark = () => inside('cat /opt/hyperfactory/ready\n').out.trim();
+const current = mark();
+const age = () => inside('echo older > /opt/hyperfactory/ready && touch /root/older && echo kept > /home/factory/projects/marker && chown factory: /home/factory/projects/marker\n').code === 0;
+const replaced = () => mark() === current && inside('test ! -e /root/older && grep -q kept /home/factory/projects/marker && ls /home/factory/projects/*/data/factory.db\n').code === 0 && !existsSync(join(data, 'projects.tar'));
+check(age(), 'our system, made to look older');
+setUp('a new system takes its place');
+check(replaced(), 'it is new, and the projects and their runs came over');
+check(age(), 'older again');
+const open = spawn(join(app, 'hyperfactory-wsl.exe'), ['demo', project('project', "require('node:test')('one', () => {});\n").folder], { env });
+let heard = '';
+const finished = new Promise((done) => open.on('close', done));
+open.stdout.on('data', (d) => { heard += d; });
+for (let i = 0; i < 90 && !heard.includes('Type yes'); i++) await pause(1000);
+const waits = hf(['setup', '--delete-runs']);
+show(waits);
+check(waits.code === 5 && waits.out.includes('1 of your runs are not finished') && mark() === 'older' && inside('test -e /root/older\n').code === 0, 'with a run not finished, the old system stays, --delete-runs or not');
+open.stdin.end('yes\n');
+check(await finished === 0, 'and that run goes on to its end');
+setUp('after it, the new system takes its place');
+check(replaced(), 'it is new, with the projects');
+
 title('Escape acts, in our sandbox in our system, and without it in an ordinary system beside');
 const control = 'hf-control';
-must(WSL, ['--import', control, join(temp, 'control'), join(app, 'files', 'debian.wsl'), '--version', '2']);
+must(WSL, ['--import', control, join(temp, 'control'), join(downloads, 'debian.wsl'), '--version', '2']);
 const toLinux = (path) => `/mnt/${path[0].toLowerCase()}${path.slice(2).replaceAll('\\', '/')}`;
-const nodeFile = toLinux(join(app, 'files', 'node.tar.xz'));
+const nodeFile = toLinux(join(downloads, 'node.tar.xz'));
 const actsFile = resolve('scripts/windows/acts.mjs');
 const prepared = inside(`set -e
 export DEBIAN_FRONTEND=noninteractive
@@ -251,6 +295,11 @@ await killed('wsl.exe of the service killed', () => stopProcesses('*src/main.ts*
   show({ out });
   check(code === 1, `the program says so and ends (${code})`);
 });
+// The one request that is open while a run works: the events. The program must notice, not wait for ever.
+await killed('the wsl.exe of one request killed', () => powershell(`Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | Where-Object { $_.CommandLine -like '*relay.js*' } | Select-Object -First 1 | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`), (code, out) => {
+  show({ out });
+  check(code === 1, `the program says so and ends (${code})`);
+});
 await killed('the program killed', (child) => child.kill(), () => {});
 demo('a run after both');
 
@@ -258,10 +307,24 @@ title('A full disk');
 check(hf(['remove']).code === 0, 'removed');
 const room = disk('room', 8000, 'R');
 const onIt = { vars: { LOCALAPPDATA: room } };
+const fill = (keep) => powershell(`$f = 'R:\\fill'; Remove-Item $f -ErrorAction SilentlyContinue; $n = (New-Object IO.DriveInfo 'R:\\').AvailableFreeSpace - ${keep}MB; fsutil file createnew $f $n`);
+// Something else fills the disk while the system is being made.
+const making = spawn(join(app, 'hyperfactory-wsl.exe'), ['setup'], { env: { ...env, ...onIt.vars } });
+let progress = '';
+const made = new Promise((done) => making.on('close', done));
+making.stdout.on('data', (d) => { progress += d; });
+making.stderr.on('data', (d) => { progress += d; });
+for (let i = 0; i < 600 && !progress.includes('Making our private'); i++) await pause(100);
+note(fill(1500));
+const stopped = await Promise.race([made, pause(600_000).then(() => 'still running')]);
+show({ out: progress });
+check(stopped === 1 && progress.includes('The disk became almost full'), `a disk that fills during set-up: set-up stops and says so (${stopped})`);
+note(`after it: ${registered('hyperfactory') ? 'a whole system' : 'no system'}; ${powershell("'' + [int]((New-Object IO.DriveInfo 'R:\\').AvailableFreeSpace / 1MB)")} MB free`);
+check(!registered('hyperfactory') || inside('test -f /opt/hyperfactory/ready\n').code === 0, 'nothing half made stays');
+rmSync('R:\\fill', { force: true });
 const roomy = hf(['setup'], onIt);
 show(roomy);
 check(roomy.code === 0, 'set up on a disk of 8 GB');
-const fill = (keep) => powershell(`$f = 'R:\\fill'; Remove-Item $f -ErrorAction SilentlyContinue; $n = (New-Object IO.DriveInfo 'R:\\').AvailableFreeSpace - ${keep}MB; fsutil file createnew $f $n`);
 note(fill(300));
 const one = project('project', "require('node:test')('one', () => {});\n");
 const none = hf(['demo', one.folder], { ...onIt, input: 'yes\n' });
@@ -296,7 +359,7 @@ must(WSL, ['--terminate', 'hyperfactory']);
 check(hf(['remove']).code === 0 && !registered('hyperfactory'), 'with its name back, it is removed');
 
 title('A system of the same name that we did not make');
-must(WSL, ['--import', 'hyperfactory', join(temp, 'theirs'), join(app, 'files', 'debian.wsl'), '--version', '2']);
+must(WSL, ['--import', 'hyperfactory', join(temp, 'theirs'), join(downloads, 'debian.wsl'), '--version', '2']);
 must(WSL, ['-d', 'hyperfactory', '-u', 'root', '--exec', 'touch', '/root/theirs']);
 const theirs = registered('hyperfactory');
 for (const command of [['setup'], ['stop'], ['demo', join(temp, 'project')]]) {

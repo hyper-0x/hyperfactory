@@ -3,7 +3,7 @@
 name: windows
 on:
   push:
-    branches: [main, windows-beta]
+    branches: [main, windows-beta, windows-app]
     paths: ['desktop/wsl/**', 'desktop/client/**', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'src/**', 'package.json', 'scripts/windows/**', '.github/actions/rust/**', '.github/workflows/windows.yml']
   workflow_dispatch:
 permissions:
@@ -28,18 +28,29 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           profile: debug
+      # Once, before the program: the program is built with the checksum of this very file.
+      - name: Build the finished Linux system
+        run: node scripts/windows/system.mjs build "${{ runner.temp }}/downloads" "${{ runner.temp }}/system"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: system-notices
+          path: ${{ runner.temp }}/system/system-notices.txt
+          if-no-files-found: error
       - name: Build the program as handed out, and with runs allowed
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          $system = "$env:RUNNER_TEMP/system/system.tar.xz"
+          $notices = "$env:RUNNER_TEMP/system/system-notices.txt"
+          $env:HF_SYSTEM_SHA256 = (Get-FileHash $system).Hash.ToLower()
           cargo build --locked --manifest-path desktop/Cargo.toml -p hyperfactory-wsl
-          ./scripts/windows/files.ps1 desktop/target/debug/hyperfactory-wsl.exe dist/release x64
+          ./scripts/windows/files.ps1 desktop/target/debug/hyperfactory-wsl.exe dist/release $system $notices
           cargo build --locked --manifest-path desktop/Cargo.toml -p hyperfactory-wsl --features test-runs
-          ./scripts/windows/files.ps1 desktop/target/debug/hyperfactory-wsl.exe dist/app x64
+          ./scripts/windows/files.ps1 desktop/target/debug/hyperfactory-wsl.exe dist/app $system $notices
       - name: What a bundle that unpacks to much costs
         run: cargo test --locked --manifest-path desktop/Cargo.toml -p hyperfactory-wsl --test bomb -- --ignored --nocapture
-      - run: node scripts/windows/trial.mjs dist/app dist/release
+      - run: node scripts/windows/trial.mjs dist/app dist/release "${{ runner.temp }}/downloads"
   arm:
     name: windows-11-arm
     runs-on: windows-11-arm
@@ -48,15 +59,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.6.0
+          package-manager-cache: false
       - uses: ./.github/actions/rust
         with:
           profile: debug
+      # Nothing can be built inside Linux here; Debian's own image stands in for the finished system.
       - shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          node scripts/windows/system.mjs fetch arm64 "$env:RUNNER_TEMP/downloads"
+          $system = "$env:RUNNER_TEMP/downloads/debian.wsl"
+          $env:HF_SYSTEM_SHA256 = (Get-FileHash $system).Hash.ToLower()
           cargo build --locked --manifest-path desktop/Cargo.toml -p hyperfactory-wsl
-          ./scripts/windows/files.ps1 desktop/target/debug/hyperfactory-wsl.exe dist/app arm64
+          ./scripts/windows/files.ps1 desktop/target/debug/hyperfactory-wsl.exe dist/app $system
       - name: Install WSL from nothing, then say there is no virtualization
         shell: pwsh
         run: |
