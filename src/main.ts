@@ -48,6 +48,9 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 // Checks run only inside a sandbox, and there is one for these.
 if (!['darwin', 'linux'].includes(process.platform)) fail(`this factory runs on macOS and Linux only, not ${process.platform}`);
 
+// In our system in WSL root can reach the Windows drives, so nothing that runs project code is root there.
+if (onWsl() && process.getuid!() === 0) fail('Hyperfactory on Windows does not run as root');
+
 const configFile = process.env.FACTORY_CONFIG;
 if (!configFile) fail('set FACTORY_CONFIG to the path of a JSON config file');
 

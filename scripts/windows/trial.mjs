@@ -57,7 +57,8 @@ function project(name, test) {
 
 /** A demo run that was approved: the branch is in the project, and nothing else of it changed. */
 function demo(what, { name: named = 'project', as = (path) => path, ...options } = {}) {
-  const { folder, git } = project(named, "require('node:test')('one', () => {});\n");
+  // The check itself looks that it is not root: root in our system can reach the Windows drives.
+  const { folder, git } = project(named, "require('node:test')('one', () => require('node:assert').notEqual(process.getuid(), 0));\n");
   const head = git('rev-parse', 'HEAD');
   const done = hf(['demo', as(folder)], { input: 'yes\n', ...options });
   show(done);
@@ -126,6 +127,9 @@ const handedOut = (() => {
   return done.code === 1 && done.out.includes('runs are not available on Windows yet') && git('for-each-ref', 'refs/heads/factory') === '';
 })();
 check(handedOut, 'the program as handed out asks for no run');
+const asRoot = inside(`cd /opt/hyperfactory/service && FACTORY_CONFIG=$(ls /home/factory/projects/*/config.json | head -n 1) FACTORY_DATA=/tmp/as-root PORT=0 timeout 60 /usr/local/bin/node src/main.ts </dev/null\n`);
+show(asRoot);
+check(asRoot.code === 1 && asRoot.out.includes('does not run as root'), 'started as root in our system, the service does not run');
 
 title('Escape acts, in our sandbox in our system, and without it in an ordinary system beside');
 const control = 'hf-control';

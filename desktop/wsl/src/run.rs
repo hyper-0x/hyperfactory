@@ -83,6 +83,7 @@ pub fn stream(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(failed)?;
+    let tree = Tree::of(&child);
     // The command keeps its own end of a pipe it was given; without this the writer never learns that nobody reads.
     command.stdin(Stdio::null());
     if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), bytes) {
@@ -128,6 +129,7 @@ pub fn stream(
                     }
                 }
                 _ => {
+                    tree.end();
                     let _ = child.kill();
                     let _ = child.wait();
                     code = Some(Err(format!("{name} did not finish in time")));
@@ -148,6 +150,55 @@ pub fn stream(
         out: Vec::new(),
         err,
     })
+}
+
+/// A program and every program it starts: a Windows job object, ended when we end the program for taking
+/// too long or saying too much (git leaves its own helpers running otherwise). One started in the instant
+/// before the program is in the job is not caught. Elsewhere only the program itself is ended.
+struct Tree(#[cfg(windows)] *mut std::ffi::c_void);
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateJobObjectW(security: *const u8, name: *const u16) -> *mut std::ffi::c_void;
+    fn AssignProcessToJobObject(job: *mut std::ffi::c_void, process: *mut std::ffi::c_void) -> i32;
+    fn TerminateJobObject(job: *mut std::ffi::c_void, code: u32) -> i32;
+    fn CloseHandle(object: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+impl Tree {
+    fn of(child: &std::process::Child) -> Tree {
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: no pointers are handed in but the two handles, and the child's lives as long as `child`.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if !job.is_null() {
+                AssignProcessToJobObject(job, child.as_raw_handle());
+            }
+            Tree(job)
+        }
+    }
+    fn end(&self) {
+        // SAFETY: the handle is ours and open until `drop`; a null one is refused by Windows.
+        unsafe { TerminateJobObject(self.0, 1) };
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Tree {
+    fn drop(&mut self) {
+        // SAFETY: closed once. Without the limit for it, closing ends nothing.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+#[cfg(not(windows))]
+impl Tree {
+    fn of(_: &std::process::Child) -> Tree {
+        Tree()
+    }
+    fn end(&self) {}
 }
 
 fn reader(mut from: impl Read + Send + 'static, out: bool, send: SyncSender<(bool, Vec<u8>)>) {
@@ -184,6 +235,25 @@ mod tests {
             done.said()
         );
         assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    /// git leaves its helpers running when it is ended; they go with it.
+    #[cfg(windows)]
+    #[test]
+    fn what_a_program_started_ends_with_it_when_time_is_up() {
+        let left = std::env::temp_dir().join(format!("hf-tree-{}", std::process::id()));
+        let _ = std::fs::remove_file(&left);
+        let mut shell = command("powershell");
+        shell
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Start-Process -NoNewWindow powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 15; Set-Content $env:HF_LEFT x'; Start-Sleep 60",
+            ])
+            .env("HF_LEFT", &left);
+        assert!(run(&mut shell, Input::None, Duration::from_secs(8)).is_err());
+        thread::sleep(Duration::from_secs(20));
+        assert!(!left.exists(), "the program it started lived on");
     }
 
     #[test]

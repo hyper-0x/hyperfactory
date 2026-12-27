@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use factory_client::{Action, Auth, Change, Run, RunState, Selection, ToolId};
-use hyperfactory_wsl::{Places, Setup};
+use hyperfactory_wsl::{BOUNDARY, Places, Setup};
 
 const NOTICE: &str =
     "Hyperfactory for Windows, beta: never tried on an ordinary Windows 11 computer.";
@@ -43,6 +43,7 @@ fn act(arguments: Vec<String>) -> Result<u8, String> {
             {
                 return Err(USAGE.into());
             }
+            println!("{BOUNDARY}");
             let started = Instant::now();
             let say = |line: &str| println!("{line}");
             match places.setup(

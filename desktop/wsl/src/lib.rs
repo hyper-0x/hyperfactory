@@ -21,6 +21,8 @@ use windows::Platform;
 pub use windows::{PLATFORM_NEEDED, RESTART_NEEDED};
 
 const NAME: &str = "hyperfactory";
+/// Said where the person sets up.
+pub const BOUNDARY: &str = "Checks run your project's code in Hyperfactory's own sandbox. WSL itself is not a security barrier.";
 /// Debian 13's official image, as Microsoft's list of systems names it, and Node, with their SHA-256.
 /// Both are files beside the program.
 const DEBIAN: &str = if cfg!(target_arch = "aarch64") {
@@ -423,7 +425,7 @@ impl Places {
                       else echo unfinished; fi";
         let ask = || {
             run(
-                &mut inside("root", &["sh", "-c", script]),
+                &mut inside("factory", &["sh", "-c", script]),
                 Input::None,
                 QUICK,
             )
