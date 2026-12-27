@@ -97,6 +97,11 @@ jobs:
         env:
           TESTS: ${{ needs.decide.outputs.linux_tests }}
         run: node --test $TESTS
+      # What the real codex does with a sign-in, against a pretend server.
+      - if: contains(needs.decide.outputs.linux_tests, 'codex-real')
+        run: |
+          npm install --prefix "$RUNNER_TEMP/codex" --ignore-scripts --no-audit --no-fund @openai/codex@0.179.0
+          FACTORY_CODEX="$RUNNER_TEMP/codex/node_modules/.bin/codex" node --test test/codex-real.test.ts
 
   # The tests that run checks, in the Linux sandbox, and those of the key store.
   sandbox:

@@ -96,13 +96,16 @@ export function connectedWorker(deps: {
     const tool = deps.tools.find((t) => t.id === id);
     if (!tool) throw new Error(`no adapter for ${id}`);
     if (process.platform !== 'darwin' && !LINUX) return stop(`${tool.name} works on macOS and Linux only. Choose another tool on the Connections screen.`);
-    if (auth === 'own' && tool.keyOnly) return stop(tool.keyOnly);
 
     const cannot = tool.wrap && LINUX ? linuxCannot() : null;
     if (cannot) throw new Error(`The sandbox for ${tool.name} cannot work here, so ${tool.name} was not run: ${cannot}`);
-    const path = findTool(tool, places);
+    const path = findTool(tool, places, provider === null);
     if (!path) return stop(`${tool.name} was not found. Install it, or choose another tool, on the Connections screen.`);
     use.version = await version(tool, path, places, signal);
+
+    if (provider === null && tool.tested && !tool.tested(use.version)) {
+      return stop(`Hyperfactory uses ${tool.name} ${tool.install!.version} for your sign-in. Install it on the Connections screen; your own ${tool.name} stays as it is.`);
+    }
 
     let key: string | null = null;
     if (provider !== null) {
@@ -128,6 +131,11 @@ export function connectedWorker(deps: {
       const marker = newMarker();
       // A link to a folder on the way would be closed inside the sandbox.
       const program = tool.wrap ? realpathSync.native(path) : path;
+      if (key === null && tool.renew) {
+        const why = await tool.renew({ program: path, env: toolEnv(places), home: places.home, cwd: temporary, billing: use.billing, signal });
+        if (why) return stop(why);
+        signal.throwIfAborted();
+      }
       const call = tool.prepare({ mode, model, provider, key, stateDir, home: places.home, worktree: worktreePath, marker, program, port });
       for (const [name, content] of Object.entries(call.files)) {
         mkdirSync(dirname(join(stateDir, name)), { recursive: true });
@@ -144,11 +152,15 @@ export function connectedWorker(deps: {
         env.HOME = join(stateDir, 'home');
         mkdirSync(env.HOME);
         for (const { at, file } of call.signInFiles) symlinkSync(file, join(stateDir, at));
+        const shown = (call.shown ?? []).map(({ at, file }) => ({ from: file, at: join(stateDir, at) }));
+        // The place a file is shown at has to be there.
+        for (const { at } of shown) writeFileSync(at, '', { flag: 'wx' });
         command = sandboxed(command, {
           writable: [...(mode === 'build' ? [worktreePath] : []), stateDir],
           // The factory's repository, which the copy's git reads; the rest of the data folder stays closed.
           readable: [worktreePath, ...(gitDir ? [dirname(dirname(gitDir))] : []), ...programFolders([path, process.execPath], realpathSync.native(homedir()))],
           replaceable: call.signInFiles.map((signIn) => signIn.file),
+          shown,
           // A tools folder that could not be made holds nothing to close, and the Linux sandbox needs what it closes.
           closed: [places.dataDir, toolsFolder(places.dataDir, places.tools)].filter((folder) => existsSync(folder)),
           network: 'internet',
@@ -165,7 +177,7 @@ export function connectedWorker(deps: {
         keepStdout: true,
         maxStdout: OUTPUT_LIMIT,
         // A Linux sandbox has no network but the one served here.
-        ...(tool.wrap && LINUX ? { link: serveInternet } : {}),
+        ...(tool.wrap && LINUX ? { link: (socket) => serveInternet(socket, { refused: call.refused }) } : {}),
       }, { marker, folders: [worktreePath, stateDir] });
       // The sandbox's own words, and nothing before them: the tool was not run, and never is without its sandbox.
       if (tool.wrap && LINUX && notStarted(result.exitCode, result.log)) {

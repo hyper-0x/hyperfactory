@@ -231,7 +231,8 @@ export interface ToolStatus {
   /** One plain sentence, or null. */
   detail: string | null;
   /** Null when we do not install this tool. */
-  install: { package: string; version: string; folder: string; running: boolean; error: string | null } | null;
+  /** `offered`: there is something to install: no program, or none that its own sign-in is used with. */
+  install: { package: string; version: string; folder: string; offered: boolean; running: boolean; error: string | null } | null;
   /** Providers it can use with a saved key. */
   providers: ProviderId[];
 }

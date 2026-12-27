@@ -54,8 +54,8 @@ describe('finding tools', () => {
       return got;
     };
     const all = await list();
-    assert.deepEqual(all.tools.map((x) => [x.id, x.version, x.signIn]), [['demo', null, 'not-needed'], ['claude', 'claude 1.2.3', 'in'], ['codex', 'codex 1.2.3', mac ? 'in' : 'not-needed'], ['opencode', 'opencode 1.2.3', 'not-needed'], ['pi', 'pi 1.2.3', 'not-needed']]);
-    assert.deepEqual(all.tools.slice(0, 3).map((x) => x.billing), ['none', 'plan', mac ? 'plan' : 'unknown']);
+    assert.deepEqual(all.tools.map((x) => [x.id, x.version, x.signIn]), [['demo', null, 'not-needed'], ['claude', 'claude 1.2.3', 'in'], ['codex', 'codex-cli 0.179.0', 'in'], ['opencode', 'opencode 1.2.3', 'not-needed'], ['pi', 'pi 1.2.3', 'not-needed']]);
+    assert.deepEqual(all.tools.slice(0, 3).map((x) => x.billing), ['none', 'plan', 'plan']);
     const detail = (id: string) => all.tools.find((x) => x.id === id)!.detail ?? '';
     for (const id of ['opencode', 'pi']) assert.ok(detail(id), id);
     for (const word of [/internet/, /sign-in/, /key/, /environment/, /process/]) assert.match(detail('codex'), word, 'the known limits of codex');
@@ -63,7 +63,7 @@ describe('finding tools', () => {
     assert.equal(all.tools.find((x) => x.id === 'claude')!.install, null);
     w.behave({ signedOut: true });
     const out = await list();
-    assert.deepEqual(out.tools.filter((x) => ['claude', 'codex'].includes(x.id)).map((x) => x.signIn), mac ? ['out', 'out'] : ['out', 'not-needed']);
+    assert.deepEqual(out.tools.filter((x) => ['claude', 'codex'].includes(x.id)).map((x) => x.signIn), ['out', 'out']);
     assert.doesNotMatch(JSON.stringify([all, out]), /someone@example|org-1/);
   });
   test('slow or failing is found, with version null', async (t) => {
@@ -86,6 +86,62 @@ describe('finding tools', () => {
       script(path, say(name));
       assert.deepEqual([(await status(w, 'pi')).path, (await status(w, 'pi')).version], [path, name]);
     }
+  });
+});
+
+describe('codex with its own sign-in, in a version we have not tried', () => {
+  test('said under Connections with the button to install ours, which then does the sign-in; a key uses theirs', async (t) => {
+    const w = workshop(t, { keychain: true });
+    w.behave({ codexVersion: '0.180.0' });
+    await w.choose('codex');
+    const before = await status(w, 'codex');
+    assert.equal(before.path, join(w.bin, 'codex'));
+    assert.equal(before.install!.offered, true);
+    assert.match(before.detail!, /Hyperfactory uses Codex 0\.179\.0 for your sign-in\. Install it here; your own Codex stays as it is\./);
+    assert.match(JSON.stringify(await w.build()), /Install it on the Connections screen/);
+
+    const ours = join(w.dataDir, 'tools/codex/node_modules/.bin/codex');
+    put(w.side, { 'npm.json': JSON.stringify({ bins: ['node_modules/.bin/codex'], program: '#!/bin/sh\necho codex-cli 0.179.0\n' }), 'npm.go': '' });
+    const done = new Promise<void>((resolve) => { const off = w.connections.subscribe(() => { off(); resolve(); }); });
+    await w.connections.install('codex');
+    await done;
+    const after = await status(w, 'codex');
+    assert.deepEqual([after.path, after.version, after.install!.offered, after.install!.error], [ours, 'codex-cli 0.179.0', false, null]);
+    assert.doesNotMatch(after.detail!, /Install it here/);
+    await assert.rejects(w.connections.install('codex'), { status: 409 });
+
+    await w.connections.saveKey('openai', 'sk-FAKE-0123456789');
+    await w.withKey('codex', 'openai');
+    assert.equal((await w.build()).use!.version, 'codex-cli 0.180.0');
+  });
+
+  test('an older copy of ours in the shared folder is found, and Install replaces it for every project', async (t) => {
+    const w = workshop(t, { keychain: true });
+    w.behave({ codexVersion: '0.180.0' });
+    const tools = join(w.home, 'shared');
+    const ours = join(tools, 'codex/node_modules/.bin/codex');
+    script(ours, '#!/bin/sh\necho codex-cli 0.178.0\n');
+    put(tools, { 'codex/node_modules/@openai/codex/package.json': '{"version":"0.178.0"}' });
+    const [a, b] = ['one', 'two'].map((name) => createConnections({ dataDir: join(w.home, name), tools, home: w.home, path: `${w.bin}:/usr/bin:/bin`, keychain: w.keychain, programs: { npm: join(w.side, 'npm'), secretTool: join(w.side, 'secret-tool') } })) as [Shop['connections'], Shop['connections']];
+    await a.select({ tool: 'codex', auth: 'own', provider: null, model: null });
+    const before = await status(w, 'codex', a);
+    assert.deepEqual([before.path, before.version, before.install!.offered], [ours, 'codex-cli 0.178.0', true]);
+
+    put(w.side, { 'npm.json': JSON.stringify({ bins: ['node_modules/.bin/codex'], program: '#!/bin/sh\necho codex-cli 0.179.0\n' }), 'npm.go': '' });
+    const done = new Promise<void>((resolve) => { const off = a.subscribe(() => { off(); resolve(); }); });
+    await a.install('codex');
+    await done;
+    for (const connections of [a, b]) {
+      const after = await status(w, 'codex', connections);
+      assert.deepEqual([after.path, after.version, after.install!.offered, after.install!.error], [ours, 'codex-cli 0.179.0', false, null]);
+    }
+  });
+
+  test('their own tested version: nothing to install', async (t) => {
+    const w = workshop(t);
+    const codex = await status(w, 'codex');
+    assert.equal(codex.install!.offered, false);
+    await assert.rejects(w.connections.install('codex'), { status: 409 });
   });
 });
 

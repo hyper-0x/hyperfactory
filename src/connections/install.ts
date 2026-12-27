@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { run } from '../engine/process.ts';
 import { executable, installFolder, toolEnv } from './detect.ts';
@@ -9,6 +9,15 @@ import type { ToolAdapter } from './tools/adapter.ts';
 const TIMEOUT_MS = 5 * 60_000;
 const ERROR_LINES = 15;
 const VERSION_TIMEOUT_MS = 60_000;
+
+/** The version of the package that npm put into `folder`; null when there is none. */
+function installed(folder: string, name: string): string | null {
+  try {
+    return (JSON.parse(readFileSync(join(folder, 'node_modules', name, 'package.json'), 'utf8')) as { version: string }).version;
+  } catch {
+    return null;
+  }
+}
 
 /** Installs the pinned version into our own folder. Returns null, or the last lines of the failure. */
 export async function install(tool: ToolAdapter, npm: string, places: Places): Promise<string | null> {
@@ -37,7 +46,8 @@ export async function install(tool: ToolAdapter, npm: string, places: Places): P
       const signal = AbortSignal.timeout(VERSION_TIMEOUT_MS);
       const works = await run([program, '--version'], { cwd: temporary, replaceEnv: env, signal });
       if (works.exitCode === 0) {
-        await putInPlace(temporary, folder, () => executable(join(folder, bin)));
+        // What is there stays only in this version: after an update of the app it is an older one.
+        await putInPlace(temporary, folder, () => executable(join(folder, bin)) && installed(folder, name) === version);
         return null;
       }
       log = works.log;
