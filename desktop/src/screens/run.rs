@@ -24,6 +24,16 @@ fn part() -> gpui::Div {
     v_flex().w_full().gap(tokens::space::XS)
 }
 
+/// Named, so that a test can find it.
+fn marked(name: &'static str, child: impl IntoElement) -> AnyElement {
+    div()
+        .flex_none()
+        .w_full()
+        .debug_selector(move || name.to_owned())
+        .child(child)
+        .into_any_element()
+}
+
 /// What a view says while it has nothing to show.
 fn nothing(words: &'static str, cx: &App_) -> AnyElement {
     div()
@@ -45,11 +55,40 @@ impl App {
         let (detail, diff) = match &self.detail {
             None => return loading(PanelHead::new("Run").back(back), "Loading the run"),
             Some(Err(error)) => {
-                return page(
-                    "run-error",
-                    PanelHead::new("Run").back(back),
-                    vec![failed(&me, error)],
-                );
+                // The list still knows the run, so it can be given up.
+                let mut header = PanelHead::new("Run").back(back);
+                let known = match &self.state {
+                    Some(Ok(state)) => state.runs.iter().find(|run| run.id == id),
+                    _ => None,
+                };
+                let mut body = vec![failed(&me, error)];
+                if let Some(run) = known {
+                    if model::offer(run.state).cancel {
+                        let id = id.to_owned();
+                        header = header.action(marked(
+                            "cancel-run",
+                            Button::new("cancel-run", "Cancel run")
+                                .kind(ButtonKind::Quiet)
+                                .busy(self.busy)
+                                .on_click(on(&me, move |app, window, cx| {
+                                    app.ask(Ask::Cancel(id.clone()), window, cx)
+                                })),
+                        ));
+                    }
+                    if model::offer(run.state).decide {
+                        body.push(marked(
+                            "change-unknown",
+                            ErrorNote::new(
+                                "The change is not loaded, so it cannot be approved. \
+                                 What you should know about it is not known.",
+                            ),
+                        ));
+                    }
+                }
+                if let Some(error) = self.failures.get(&self.screen) {
+                    body.push(ErrorNote::new(error.to_owned()).into_any_element());
+                }
+                return page("run-error", header, body);
             }
             Some(Ok(both)) => both,
         };
@@ -145,7 +184,8 @@ impl App {
                     .unwrap_or_else(|| nothing("No checks have run yet.", cx)),
             ],
             Tab::Review => vec![review(detail, cx)],
-            Tab::Changes => vec![changes(detail, diff, &me, cx)],
+            // Drawn behind a question, a change is not seen.
+            Tab::Changes => vec![changes(detail, diff, self.ask.is_none().then_some(&me), cx)],
             Tab::Events => vec![events(detail, cx)],
         };
         // Its own place in each view of each run, and at the top again when
@@ -242,9 +282,27 @@ impl App {
                 }))
         };
         bar = bar.action(div().debug_selector(|| "reject".into()).child(reject));
+        // Some warnings come from the state: without it their absence says
+        // nothing, so there is nothing to approve.
+        let known = matches!(self.state, Some(Ok(_)));
+        if !known {
+            let again = Button::new("load-again", "Load again").on_click(on(&me, |app, _, cx| {
+                app.refresh(cx);
+                cx.notify();
+            }));
+            bar = bar
+                .fact(
+                    Status::NeedsPerson,
+                    "The project's state is not loaded, so this cannot be approved. \
+                     What you should know about it is not known.",
+                )
+                .action(div().debug_selector(|| "run-unknown".into()).child(again));
+        }
         // The commit in the bar is the one the question will be about.
         if let Some(sha) = run.head_sha.clone() {
             bar = bar.commit(sha.clone());
+        }
+        if let Some(sha) = run.head_sha.clone().filter(|_| known) {
             // A button of this commit alone: a press that began on another's
             // is no click on it.
             let key = SharedString::from(format!("approve-{}-{sha}", run.attempt));
@@ -452,14 +510,21 @@ fn clipped() -> gpui::Div {
     div().min_w_0().overflow_hidden()
 }
 
-fn changes(detail: &RunDetail, diff: &str, app: &Entity<App>, cx: &mut Context<App>) -> AnyElement {
+fn changes(
+    detail: &RunDetail,
+    diff: &str,
+    app: Option<&Entity<App>>,
+    cx: &mut Context<App>,
+) -> AnyElement {
     let files = model::changed_files(detail);
-    if diff.is_empty() && files.is_empty() {
+    // A run that waits for approval always has something to say about it.
+    let waits = detail.run.state == RunState::AwaitingApproval;
+    if diff.is_empty() && files.is_empty() && !waits {
         return nothing("No change yet.", cx);
     }
     let mut about = v_flex().w_full().gap(tokens::space::S).px(tokens::space::L);
-    if let Some(warning) = model::left_out(diff, detail.run.branch.as_deref()) {
-        about = about.child(ErrorNote::new(warning));
+    if let Some(warning) = model::not_shown(detail, diff).filter(|_| waits || !diff.is_empty()) {
+        about = about.child(marked("run-not-shown", ErrorNote::new(warning)));
     }
     if !files.is_empty() {
         about = about.child(v_flex().mono().small().gap(tokens::space::XXS).children(
@@ -479,12 +544,12 @@ fn changes(detail: &RunDetail, diff: &str, app: &Entity<App>, cx: &mut Context<A
         let change = seen_key(run, attempt, &commit);
         // And for each length: a change that grew is read from its top.
         let id = SharedString::from(format!("diff-{change}-{}", diff.len()));
-        let app = app.clone();
-        block = block.child(
-            DiffView::new(id, diff.to_owned())
-                .bare()
-                .on_end(move |_, cx| app.update(cx, |app, cx| app.saw_end(change.clone(), cx))),
-        );
+        let mut view = DiffView::new(id, diff.to_owned()).bare();
+        if let Some(app) = app.cloned() {
+            view =
+                view.on_end(move |_, cx| app.update(cx, |app, cx| app.saw_end(change.clone(), cx)));
+        }
+        block = block.child(view);
     }
     block.into_any_element()
 }

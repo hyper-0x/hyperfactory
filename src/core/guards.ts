@@ -26,6 +26,19 @@ const isFinding = (f: unknown): f is Finding =>
   (f.file === null || typeof f.file === 'string') &&
   typeof f.message === 'string';
 
+/** The most of an agent's text that is kept, of one finding or of a review's summary; and of a run's reason. */
+export const TEXT_LIMIT = 2000;
+export const REASON_LIMIT = 8000;
+export const FINDINGS_LIMIT = 100;
+
+/** The start of a long text, saying how much is not there. Cut between characters. */
+export function cut(text: string, max: number): string {
+  if (text.length <= max) return text;
+  // A character outside the basic plane is two units long: its first stays with its second.
+  const end = max - (/[\ud800-\udbff]/.test(text[max - 1]!) ? 1 : 0);
+  return `${text.slice(0, end)} [cut: ${text.length - end} more characters]`;
+}
+
 export function parseReview(output: string): Review | null {
   const text = output.trim();
   const body = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/.exec(text)?.[1] ?? text;
@@ -38,7 +51,14 @@ export function parseReview(output: string): Review | null {
   if (!hasKeys(value, ['summary', 'findings'])) return null;
   const { summary, findings } = value;
   if (typeof summary !== 'string' || !Array.isArray(findings) || !findings.every(isFinding)) return null;
-  return { summary, findings };
+  // The blocking ones are kept first: a review that blocks still does, whatever is left out.
+  const kept = findings.length <= FINDINGS_LIMIT ? findings
+    : findings.toSorted((a, b) => Number(b.severity === 'blocking') - Number(a.severity === 'blocking')).slice(0, FINDINGS_LIMIT);
+  const left = findings.length - kept.length;
+  return {
+    summary: cut(summary, TEXT_LIMIT) + (left ? ` [cut: ${left} more findings]` : ''),
+    findings: kept.map(({ severity, file, message }) => ({ severity, file: file === null ? null : cut(file, TEXT_LIMIT), message: cut(message, TEXT_LIMIT) })),
+  };
 }
 
 const CONFIG_KEYS = [
@@ -86,8 +106,9 @@ export function parseConfig(value: unknown): { ok: true; config: FactoryConfig }
     odd(p) || folders[i]!.split('/').includes(fold('.git')) || folders.some((other, j) => i !== j && `${folders[i]}/`.startsWith(`${other}/`)),
   );
   if (bad !== undefined) return fail(`check folder must be a folder inside the project, listed once and not inside another: ${bad}`);
-  if (!isCount(maxAttempts, 1)) return fail('maxAttempts must be an integer >= 1');
-  if (!isCount(maxActiveRuns, 1)) return fail('maxActiveRuns must be an integer >= 1');
+  // Every attempt is kept with its run, and the app reads a run in one reply.
+  if (!isCount(maxAttempts, 1) || (maxAttempts as number) > 20) return fail('maxAttempts must be an integer from 1 to 20');
+  if (!isCount(maxActiveRuns, 1) || (maxActiveRuns as number) > 20) return fail('maxActiveRuns must be an integer from 1 to 20');
   // A timer set longer than about 24 days fires at once; a day is plenty.
   if (!isCount(stageTimeoutMs, 1000) || (stageTimeoutMs as number) > 86_400_000) {
     return fail('stageTimeoutMs must be an integer from 1000 to 86400000');

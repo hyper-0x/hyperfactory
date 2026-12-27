@@ -1,6 +1,6 @@
 import { TERMINAL_STATES } from '../contract.ts';
 import type { CheckResult, FactoryConfig, Run, RunEvent, Transition, TransitionResult } from '../contract.ts';
-import { touchedProtected } from './guards.ts';
+import { cut, REASON_LIMIT, touchedProtected } from './guards.ts';
 
 const refuse = (reason: string): TransitionResult => ({ ok: false, reason });
 
@@ -12,7 +12,7 @@ function to(run: Run, now: string, change: Partial<Run>): TransitionResult {
 }
 
 const attention = (run: Run, now: string, reason: string, change: Partial<Run> = {}) =>
-  to(run, now, { ...change, state: 'NEEDS_ATTENTION', reason });
+  to(run, now, { ...change, state: 'NEEDS_ATTENTION', reason: cut(reason, REASON_LIMIT) });
 
 function rebuild(run: Run, now: string, config: FactoryConfig, change: Partial<Run> & { feedback: string }) {
   if (run.triesUsed >= config.maxAttempts) {

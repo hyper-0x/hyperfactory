@@ -113,7 +113,7 @@ fn approving_shows_what_must_be_known_without_scrolling(cx: &mut TestAppContext)
         );
     });
     settle(cx);
-    for line in ["approve-unseen", "approve-against-0", "approve-packages"] {
+    for line in ["approve-unseen", "approve-cut", "approve-packages"] {
         assert!(inside(cx, line, "dialog-body"), "{line} is not in view");
     }
 }
@@ -547,5 +547,6 @@ fn what_changes_about_paperclip_is_followed(cx: &mut TestAppContext) {
     });
 }
 
+mod approval;
 mod attack;
 mod run_and_request;

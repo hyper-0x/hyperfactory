@@ -116,6 +116,8 @@ pub struct Asked {
     pub branch: Option<String>,
     pub unseen: bool,
     pub against: Vec<(Option<Status>, String)>,
+    /// Not all of the change is shown, or none of it.
+    pub cut: Option<String>,
     pub packages: Option<String>,
 }
 
@@ -844,19 +846,9 @@ impl App {
         if matches!(ask, Ask::Reject(_)) {
             self.comment.update(cx, |s, cx| s.set_value("", window, cx));
         }
-        self.asked_about = match (&ask, &self.detail) {
-            (Ask::Approve { run, sha }, Some(Ok((detail, diff)))) if detail.run.id == *run => {
-                Some(Asked {
-                    attempt: detail.run.attempt,
-                    branch: detail.run.branch.clone(),
-                    unseen: !diff.is_empty() && !self.end_seen(&detail.run, sha),
-                    against: model::against(detail, diff),
-                    packages: self.packages_untried(detail),
-                })
-            }
-            _ => None,
-        };
         self.ask = Some(ask);
+        self.asked_about = None;
+        self.settle_question();
         self.asked += 1;
         self.error = None;
         cx.notify();
@@ -871,10 +863,48 @@ impl App {
         cx.notify();
     }
 
+    /// What the question about approving `sha` is answered from, or nothing:
+    /// without it there is nothing to warn from, so nothing to approve.
+    pub fn loaded(&self, run: &str, sha: &str) -> Option<(&RunDetail, &str)> {
+        let (Some(Ok(_)), Some(Ok((detail, diff)))) = (&self.state, &self.detail) else {
+            return None;
+        };
+        (detail.run.id == run && detail.run.head_sha.as_deref() == Some(sha))
+            .then_some((detail, diff))
+    }
+
+    /// Takes what the question before approving says, once, as soon as all of
+    /// it is loaded.
+    pub(crate) fn settle_question(&mut self) {
+        if self.asked_about.is_some() {
+            return;
+        }
+        let Some(Ask::Approve { run, sha }) = &self.ask else {
+            return;
+        };
+        let Some((detail, diff)) = self.loaded(run, sha) else {
+            return;
+        };
+        let cut = model::not_shown(detail, diff);
+        let mut against = model::against(detail, diff);
+        against.retain(|(_, text)| Some(text) != cut.as_ref());
+        self.asked_about = Some(Asked {
+            attempt: detail.run.attempt,
+            branch: detail.run.branch.clone(),
+            unseen: !diff.is_empty() && !self.end_seen(&detail.run, sha),
+            against,
+            cut,
+            packages: self.packages_untried(detail),
+        });
+    }
+
     /// The open question's answer can be sent.
     pub fn ready(&self, cx: &gpui::App) -> bool {
         match &self.ask {
             Some(Ask::Reject(_)) => !self.comment.read(cx).value().trim().is_empty(),
+            Some(Ask::Approve { run, sha }) => {
+                self.asked_about.is_some() && self.loaded(run, sha).is_some()
+            }
             Some(_) => true,
             None => false,
         }

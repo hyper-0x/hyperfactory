@@ -247,7 +247,13 @@ GET /api/events also sends `data: {"paperclip": true}` when the status changes, 
 
 **Paperclip under Connections.** While not installed: Install, which first says the version, the folder, the disk space and that it comes from npm; while installing: Cancel and no percentage; after a failure: the service's sentence and Install again. Installed and off: Remove, after a question that says it is removed for all projects and their tasks and data stay. A refusal is said in the card; after Cancel the card says Cancelling until the install has ended. What the service says about an installed Paperclip that has not failed, such as that a newer one can be installed, is a plain note.
 
-**Approve.** The question shows first, without scrolling, that the end of the change was not reached, that the change was cut and that package lists changed (long paths cut in the middle). A long question scrolls, also by keyboard.
+**Approve.** The question shows first, without scrolling, that the end of the change was not reached, that the change was cut and that package lists changed (long paths cut in the middle). A long question scrolls, also by keyboard. Without the loaded run, its diff and the state there is no approving: the question says so and offers to load again. An empty diff is warned about on the page and in the question. A run that cannot be loaded can still be cancelled from its page (not while it is being published). A diff drawn behind a question does not count as seen.
+
+**Text in answers.** Every string the service sends is whole text: half of a surrogate pair is sent as U+FFFD. What is saved and what git gets are not changed.
+
+**Sizes and numbers.** The app reads a reply of at most 64 MB, and numbers of fixed types. Of an agent's review each text is kept up to 2,000 characters and at most 100 findings, the blocking ones first; a run's reason up to 8,000; what is cut says so. The list of runs has only the first 300 characters of each run's request, feedback and reason. A count of tokens that is not a whole number from 0 to 2^53-1 counts as not reported. `maxAttempts` and `maxActiveRuns` are from 1 to 20.
+
+**Diffs and logs.** A column left of the text is the app's own: the sign of a diff line, and a mark beside every further row of a wrapped or split line. Copying gives the text as it was. A tab far into a line is drawn as one space.
 
 **Keys.** Esc closes every question. Cmd+W (asks as quitting does), Cmd+M, Cmd+H, Cmd+Opt+H, Cmd+comma; a Window menu; smallest window 800x560; the title bar follows a chosen theme.
 

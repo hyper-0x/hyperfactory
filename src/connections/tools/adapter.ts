@@ -89,7 +89,8 @@ export type Json = Record<string, unknown>;
 export const object = (value: unknown): Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Json) : {};
 export const string = (value: unknown): string => (typeof value === 'string' ? value : '');
-export const number = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+/** A whole number of tokens that every reader can hold; anything else is not reported, as 0. */
+export const number = (value: unknown): number => (Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : 0);
 
 /** Every line that holds a JSON object; anything else (warnings on stderr) is skipped. */
 export function jsonLines(output: string): Json[] {

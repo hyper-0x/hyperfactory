@@ -744,7 +744,7 @@ fn the_question_before_approving_names_what_is_against_it(cx: &mut TestAppContex
     let order = [
         "approve-against-0",
         "approve-against-1",
-        "approve-against-2",
+        "approve-cut",
         "approve-unseen",
     ];
     let tops = order.map(|name| cx.debug_bounds(name).expect(name).top());
@@ -802,7 +802,7 @@ fn a_wide_window_centres_the_request_and_puts_buttons_beside_short_facts(cx: &mu
     short.events.retain(|e| e.seq == 1);
     app.update(cx, |app, cx| {
         app.go(Screen::Run("r".into()), cx);
-        app.show_detail(Ok((short, String::new())));
+        app.show_detail(Ok((short, SHORT.into())));
         cx.notify();
     });
     settle(cx);

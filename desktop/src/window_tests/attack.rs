@@ -57,7 +57,7 @@ fn a2_the_question_says_what_is_true_of_its_own_commit(cx: &mut TestAppContext) 
     };
     show(&app, cx, &next, SHORT);
     assert!(
-        drawn(cx, "approve-against-2") || !answerable(&app, cx),
+        drawn(cx, "approve-cut") || !answerable(&app, cx),
         "the question about the first commit shows the facts of the second"
     );
 }
@@ -323,7 +323,7 @@ fn d3_after_a_resize_approve_still_comes_after_every_fact(cx: &mut TestAppContex
         }
     }
     question(&app, cx, &made);
-    for w in ["approve-unseen", "approve-against-2", "approve-packages"] {
+    for w in ["approve-unseen", "approve-cut", "approve-packages"] {
         assert!(inside(cx, w, "dialog-body"), "{w}");
     }
 }
@@ -351,4 +351,84 @@ fn a_question_closes_when_the_run_moves_on(cx: &mut TestAppContext) {
         let why = app.failures.get(&Screen::Run("r".into()));
         assert!(why.is_some_and(|why| why.contains("moved on")));
     });
+}
+
+#[gpui::test]
+fn a1_a_failed_reload_takes_no_warning_out_of_the_open_question(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    let made = Made::default();
+    show(&app, cx, &made, &cut());
+    question(&app, cx, &made);
+    for w in ["approve-unseen", "approve-cut", "approve-packages"] {
+        assert!(drawn(cx, w), "before: {w}");
+    }
+    app.update(cx, |app, cx| {
+        app.show_detail(Err("the service did not answer".into()));
+        cx.notify();
+    });
+    settle(cx);
+    for w in ["approve-unseen", "approve-cut", "approve-packages"] {
+        assert!(
+            drawn(cx, w) || !answerable(&app, cx),
+            "{w} is gone and Approve can still be pressed"
+        );
+    }
+}
+
+#[gpui::test]
+fn a3_an_empty_diff_of_a_change_with_files_is_said(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    let made = Made::default();
+    show(&app, cx, &made, "");
+    let bar = said(&app, cx).to_lowercase();
+    question(&app, cx, &made);
+    assert!(
+        bar.contains("none of the change is shown"),
+        "nothing says that no change was shown; the bar says:\n{bar}"
+    );
+}
+
+#[gpui::test]
+fn a4_the_package_warning_does_not_depend_on_the_last_state_reload(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    let made = Made::default();
+    show(&app, cx, &made, SHORT);
+    assert!(said(&app, cx).contains("package list"));
+    app.update(cx, |app, cx| {
+        app.state = Some(Err("timed out".into()));
+        cx.notify();
+    });
+    settle(cx);
+    let offered = drawn(cx, "approve");
+    question(&app, cx, &made);
+    assert!(
+        !offered || drawn(cx, "approve-packages"),
+        "the package warning is gone from bar and question, Approve is not"
+    );
+}
+
+/// A change that is drawn only behind an open question.
+#[gpui::test]
+fn b3_a_change_behind_a_question_is_not_seen(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    cx.simulate_resize(size(Pixels::from(1400.), Pixels::from(1000.)));
+    let first = Made {
+        state: "REVIEWING",
+        ..Default::default()
+    };
+    show(&app, cx, &first, SHORT);
+    choose(&app, cx, Tab::Changes);
+    app.update_in(cx, |app, window, cx| {
+        app.ask(Ask::Cancel("r".into()), window, cx)
+    });
+    settle(cx);
+    let next = Made {
+        sha: "2".repeat(40),
+        ..Default::default()
+    };
+    show(&app, cx, &next, SHORT);
+    assert!(
+        said(&app, cx).contains("scrolled"),
+        "seen behind the question"
+    );
 }

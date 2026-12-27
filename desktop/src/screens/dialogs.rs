@@ -78,34 +78,61 @@ impl App {
             close.update(cx, |app, cx| app.dismiss(cx))
         });
         match ask {
-            Ask::Approve { sha, .. } => {
-                // What must be known first, so that it is seen without
-                // scrolling: what failed before anything else. It is said here
-                // too because the keyboard reaches the bar's buttons with the
-                // facts scrolled away.
+            Ask::Approve { run, sha } => {
+                // Without what there is to warn from there is nothing to
+                // approve.
                 let asked = self.asked_about.as_ref();
-                let against = asked.map(|a| a.against.clone()).unwrap_or_default();
-                for ((status, text), name) in against.into_iter().zip(AGAINST) {
-                    dialog = dialog.child(match status {
-                        Some(_) => marked(name, ErrorNote::new(text)).into_any_element(),
-                        None => marked(name, text).into_any_element(),
-                    });
-                }
-                if asked.is_some_and(|a| a.unseen) {
+                if let Some(asked) = asked.filter(|_| self.loaded(run, sha).is_some()) {
+                    // What must be known first, so that it is seen without
+                    // scrolling: what failed before anything else. It is said
+                    // here too because the keyboard reaches the bar's buttons
+                    // with the facts scrolled away.
+                    for ((status, text), name) in asked.against.iter().zip(AGAINST) {
+                        dialog = dialog.child(match status {
+                            Some(_) => {
+                                marked(name, ErrorNote::new(text.clone())).into_any_element()
+                            }
+                            None => marked(name, text.clone()).into_any_element(),
+                        });
+                    }
+                    if let Some(warning) = &asked.cut {
+                        dialog =
+                            dialog.child(marked("approve-cut", ErrorNote::new(warning.clone())));
+                    }
+                    if asked.unseen {
+                        dialog = dialog.child(marked(
+                            "approve-unseen",
+                            "You have not scrolled to the end of the change.",
+                        ));
+                    }
+                    if let Some(note) = &asked.packages {
+                        dialog =
+                            dialog.child(marked("approve-packages", ErrorNote::new(note.clone())));
+                    }
+                    dialog = dialog
+                        .child(model::approving(asked.branch.as_deref()))
+                        .child(
+                            KeyValue::new("Change id", sha.clone())
+                                .mono()
+                                .on(theme::colors(cx).popover),
+                        );
+                } else {
+                    let again = Button::new("approve-load", "Load again").on_click(on(
+                        &me,
+                        |app, _, cx| {
+                            app.refresh(cx);
+                            cx.notify();
+                        },
+                    ));
                     dialog = dialog.child(marked(
-                        "approve-unseen",
-                        "You have not scrolled to the end of the change.",
+                        "approve-unknown",
+                        ErrorNote::new(
+                            "The change is not loaded, so it cannot be approved. \
+                             What you should know about it is not known.",
+                        )
+                        .action(again),
                     ));
                 }
-                if let Some(note) = asked.and_then(|a| a.packages.clone()) {
-                    dialog = dialog.child(marked("approve-packages", ErrorNote::new(note)));
-                }
-                let branch = asked.and_then(|a| a.branch.as_deref());
-                dialog = dialog.child(model::approving(branch)).child(
-                    KeyValue::new("Change id", sha.clone())
-                        .mono()
-                        .on(theme::colors(cx).popover),
-                );
             }
             Ask::Reject(run) => {
                 if let (Some(Ok(state)), Some(Ok((detail, _)))) = (&self.state, &self.detail)

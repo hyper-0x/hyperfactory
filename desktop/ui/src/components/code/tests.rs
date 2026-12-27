@@ -1,6 +1,6 @@
 use gpui::px;
 
-use super::{CHUNK, Diff, Kind, Row, copied, keeps_wheel, rows};
+use super::{CHUNK, CONTINUED, Diff, Kind, Row, copied, keeps_wheel, rows};
 
 fn diff_rows(text: &str) -> Vec<Row> {
     let mut diff = Diff::default();
@@ -16,7 +16,7 @@ fn all(rows: &[Row]) -> String {
 
 #[test]
 fn plus_and_minus_runs_inside_a_hunk_are_changes_not_headers() {
-    use Kind::{Added, Header, Hunk, Removed, Text};
+    use Kind::{Added, Context, Header, Hunk, Removed, Text};
     let text = "diff --git a/a.c b/a.c\nindex 1..2 100644\n--- a/a.c\n+++ b/a.c\n\
                 @@ -1,3 +1,3 @@ int main\n x\n--- counter;\n+++ counter;\n y\n\
                 \\ No newline at end of file\n\
@@ -26,8 +26,8 @@ fn plus_and_minus_runs_inside_a_hunk_are_changes_not_headers() {
     assert_eq!(
         kinds,
         [
-            Header, Header, Header, Header, Hunk, Text, Removed, Added, Text, Text, Header, Header,
-            Header, Header, Hunk, Added
+            Header, Header, Header, Header, Hunk, Context, Removed, Added, Context, Text, Header,
+            Header, Header, Header, Hunk, Added
         ]
     );
 }
@@ -81,4 +81,67 @@ fn the_box_keeps_the_wheel_until_its_end_is_drawn() {
     assert!(!keeps_wheel(down, px(90_000.), true));
     assert!(keeps_wheel(up, px(10.), true));
     assert!(!keeps_wheel(up, px(0.), false));
+}
+
+/// Attack: a line broken into rows at a fixed length lets the agent choose what
+/// the next row starts with, and that row is drawn as a line of its own.
+#[test]
+fn x1_the_rest_of_a_long_line_does_not_look_like_a_line_of_its_own() {
+    let gate = "+    if (!isAdmin(user)) deny();";
+    let forged = format!("+// {}{gate}", "licence ".repeat(CHUNK / 8 + 1));
+    let forged = format!("{}{gate}", &forged[..CHUNK]);
+    let forged = diff_rows(&format!("@@ -0,0 +1 @@\n{forged}\n"));
+    let honest = diff_rows(&format!("@@ -0,0 +1 @@\n{gate}\n"));
+    let (rest, own) = (&forged[2], &honest[1]);
+    assert!(rest.joins, "it is the end of a comment");
+    // The column, then the text.
+    let drawn = |r: &Row| (r.mark(0), r.text[r.sign_len()..].to_owned());
+    assert_eq!(drawn(own), ("+", gate[1..].to_owned()));
+    assert_eq!(drawn(rest), (CONTINUED, gate.to_owned()));
+}
+
+#[test]
+fn x3_two_unreadable_bytes_are_not_drawn_alike() {
+    // What the service makes of the bytes FF and FE.
+    let rows = diff_rows("@@ -1 +1 @@\n-k = \u{FFFD}\n+k = \u{FFFD}\n");
+    assert!(!rows[1].escapes.is_empty(), "U+FFFD is not marked");
+}
+
+#[test]
+fn only_the_first_row_of_a_line_has_its_sign() {
+    let long = "x".repeat(10_000_000);
+    let text =
+        format!("@@ -1,2 +1,3 @@\n \tkept\n-\t+not added\n+\u{05D0} -not removed\n+{long}\n");
+    let rows = diff_rows(&text);
+    let drawn: Vec<(&str, &str)> = rows[1..5]
+        .iter()
+        .map(|r| (r.mark(0), &r.text[r.sign_len()..]))
+        .collect();
+    assert_eq!(
+        drawn,
+        [
+            ("", "\tkept"),
+            ("-", "\t+not added"),
+            ("+", "\u{05D0} -not removed"),
+            ("+", &long[..CHUNK - 1]),
+        ]
+    );
+    for row in &rows[1..] {
+        assert_eq!(row.mark(1), CONTINUED);
+    }
+    assert!(
+        rows[5..]
+            .iter()
+            .all(|r| r.mark(0) == CONTINUED && r.sign_len() == 0)
+    );
+    assert_eq!(all(&rows) + "\n", text);
+}
+
+#[test]
+fn a_log_keeps_its_first_character() {
+    let rows = rows(" indented\n+plus", |_| Kind::Text);
+    assert!(
+        rows.iter()
+            .all(|r| r.sign_len() == 0 && r.mark(0).is_empty())
+    );
 }

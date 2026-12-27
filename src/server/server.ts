@@ -3,7 +3,8 @@ import http from 'node:http';
 import { readFile, realpath } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
 import { ConnectionsError, type ConnectionsService } from '../connections/connections.ts';
-import type { Actor, Engine, FactoryConfig, HumanAction, Store } from '../contract.ts';
+import type { Actor, Engine, FactoryConfig, HumanAction, Run, Store, Usage } from '../contract.ts';
+import { cut } from '../core/guards.ts';
 import { PaperclipError, type PaperclipService } from '../paperclip/paperclip.ts';
 
 const BODY_LIMIT = 64 * 1024;
@@ -134,7 +135,7 @@ export function createServer({ engine, store, config, connections, paperclip, we
     }
     if (req.method !== 'GET') throw new HttpError(405, 'Method not allowed');
 
-    if (path === '/api/state') return send(res, 200, { config, runs: store.listRuns(), waiting: engine.waiting() });
+    if (path === '/api/state') return send(res, 200, { config, runs: store.listRuns().map(listed), waiting: engine.waiting() });
     if (path === '/api/events') return events(req, res);
     if (path === '/api/connections') return send(res, 200, await connections.list());
     if (path === '/api/paperclip') return send(res, 200, paperclip.status());
@@ -157,9 +158,9 @@ export function createServer({ engine, store, config, connections, paperclip, we
   function events(req: http.IncomingMessage, res: http.ServerResponse): void {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
     res.write(': connected\n\n');
-    const unsubscribe = engine.subscribe((runId) => res.write(`data: ${JSON.stringify({ runId })}\n\n`));
-    const unwatch = connections.subscribe(() => res.write(`data: ${JSON.stringify({ connections: true })}\n\n`));
-    const unfollow = paperclip.subscribe(() => res.write(`data: ${JSON.stringify({ paperclip: true })}\n\n`));
+    const unsubscribe = engine.subscribe((runId) => res.write(`data: ${json({ runId })}\n\n`));
+    const unwatch = connections.subscribe(() => res.write(`data: ${json({ connections: true })}\n\n`));
+    const unfollow = paperclip.subscribe(() => res.write(`data: ${json({ paperclip: true })}\n\n`));
     res.on('close', () => {
       unsubscribe();
       unwatch();
@@ -204,9 +205,32 @@ export function createServer({ engine, store, config, connections, paperclip, we
   });
 }
 
+/**
+ * JSON as it leaves the service. Half of a surrogate pair (an agent's text, or a log cut in the
+ * middle of a character) is no text and a reader may refuse the whole reply: it becomes U+FFFD.
+ * What is saved, compared or given to git is not touched.
+ */
+const json = (body: unknown) => JSON.stringify(body, (key, value) => {
+  if (key === 'usage' && value && !counts(value as Usage)) return null;
+  return typeof value === 'string' ? value.toWellFormed() : value;
+});
+
+/** Numbers of tokens saved before they were checked can be ones the app cannot read: then there is no usage. */
+const counts = ({ inputTokens, outputTokens, cachedInputTokens }: Usage) =>
+  [inputTokens, outputTokens, cachedInputTokens].every((n) => Number.isSafeInteger(n) && n >= 0);
+
+/** The list has every run there ever was, so it has only the start of each long text; the run's own reply has all. */
+const listed = (run: Run): Run => ({
+  ...run,
+  description: cut(run.description, LISTED),
+  feedback: run.feedback === null ? null : cut(run.feedback, LISTED),
+  reason: run.reason === null ? null : cut(run.reason, LISTED),
+});
+const LISTED = 300;
+
 function send(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(JSON.stringify(body));
+  res.end(json(body));
 }
 
 function readJson(req: http.IncomingMessage, limit = BODY_LIMIT): Promise<unknown> {
