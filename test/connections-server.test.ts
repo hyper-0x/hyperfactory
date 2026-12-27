@@ -52,7 +52,7 @@ test('sign-in: 202, and 409 when the tool is not there', { skip: !mac && 'signin
 
 test('install: 202, 409 while it runs and once it is there; the page is told at the end, and of a selection', async (t) => {
   const { w, s } = await screen(t, { tools: ['claude', 'opencode', 'pi'] });
-  put(w.side, { 'npm.json': JSON.stringify({ bins: ['node_modules/.bin/codex'] }) });
+  put(w.side, { 'npm.json': JSON.stringify({ bins: ['node_modules/.bin/codex'], program: '#!/bin/sh\necho codex-cli 0.179.0\n' }) });
   const messages: string[] = [];
   let heard = () => {};
   const stream = http.get({ host: '127.0.0.1', port: s.port, path: '/api/events', headers: signIn, agent: false });
