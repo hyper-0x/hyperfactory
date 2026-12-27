@@ -50,6 +50,36 @@ pub fn state_word(state: RunState) -> (Status, &'static str) {
     }
 }
 
+/// The run list, top to bottom: what waits for the person (approvals first,
+/// then what needs attention), what is being worked on, and the rest. Newest
+/// first within each; equal times keep the service's order.
+pub fn run_groups(runs: &[Run]) -> [(&'static str, Vec<&Run>); 3] {
+    let rank = |state| match state {
+        RunState::AwaitingApproval => 0,
+        RunState::NeedsAttention => 1,
+        RunState::Queued
+        | RunState::Building
+        | RunState::Checking
+        | RunState::Reviewing
+        | RunState::Publishing => 2,
+        RunState::Done | RunState::Cancelled | RunState::Other => 3,
+    };
+    let mut sorted: Vec<&Run> = runs.iter().collect();
+    // The service writes all times in one form, so they compare as text.
+    sorted.sort_by(|a, b| {
+        rank(a.state)
+            .cmp(&rank(b.state))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    let (mine, rest): (Vec<_>, Vec<_>) = sorted.into_iter().partition(|r| rank(r.state) < 2);
+    let (working, earlier) = rest.into_iter().partition(|r| rank(r.state) == 2);
+    [
+        ("Waiting for you", mine),
+        ("Working", working),
+        ("Earlier", earlier),
+    ]
+}
+
 pub fn paperclip_word(state: PaperclipState) -> (Status, &'static str) {
     match state {
         PaperclipState::Missing => (Status::Idle, "Not installed"),
@@ -588,6 +618,50 @@ pub fn licences(text: &str) -> Vec<[String; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_run_list_has_approval_first_and_each_group_newest_first() {
+        let run = |id: &str, state: &str, updated: &str| -> Run {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "title": id, "description": "", "state": state,
+                "attempt": 1, "triesUsed": 1, "createdAt": "2026-12-01T00:00:00.000Z",
+                "updatedAt": format!("2026-12-28T{updated}.000Z"),
+            }))
+            .expect("a run")
+        };
+        // All ten states; some at the same moment.
+        let runs = [
+            run("cancelled", "CANCELLED", "12:00:00"),
+            run("queued", "QUEUED", "09:00:00"),
+            run("attention", "NEEDS_ATTENTION", "23:00:00"),
+            run("building", "BUILDING", "10:00:00"),
+            run("approval-old", "AWAITING_APPROVAL", "01:00:00"),
+            run("checking", "CHECKING", "10:00:00"),
+            run("reviewing", "REVIEWING", "11:00:00"),
+            run("done", "DONE", "12:00:00"),
+            run("unknown", "SOMETHING_NEW", "13:00:00"),
+            run("publishing", "PUBLISHING", "08:00:00"),
+            run("approval-new", "AWAITING_APPROVAL", "02:00:00"),
+        ];
+        let listed: Vec<(&str, Vec<&str>)> = run_groups(&runs)
+            .into_iter()
+            .map(|(name, runs)| (name, runs.iter().map(|r| r.id.as_str()).collect()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (
+                    "Waiting for you",
+                    vec!["approval-new", "approval-old", "attention"]
+                ),
+                (
+                    "Working",
+                    vec!["reviewing", "building", "checking", "queued", "publishing"]
+                ),
+                ("Earlier", vec!["unknown", "cancelled", "done"]),
+            ]
+        );
+    }
 
     #[test]
     fn only_actions_that_make_sense_are_offered() {

@@ -213,6 +213,7 @@ pub struct ListRow {
     title: SharedString,
     note: Option<SharedString>,
     under: Option<AnyElement>,
+    start: Option<AnyElement>,
     end: Option<AnyElement>,
     said: Option<SharedString>,
     min_height: Option<Pixels>,
@@ -238,6 +239,7 @@ impl ListRow {
             title: visible_line(&title.into()),
             note: None,
             under: None,
+            start: None,
             end: None,
             said: None,
             min_height: None,
@@ -248,6 +250,12 @@ impl ListRow {
 
     pub fn note(mut self, note: impl Into<SharedString>) -> Self {
         self.note = Some(visible(&note.into()));
+        self
+    }
+
+    /// A mark before the title.
+    pub fn start(mut self, start: impl IntoElement) -> Self {
+        self.start = Some(start.into_any_element());
         self
     }
 
@@ -312,6 +320,7 @@ impl RenderOnce for ListRow {
                         row.group_hover(group.clone(), |s| s.bg(c.hover))
                     })
                     .group_active(group, |s| s.bg(c.selected))
+                    .children(self.start)
                     .child(
                         v_flex()
                             .flex_1()
@@ -386,6 +395,7 @@ impl RenderOnce for RunRow {
         row.under = Some(
             h_flex()
                 .w_full()
+                .flex_wrap()
                 .justify_between()
                 .gap(tokens::space::S)
                 .child(StatePill::new(self.status, self.word))

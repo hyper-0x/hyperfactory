@@ -56,6 +56,7 @@ pub struct Button {
     busy: bool,
     disabled: bool,
     start: bool,
+    chosen: bool,
     on_click: Option<Handler>,
 }
 
@@ -71,6 +72,7 @@ impl Button {
             busy: false,
             disabled: false,
             start: false,
+            chosen: false,
             on_click: None,
         }
     }
@@ -101,6 +103,12 @@ impl Button {
 
     pub fn size(mut self, size: ControlSize) -> Self {
         self.size = size;
+        self
+    }
+
+    /// Marks where the person is.
+    pub fn chosen(mut self, chosen: bool) -> Self {
+        self.chosen = chosen;
         self
     }
 
@@ -154,6 +162,11 @@ impl RenderOnce for Button {
             ButtonKind::Quiet => (none, c.foreground, none, c.hover, c.selected),
             ButtonKind::Danger => (none, c.blocked, c.input, c.hover, c.selected),
         };
+        let (fill, edge, hover) = if self.chosen {
+            (c.selected, c.accent, c.selected)
+        } else {
+            (fill, edge, hover)
+        };
         let height = match self.size {
             ControlSize::Small => tokens::control::S,
             ControlSize::Medium => tokens::control::M,
@@ -194,6 +207,7 @@ impl RenderOnce for Button {
         let ringed = focus.is_focused(window) && window.last_input_was_keyboard();
         gpui_base::Button::new(self.id)
             .track_focus(&focus)
+            .selected(self.chosen)
             .disabled(off)
             .when_some(self.name, |b, name| b.accessibility_label(name))
             .when_some(self.on_click, |b, handler| {

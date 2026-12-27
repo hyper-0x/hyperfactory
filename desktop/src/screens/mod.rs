@@ -1,4 +1,4 @@
-//! The window: sidebar, the screen that is chosen, and the open question.
+//! The window: the run list, the screen that is chosen, and the open question.
 
 mod connections;
 mod dialogs;
@@ -8,10 +8,10 @@ mod runs;
 mod settings;
 
 use factory_ui::{
-    Button, ButtonKind, EmptyState, ErrorNote, IconName, PageHeader, ScrollArea, Sidebar, Spinner,
-    brand, h_flex,
+    Button, ButtonKind, EmptyState, ErrorNote, IconName, PageHeader, Panel, ScrollArea, Shell,
+    Spinner, brand, h_flex,
     theme::{self},
-    tokens::{self, Type as _},
+    tokens::{self, Type as _, layout::Place},
     v_flex,
 };
 use gpui::{
@@ -117,41 +117,8 @@ impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.show_choice(window, cx);
         let c = theme::colors(cx);
-        let me = cx.entity();
-        let entry = |screen: Screen| {
-            let me = me.clone();
-            move |_: &mut Window, cx: &mut gpui::App| {
-                let screen = screen.clone();
-                me.update(cx, |app, cx| app.go(screen, cx))
-            }
-        };
-        let sidebar = Sidebar::new()
-            .entry(
-                "nav-runs",
-                "Runs",
-                IconName::Runs,
-                matches!(self.screen, Screen::Runs | Screen::Run(_)),
-                entry(Screen::Runs),
-            )
-            .entry(
-                "nav-connections",
-                "Connections",
-                IconName::Plug,
-                self.screen == Screen::Connections,
-                entry(Screen::Connections),
-            )
-            .entry(
-                "nav-settings",
-                "Settings",
-                IconName::Settings,
-                matches!(
-                    self.screen,
-                    Screen::Settings | Screen::Licences | Screen::Project
-                ),
-                entry(Screen::Settings),
-            );
         let none = matches!(self.link, Link::NoProject | Link::Gone(_));
-        // With no project there is nothing for a sidebar to lead to.
+        // With no project there is nothing for a list to lead to.
         let alone = none && matches!(self.screen, Screen::Runs | Screen::Project);
         let body = match self.screen.clone() {
             Screen::Runs if none => self.welcome(cx),
@@ -162,15 +129,21 @@ impl Render for App {
             Screen::Licences => self.licences(cx),
             Screen::Project => self.project_form(cx),
         };
-        h_flex()
+        let content = if alone {
+            body
+        } else {
+            Shell::new()
+                .place(Place::Runs, self.run_list(window, cx))
+                .place(Place::Run, Panel::new().child(body))
+                .into_any_element()
+        };
+        div()
             .size_full()
-            .items_start()
             .bg(c.canvas)
             .text_color(c.foreground)
             .font_family(tokens::FONT_UI)
             .body()
-            .children((!alone).then_some(sidebar))
-            .child(div().flex_1().h_full().min_w_0().child(body))
+            .child(content)
             .children(self.dialog(cx))
     }
 }
