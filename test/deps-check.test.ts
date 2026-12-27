@@ -112,3 +112,9 @@ test('a package marked as carried: its address is checked, and without one its c
   assert.match(other.said, /does not carry node_modules\/inner@3\.0\.0/);
   assert.deepEqual([evil.status, ghost.status, other.status], [1, 1, 1]);
 });
+
+test('a checksum that is not sha512 is a problem, not a carrier that nobody opens', (t) => {
+  const run = check(t, { integrity: `sha1-${createHash('sha1').update('anything').digest('base64')}` });
+  assert.equal(run.status, 1);
+  assert.match(run.said, /PROBLEM: npm outer@1\.0\.0: not its own file from the official registry, or no checksum/);
+});
