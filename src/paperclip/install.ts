@@ -1,11 +1,13 @@
 // Installs exactly the Paperclip we checked: the packages in ./package/package-lock.json, with `npm ci`
 // (SPEC.md, "Paperclip").
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, renameSync, statfsSync, unlinkSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readdir, rename, rm, symlink } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, statfsSync, unlinkSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { executable, findProgram } from '../connections/detect.ts';
+import { lock, lockSoon, putInPlace, startWork, toolsFolder } from '../connections/shared-tools.ts';
 import { run } from '../engine/process.ts';
 
 /** About what the installed program takes. */
@@ -20,6 +22,8 @@ export const SYSTEM_PATH = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 
 export interface InstallerOptions {
   dataDir: string;
+  /** Where installed programs go; without it `<dataDir>/tools`. */
+  tools?: string;
   /** Called when an install starts or ends, and when the program is removed. */
   changed(): void;
   /** For tests: another npm, package list, registry, disk or time limit. */
@@ -29,10 +33,11 @@ export interface InstallerOptions {
   freeBytes?: (folder: string) => number;
   timeoutMs?: number;
   npmArgs?: string[];
+  deleteFolder?: (path: string) => Promise<void>;
 }
 
 export function createInstaller(options: InstallerOptions) {
-  const tools = join(resolve(options.dataDir), 'tools');
+  const tools = toolsFolder(options.dataDir, options.tools);
   const folder = join(tools, 'paperclip');
   const program = join(folder, 'node_modules', '.bin', 'paperclipai');
   const packageDir = options.packageDir ?? fileURLToPath(new URL('./package/', import.meta.url));
@@ -44,12 +49,22 @@ export function createInstaller(options: InstallerOptions) {
   /** The one install: how to end it, and the program it is running. */
   let job: { abort: AbortController; step: Promise<unknown> } | undefined;
   let error: string | null = null;
-  let removing = false;
+  /** Removed programs that are still being deleted. */
+  let deleting = 0;
+  const deleteFolder = options.deleteFolder ?? ((path: string) => rm(path, { recursive: true, force: true, maxRetries: 3 }));
 
-  /** Leftovers of an install or a removal that was cut off. */
-  async function clean(): Promise<void> {
-    for (const name of await readdir(tools)) {
-      if (name.startsWith(TEMPORARY)) await rm(join(tools, name), { recursive: true, force: true });
+  /** After the answer: deleting takes a while. Cut short, the next install finishes it. */
+  async function throwAway(away: string): Promise<void> {
+    deleting++;
+    // While this is held, an install does not stop to delete it itself.
+    const held = lock(join(tools, 'paperclip.installing'), 'shared');
+    try {
+      await deleteFolder(away);
+    } catch (failure) {
+      console.error('factory paperclip: the removed program is not all deleted yet:', failure);
+    } finally {
+      held?.();
+      deleting--;
     }
   }
 
@@ -94,9 +109,7 @@ export function createInstaller(options: InstallerOptions) {
         current.step = check;
         const answer = await check;
         if (!signal.aborted && answer.exitCode === 0 && answer.stdout.trim() === version) {
-          // Removes a link itself, not what it points to.
-          await rm(folder, { recursive: true, force: true });
-          await rename(app, folder);
+          await putInPlace(app, folder, () => existsSync(program), signal);
           return null;
         }
         log = answer.log;
@@ -125,7 +138,6 @@ export function createInstaller(options: InstallerOptions) {
     async start(): Promise<string | null> {
       if (job) return 'Paperclip is already being installed';
       if (existsSync(program)) return 'Paperclip is already installed';
-      if (removing) return 'Paperclip is being removed';
       // The npm beside our own Node: in the app, the one we ship.
       const beside = join(dirname(process.execPath), 'npm');
       const npm = options.npm ?? (executable(beside) ? beside : findProgram('npm', { dataDir: tools, home: homedir(), path: process.env.PATH ?? '' }));
@@ -133,21 +145,25 @@ export function createInstaller(options: InstallerOptions) {
       // Set before the first await, so two requests cannot both start.
       const current = { abort: new AbortController(), step: Promise.resolve() as Promise<unknown> };
       job = current;
+      let done: (() => void) | undefined;
       try {
-        await mkdir(tools, { recursive: true });
-        await clean();
+        done = await startWork(tools, 'paperclip');
         const free = freeBytes(tools);
         if (free < NEEDED_BYTES) {
           job = undefined;
-          return `Installing Paperclip needs ${NEEDED_BYTES / 1e9} GB of free disk space. Free now: ${(free / 1e9).toFixed(1)} GB.`;
+          done();
+          const waiting = deleting ? ' The removed Paperclip is still being deleted: try again in a minute.' : '';
+          return `Installing Paperclip needs ${NEEDED_BYTES / 1e9} GB of free disk space. Free now: ${(free / 1e9).toFixed(1)} GB.${waiting}`;
         }
       } catch (failure) {
         job = undefined;
+        done?.();
         throw failure;
       }
       error = null;
       options.changed();
       void work(current, npm).then((why) => {
+        done();
         job = undefined;
         error = why;
         options.changed();
@@ -161,25 +177,33 @@ export function createInstaller(options: InstallerOptions) {
       return job !== undefined;
     },
 
-    /** Deletes the program folder and nothing else. False when no installed one is there. */
-    async remove(): Promise<boolean> {
-      if (job || removing || !existsSync(program)) return false;
-      removing = true;
+    /**
+     * Takes the program folder away and nothing else; its files are deleted after the answer.
+     * Returns why not, or null when it is gone.
+     */
+    async remove(): Promise<string | null> {
+      if (job) return 'Paperclip is being installed';
+      if (!existsSync(program)) return 'Paperclip is not installed';
+      // Every service that runs Paperclip from this folder holds this lock shared.
+      const alone = await lockSoon(`${folder}.lock`, 'alone', 1000);
+      if (!alone) return 'Paperclip is running for another project: switch it off there first';
+      let away: string | undefined;
       try {
-        error = null;
+        if (!existsSync(program)) return 'Paperclip is not installed';
         // A link goes, never what it points to.
         if (lstatSync(folder).isSymbolicLink()) unlinkSync(folder);
         else {
-          // Out of its place in one step first: it is never there half deleted.
-          const away = mkdtempSync(join(tools, TEMPORARY));
-          renameSync(folder, join(away, 'removed'));
-          await rm(away, { recursive: true, force: true });
+          // Out of its place in one step, to a name that the clean-up of leftovers knows.
+          away = join(tools, `${TEMPORARY}removed-${randomBytes(6).toString('hex')}`);
+          renameSync(folder, away);
         }
       } finally {
-        removing = false;
-        options.changed();
+        alone();
       }
-      return true;
+      error = null;
+      if (away) void throwAway(away);
+      options.changed();
+      return null;
     },
 
     /** Ends npm; used when the service stops. */

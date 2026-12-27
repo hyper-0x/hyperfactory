@@ -13,14 +13,22 @@ import { node, put, tempDir } from './helpers.ts';
 const STAND_IN = `
 import { readFileSync } from 'node:fs';
 const answers = JSON.parse(readFileSync(new URL('./answers.json', import.meta.url), 'utf8'));
-globalThis.fetch = async (url) => {
-  if (url.endsWith('/querybatch')) return new Response('{"results":[]}');
+globalThis.fetch = async (url, options) => {
+  if (url.endsWith('/querybatch')) {
+    const results = JSON.parse(options.body).queries.map((q) => (q.package.name === answers.malware ? { vulns: [{ id: 'MAL-1' }] } : {}));
+    return new Response(JSON.stringify({ results }));
+  }
+  if (url.endsWith('/vulns/MAL-1')) return new Response('{}');
   if (!(url in answers)) return new Response('', { status: 404 });
   return new Response(Buffer.from(answers[url], 'base64'));
 };
 `;
 
 interface Options {
+  /** Versions of `inner` published just now. */
+  young?: string[];
+  /** A package with a malware report. */
+  malware?: string;
   /** What the carrying file really holds, beside itself. */
   carries?: Record<string, object>;
   /** What the lockfile says it holds. */
@@ -31,7 +39,7 @@ interface Options {
 
 function check(t: TestContext, options: Options = {}) {
   const root = tempDir(t);
-  const { carries = { 'node_modules/inner': { version: '2.0.0' } }, listed = { 'node_modules/inner': { version: '2.0.0' } } } = options;
+  const { carries = { 'node_modules/inner': { name: 'inner', version: '2.0.0' } }, listed = { 'node_modules/inner': { version: '2.0.0' } } } = options;
   put(join(root, 'file'), {
     'package/package.json': '{"name":"outer","version":"1.0.0"}',
     ...Object.fromEntries(Object.entries(carries).map(([path, json]) => [`package/${path}/package.json`, JSON.stringify(json)])),
@@ -51,9 +59,11 @@ function check(t: TestContext, options: Options = {}) {
     'src/paperclip/package/package-lock.json': JSON.stringify({ packages }),
     'fetch.mjs': STAND_IN,
     'answers.json': JSON.stringify({
+      malware: options.malware,
       [url]: bytes.toString('base64'),
+      'https://registry.npmjs.org/@x%2fhidden': base64({ time: {} }),
       'https://registry.npmjs.org/outer': base64({ time: { '1.0.0': published } }),
-      'https://registry.npmjs.org/inner': base64({ time: { '2.0.0': published, '3.0.0': published } }),
+      'https://registry.npmjs.org/inner': base64({ time: Object.fromEntries(['2.0.0', '3.0.0'].map((v) => [v, options.young?.includes(v) ? new Date().toISOString() : published])) }),
     }),
   });
   mkdirSync(join(root, 'scripts'));
@@ -62,7 +72,7 @@ function check(t: TestContext, options: Options = {}) {
   return { status: run.status, said: run.stdout + run.stderr };
 }
 
-test("Paperclip's package list is checked too, and what a package carries must be what the list says", (t) => {
+test("Paperclip's package list is checked too, with what a package really carries", (t) => {
   const good = check(t);
   assert.equal(good.status, 0, good.said);
   assert.match(good.said, /2 locked dependencies checked/);
@@ -74,20 +84,20 @@ test('a young package in that list is a problem', (t) => {
   assert.match(run.said, /PROBLEM: npm outer@1\.0\.0: only 0\.0 days old/);
 });
 
-test('a carried package that the list does not name, names otherwise, or that is not there', (t) => {
-  const extra = check(t, { carries: { 'node_modules/inner': { version: '2.0.0' }, 'node_modules/@x/hidden': { version: '6.6.6' } } });
-  assert.match(extra.said, /carries node_modules\/@x\/hidden@6\.6\.6, which the lockfile does not list/);
-  const other = check(t, { listed: { 'node_modules/inner': { version: '3.0.0' } } });
-  assert.match(other.said, /carries node_modules\/inner@2\.0\.0, the lockfile says 3\.0\.0/);
-  const gone = check(t, { carries: {} });
-  assert.match(gone.said, /does not carry node_modules\/inner/);
-  assert.deepEqual([extra.status, other.status, gone.status], [1, 1, 1]);
+test('a carried package is checked as it is in the file, not only as the list describes it', (t) => {
+  // In the file but not in the list: a young one, one with a script, and a known malware one.
+  const young = check(t, { carries: { 'node_modules/inner': { name: 'inner', version: '3.0.0' } }, young: ['3.0.0'] });
+  assert.match(young.said, /PROBLEM: npm inner@3\.0\.0: only 0\.0 days old/);
+  const scripted = check(t, { carries: { 'node_modules/@x/hidden': { name: '@x/hidden', version: '6.6.6', scripts: { postinstall: 'x' } } } });
+  assert.match(scripted.said, /PROBLEM: npm @x\/hidden: has an install script with no written reason/);
+  assert.match(scripted.said, /PROBLEM: npm @x\/hidden@6\.6\.6: publication date unknown/);
+  const bad = check(t, { malware: 'inner' });
+  assert.match(bad.said, /PROBLEM: MAL-1 in inner@2\.0\.0/);
+  assert.deepEqual([young.status, scripted.status, bad.status], [1, 1, 1]);
 });
 
-test('a carried install script must be marked in the list, and the file must match its checksum', (t) => {
-  const scripted = check(t, { carries: { 'node_modules/inner': { version: '2.0.0', scripts: { postinstall: 'x' } } } });
-  assert.match(scripted.said, /install script that the lockfile does not mark/);
+test('a carrying file must match its checksum', (t) => {
   const swapped = check(t, { integrity: `sha512-${createHash('sha512').update('other').digest('base64')}` });
   assert.match(swapped.said, /does not match the checksum/);
-  assert.deepEqual([scripted.status, swapped.status], [1, 1]);
+  assert.equal(swapped.status, 1);
 });

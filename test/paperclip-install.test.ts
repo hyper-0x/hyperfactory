@@ -1,15 +1,17 @@
 // SPEC.md, "Paperclip", installing it: with a small package list, a stand-in registry on 127.0.0.1 and the
 // real npm; with a stand-in npm where npm has to misbehave.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { delimiter, dirname, join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import type { Engine, PaperclipStatus } from '../src/contract.ts';
+import { lock } from '../src/connections/shared-tools.ts';
 import { createPaperclip } from '../src/paperclip/paperclip.ts';
 import type { InstallerOptions } from '../src/paperclip/install.ts';
 import { createServer } from '../src/server/server.ts';
@@ -94,10 +96,10 @@ else {
 }
 
 /** The service's Paperclip behind the real server. */
-async function connect(t: TestContext, installer: Omit<InstallerOptions, 'dataDir' | 'changed'> = {}, data = join(tempDir(t), 'data')) {
+async function connect(t: TestContext, installer: Omit<InstallerOptions, 'dataDir' | 'tools' | 'changed'> = {}, data = join(tempDir(t), 'data'), shared?: string) {
   const store = openStore(':memory:');
   const engine = { subscribe: () => () => {}, unready: () => null } as unknown as Engine;
-  const paperclip = createPaperclip({ dataDir: data, engine, store, installer });
+  const paperclip = createPaperclip({ dataDir: data, tools: shared, engine, store, installer });
   const connections = { subscribe: () => () => {} } as never;
   const server = createServer({ engine, store, config: makeConfig('/unused'), connections, paperclip, webDir: data, token });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
@@ -109,7 +111,7 @@ async function connect(t: TestContext, installer: Omit<InstallerOptions, 'dataDi
     const reply = await fetch(address + path, { method: body === null ? 'GET' : 'POST', body: body === null ? undefined : JSON.stringify(body), headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' } });
     return { status: reply.status, json: (await reply.json()) as PaperclipStatus & { error?: string } };
   };
-  const tools = join(data, 'tools');
+  const tools = shared ?? join(data, 'tools');
   const folder = join(tools, 'paperclip');
   const done = () => eventually('the install ends', WAIT, () => !paperclip.status().install?.running);
   const install = async () => {
@@ -118,7 +120,8 @@ async function connect(t: TestContext, installer: Omit<InstallerOptions, 'dataDi
     await done();
     return paperclip.status();
   };
-  const inTools = () => (existsSync(tools) ? readdirSync(tools).sort() : []);
+  // The lock files stay.
+  const inTools = () => (existsSync(tools) ? readdirSync(tools).filter((name) => !/\.(lock|installing)$/.test(name)).sort() : []);
   return { paperclip, app, data, tools, folder, done, install, inTools, address, changes: () => changes };
 }
 
@@ -261,7 +264,7 @@ describe('installing Paperclip', { concurrency: 4 }, () => {
     await eventually('Paperclip is off', WAIT, () => m.paperclip.status().state === 'off');
     const removed = await m.app('/api/paperclip/remove');
     assert.deepEqual([removed.status, removed.json.state, removed.json.install?.running], [200, 'missing', false]);
-    assert.deepEqual(m.inTools(), []);
+    await eventually('deleted', WAIT, () => m.inTools().length === 0);
     assert.equal(readFileSync(join(data, 'paperclip/instances/default/db/kept'), 'utf8'), 'x');
     assert.ok(existsSync(join(data, 'paperclip.json')));
   });
@@ -275,6 +278,99 @@ describe('installing Paperclip', { concurrency: 4 }, () => {
     assert.equal((await m.app('/api/paperclip/remove')).status, 200);
     assert.throws(() => lstatSync(m.folder));
     assert.ok(existsSync(join(elsewhere, 'node_modules/.bin/paperclipai')));
+  });
+
+  test('remove answers at once and deletes afterwards; installing again works meanwhile', async (t) => {
+    let release!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    const deleteFolder = async (path: string) => { await gate; rmSync(path, { recursive: true }); };
+    let room = 100e9;
+    const fake = standInNpm(t, 'install');
+    const m = await connect(t, { npm: fake.npm, deleteFolder, freeBytes: () => room });
+    fakeInstalled(m.folder);
+    const removed = await m.app('/api/paperclip/remove');
+    assert.deepEqual([removed.status, removed.json.state, removed.json.install?.running], [200, 'missing', false]);
+    assert.match(m.inTools().join(), /^paperclip\.tmp-removed-[0-9a-f]+$/);
+    // Room is counted as it is now, and it says why it may be short.
+    room = 4e9;
+    assert.match((await m.app('/api/paperclip/install')).json.error!, /Free now: 4\.0 GB\. The removed Paperclip is still being deleted: try again in a minute\.$/);
+    room = 100e9;
+    assert.equal((await m.install()).state, 'off');
+    assert.equal(m.inTools().length, 2); // the new one, and the old one still going
+    release();
+    await eventually('the old one is gone', WAIT, () => m.inTools().join() === 'paperclip');
+  });
+
+  test('a deletion that was cut short is finished by the next install', async (t) => {
+    const m = await connect(t, { npm: standInNpm(t, 'install').npm, deleteFolder: () => Promise.reject(new Error('cut short')) });
+    fakeInstalled(m.folder);
+    assert.equal((await m.app('/api/paperclip/remove')).status, 200);
+    assert.equal(m.inTools().length, 1);
+    await m.install();
+    assert.deepEqual(m.inTools(), ['paperclip']);
+  });
+
+  test('two services, one folder: leftovers of a running install stay, and both installs succeed', async (t) => {
+    const shared = join(tempDir(t), 'tools');
+    const slow = standInNpm(t, 'wait');
+    const a = await connect(t, { npm: slow.npm }, undefined, shared);
+    const b = await connect(t, { npm: standInNpm(t, 'install').npm }, undefined, shared);
+    assert.equal((await a.app('/api/paperclip/install')).status, 202);
+    await eventually('npm runs', WAIT, () => existsSync(slow.seen));
+    const running = a.inTools();
+    assert.equal((await b.install()).state, 'off');
+    assert.deepEqual(a.inTools(), [...running, 'paperclip'].sort(), "b deleted a's running install");
+    assert.equal(a.paperclip.status().state, 'off');
+    await a.app('/api/paperclip/install/cancel');
+    await eventually("a's folder is gone", WAIT, () => a.inTools().join() === 'paperclip');
+    assert.equal(a.paperclip.status().install, null);
+  });
+
+  test('two services installing at once: the one that is second finds it there and succeeds', async (t) => {
+    const shared = join(tempDir(t), 'tools');
+    const r = await registry(t, [paperclipPack()]);
+    const a = await connect(t, r, undefined, shared);
+    const b = await connect(t, r, undefined, shared);
+    const [first, second] = await Promise.all([a.install(), b.install()]);
+    assert.deepEqual([first.state, first.install, second.state, second.install], ['off', null, 'off', null]);
+    await eventually('only the program is left', WAIT, () => a.inTools().join() === 'paperclip');
+  });
+
+  test('remove refuses while another service runs Paperclip from that folder', async (t) => {
+    const shared = join(tempDir(t), 'tools');
+    const a = await connect(t, {}, undefined, shared);
+    const b = await connect(t, {}, undefined, shared);
+    const fixture = pathToFileURL(join(import.meta.dirname, 'fixtures/fake-paperclip.ts')).href;
+    script(join(a.folder, 'node_modules/.bin/paperclipai'), `#!/usr/bin/env node\nimport(${JSON.stringify(fixture)});\n`);
+    put(a.data, { 'fake.json': '{}' });
+    cleanup(t, () => { for (const p of processes()) if (p.command.includes(shared) && p.pid !== process.pid) try { process.kill(p.pid, 'SIGKILL'); } catch { /* gone */ } });
+    a.paperclip.boot(a.address);
+    assert.equal((await a.app('/api/paperclip/on')).status, 202);
+    await eventually('Paperclip is on', WAIT, () => a.paperclip.status().state === 'on');
+    // Its own data stays in its own project.
+    assert.ok(existsSync(join(a.data, 'paperclip')) && !existsSync(join(b.data, 'paperclip')));
+    const refused = await b.app('/api/paperclip/remove');
+    assert.deepEqual([refused.status, refused.json.error], [409, 'Paperclip is running for another project: switch it off there first']);
+    assert.ok(existsSync(a.folder));
+    await a.app('/api/paperclip/off');
+    await eventually('Paperclip is off', WAIT, () => a.paperclip.status().state === 'off');
+    assert.equal((await b.app('/api/paperclip/remove')).status, 200);
+  });
+
+  test('a lock of a program that died is free again', async (t) => {
+    const file = join(tempDir(t), 'x.lock');
+    const module = pathToFileURL(join(import.meta.dirname, '../src/connections/shared-tools.ts')).href;
+    const holder = spawn(node, ['--input-type=module', '-e', `import { lock } from ${JSON.stringify(module)}; lock(${JSON.stringify(file)}, 'shared'); console.log('held'); setInterval(() => {}, 1000);`], { stdio: ['ignore', 'pipe', 'inherit'] });
+    cleanup(t, () => holder.kill('SIGKILL'));
+    await once(holder.stdout!, 'data');
+    assert.equal(lock(file, 'alone'), null);
+    lock(file, 'shared')!();
+    holder.kill('SIGKILL');
+    await once(holder, 'exit');
+    const alone = lock(file, 'alone');
+    assert.ok(alone);
+    assert.equal(lock(file, 'shared'), null);
+    alone!();
   });
 
   test('every new route needs the token and an empty body', async (t) => {

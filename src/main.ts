@@ -79,9 +79,11 @@ try {
   mkdirSync(dataDir, { recursive: true });
   const store = openStore(join(dataDir, 'factory.db'));
   if (process.platform === 'linux') await selfTest(dataDir);
-  const connections = createConnections({ dataDir });
+  // Installed programs, which several projects may share.
+  const tools = process.env.FACTORY_TOOLS;
+  const connections = createConnections({ dataDir, tools });
   const engine = createEngine({ store, config, worker: connections.worker(), dataDir });
-  const paperclip = createPaperclip({ dataDir, engine, store });
+  const paperclip = createPaperclip({ dataDir, tools, engine, store });
   const webDir = fileURLToPath(new URL('../web/dist', import.meta.url));
   // Kept in memory only: whoever started the service reads it from the line printed below.
   const token = randomBytes(32).toString('hex');

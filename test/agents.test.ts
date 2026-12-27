@@ -102,6 +102,26 @@ describe('what an agent can reach', () => {
     }
   });
 
+  test('a shared tools folder outside the home and data folders: an agent sees only the program it runs', async (t) => {
+    const w = workshop(t);
+    const tools = join(w.home, '../shared-tools');
+    const bin = join(tools, 'codex/node_modules/.bin');
+    mkdirSync(bin, { recursive: true });
+    renameSync(join(w.bin, 'codex'), join(bin, 'codex'));
+    put(tools, { 'codex/node_modules/.bin/behave.json': '{}', 'codex/node_modules/.bin/package.json': '{}', 'codex/beside': 'FAKE', 'pi/node_modules/x': 'FAKE', 'paperclip/node_modules/x': 'FAKE', 'paperclip.lock': '' });
+    const connections = createConnections({ dataDir: w.dataDir, tools, home: w.home, path: `${w.bin}:/usr/bin:/bin`, keychain: w.keychain });
+    await connections.select({ tool: 'codex', auth: 'own', provider: null, model: null });
+    const others = ['codex/beside', 'pi/node_modules/x', 'paperclip/node_modules/x', 'paperclip.lock'].map((name) => join(tools, name));
+    const names = [...others, join(bin, 'codex'), join(tools, 'new')];
+    put(tools, { 'codex/node_modules/.bin/behave.json': JSON.stringify({ read: others, write: names, code: [tools, join(tools, 'pi')].map((folder) => `fs.readdirSync(${JSON.stringify(folder)})`) }) });
+    const before = tree(tools);
+    const built = await connections.worker().pin().build({ run: w.run, worktreePath: w.work }, new AbortController().signal);
+    assert.equal(built.exitCode, 0, built.log);
+    const { read, wrote, done } = seenIn(built.log);
+    assert.deepEqual([read, wrote, done], [[], [], []]);
+    assert.deepEqual(tree(tools), before);
+  });
+
   test('a tool that is found through links in the home folder starts, in its own place', async (t) => {
     const w = workshop(t);
     const place = join(w.home, '.codex/packages/standalone');

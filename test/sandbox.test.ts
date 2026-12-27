@@ -8,7 +8,7 @@ import { describe, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import type { TestContext } from 'node:test';
 import { sandboxed } from '../src/engine/sandbox.ts';
-import { cleanup, linux, mac, node, put, tempDir } from './helpers.ts';
+import { cleanup, linux, mac, node, put, tempDir, tree } from './helpers.ts';
 
 const module = pathToFileURL(join(import.meta.dirname, '../src/engine/sandbox.ts')).href;
 const FAKE = 'FAKE-SIGN-IN';
@@ -54,6 +54,16 @@ describe('sign-ins in the home folder', () => {
     const got = inside('cat "$HOME/.ssh/id_test"; cat "$HOME/.netrc"; echo TRIED');
     assert.match(got.stdout, /TRIED/, got.stderr);
     assert.doesNotMatch(got.stdout, /FAKE/);
+  });
+
+  test('the shared folder of installed programs: a check cannot change it', (t) => {
+    const { home, inside } = atHome(t);
+    const tools = join(home, '../tools');
+    put(tools, { 'paperclip/node_modules/program': 'mine\n' });
+    const before = tree(tools);
+    const got = inside('cd "$1" || exit; echo x > paperclip/node_modules/program; echo x > new; rm -rf paperclip; mv paperclip gone; echo TRIED', realpathSync(tools));
+    assert.deepEqual(tree(tools), before);
+    if (mac) assert.match(got.stdout, /TRIED/, got.stderr);
   });
 
   test('a home folder behind a symlink is covered too', (t) => {

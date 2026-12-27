@@ -1,8 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { run } from '../engine/process.ts';
 import { executable, installFolder, toolEnv } from './detect.ts';
 import type { Places } from './detect.ts';
+import { putInPlace, startWork } from './shared-tools.ts';
 import type { ToolAdapter } from './tools/adapter.ts';
 
 const TIMEOUT_MS = 5 * 60_000;
@@ -17,11 +18,9 @@ export async function install(tool: ToolAdapter, npm: string, places: Places): P
   const tools = dirname(folder);
   // Built beside its place and moved there only when it works: what is in place is never half an install.
   let temporary: string | undefined;
+  let done: (() => void) | undefined;
   try {
-    mkdirSync(tools, { recursive: true });
-    for (const name of readdirSync(tools)) {
-      if (name.startsWith(`${tool.id}.tmp-`)) rmSync(join(tools, name), { recursive: true, force: true });
-    }
+    done = await startWork(tools, tool.id);
     temporary = mkdtempSync(join(tools, `${tool.id}.tmp-`));
     const timeout = AbortSignal.timeout(TIMEOUT_MS);
     // No adapter needs an install script.
@@ -38,8 +37,7 @@ export async function install(tool: ToolAdapter, npm: string, places: Places): P
       const signal = AbortSignal.timeout(VERSION_TIMEOUT_MS);
       const works = await run([program, '--version'], { cwd: temporary, replaceEnv: env, signal });
       if (works.exitCode === 0) {
-        rmSync(folder, { recursive: true, force: true });
-        renameSync(temporary, folder);
+        await putInPlace(temporary, folder, () => executable(join(folder, bin)));
         return null;
       }
       log = works.log;
@@ -50,5 +48,6 @@ export async function install(tool: ToolAdapter, npm: string, places: Places): P
     return error instanceof Error ? error.message : String(error);
   } finally {
     if (temporary) rmSync(temporary, { recursive: true, force: true });
+    done?.();
   }
 }

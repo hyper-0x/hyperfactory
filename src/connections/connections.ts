@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import type { Connections, ProviderId, ToolId, ToolStatus, Worker } from '../contract.ts';
 import { findProgram, findTool, installFolder, signInStatus, version } from './detect.ts';
+import { toolsFolder } from './shared-tools.ts';
 import type { Places } from './detect.ts';
 import { install as runInstall } from './install.ts';
 import { openKeychain } from './keychain.ts';
@@ -36,6 +37,8 @@ export class ConnectionsError extends Error {
 
 export interface ConnectionsOptions {
   dataDir: string;
+  /** FACTORY_TOOLS: where installed programs go, shared between projects. Without it `<dataDir>/tools`. */
+  tools?: string;
   home?: string;
   path?: string;
   /** A keychain file instead of the login Keychain. */
@@ -59,10 +62,13 @@ export interface ConnectionsService {
 export function createConnections(options: ConnectionsOptions): ConnectionsService {
   const places: Places = {
     dataDir: resolve(options.dataDir),
+    tools: toolsFolder(resolve(options.dataDir), options.tools),
     home: options.home ?? homedir(),
     path: options.path ?? process.env.PATH ?? '',
   };
   mkdirSync(places.dataDir, { recursive: true });
+  // There before an agent runs, so that the sandbox can close it wherever it is.
+  mkdirSync(places.tools!, { recursive: true });
   const programs = options.programs ?? {};
   const keychain = openKeychain({
     security: programs.security ?? '/usr/bin/security',

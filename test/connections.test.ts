@@ -1,10 +1,11 @@
 // The Connections screen's side: finding, installing, signing in, keys. Stand-in tools only (tools.ts).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { put, script } from './helpers.ts';
+import { createConnections } from '../src/connections/connections.ts';
+import { eventually, put, script } from './helpers.ts';
 import { workshop } from './tools.ts';
 
 const KEY = 'sk-"q\\uo\'te$&-0123456789abcdef';
@@ -148,6 +149,27 @@ describe('installing', () => {
     }
     tell(w, { bins: ['node_modules/.bin/codex'] });
     assert.equal((await install(w, 'codex')).version, 'own 9.9');
+  });
+  test('two projects, one tools folder: neither deletes the running install of the other, and both succeed', async (t) => {
+    const w = workshop(t, { tools: ['claude', 'codex', 'opencode'] });
+    tell(w, { bins: ['node_modules/.bin/pi'] });
+    const tools = join(w.home, 'shared');
+    const [a, b] = ['one', 'two'].map((name) => createConnections({ dataDir: join(w.home, name), tools, home: w.home, path: `${w.bin}:/usr/bin:/bin`, keychain: w.keychain, programs: { npm: join(w.side, 'npm') } })) as [Shop['connections'], Shop['connections']];
+    const temporary = () => readdirSync(tools).filter((name) => name.startsWith('pi.tmp-'));
+    const ends = [ended(a), ended(b)];
+    await a.install('pi');
+    await unpacked(w);
+    const first = temporary();
+    await b.install('pi');
+    await eventually('both are at it', 20_000, () => calls(w).length === 2);
+    assert.ok(temporary().includes(first[0]!), "the other's running install was deleted");
+    go(w);
+    await Promise.all(ends);
+    for (const connections of [a, b]) {
+      const pi = await status(w, 'pi', connections);
+      assert.deepEqual([pi.path, pi.install!.error, pi.install!.folder], [join(tools, 'pi/node_modules/.bin/pi'), null, join(tools, 'pi')]);
+    }
+    await eventually('nothing is left beside it', 20_000, () => temporary().length === 0);
   });
   test('interrupted: the next start does not find it, and installs it', async (t) => {
     const w = workshop(t, { tools: ['claude', 'codex', 'opencode'] });

@@ -7,6 +7,7 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Engine, PaperclipStatus, Store } from '../contract.ts';
 import { redact } from '../connections/redact.ts';
+import { lockSoon, toolsFolder } from '../connections/shared-tools.ts';
 import { LOG_LIMIT, run } from '../engine/process.ts';
 import { api, ID, id, ok, type Api } from './api.ts';
 import { setDatabasePort } from './config.ts';
@@ -52,15 +53,18 @@ export interface PaperclipService {
 
 export function createPaperclip(options: {
   dataDir: string;
+  /** FACTORY_TOOLS: where installed programs go, shared between projects. Without it `<dataDir>/tools`. */
+  tools?: string;
   engine: Engine;
   store: Store;
   startMs?: number;
   handoverMs?: number;
   /** For tests. */
-  installer?: Omit<InstallerOptions, 'dataDir' | 'changed'>;
+  installer?: Omit<InstallerOptions, 'dataDir' | 'tools' | 'changed'>;
 }): PaperclipService {
   const dataDir = resolve(options.dataDir);
-  const installed = join(dataDir, 'tools', 'paperclip', 'node_modules');
+  const tools = toolsFolder(dataDir, options.tools);
+  const installed = join(tools, 'paperclip', 'node_modules');
   const program = join(installed, '.bin', 'paperclipai');
   const folder = join(dataDir, 'paperclip');
   const state = openState(dataDir);
@@ -72,6 +76,7 @@ export function createPaperclip(options: {
   const installer = createInstaller({
     ...options.installer,
     dataDir,
+    tools,
     changed: () => { for (const listener of listeners) listener(); },
   });
   let address = '';
@@ -145,9 +150,14 @@ export function createPaperclip(options: {
       set('failed', why);
     };
     const timer = setTimeout(() => fail('Paperclip did not get ready in time.'), options.startMs ?? START_MS);
+    /** Held while the program runs from the shared folder, so that no service removes it. */
+    let release: (() => void) | null = null;
     try {
       await gone;
       abort.signal.throwIfAborted();
+      release = await lockSoon(join(tools, 'paperclip.lock'), 'shared', 5000, abort.signal);
+      abort.signal.throwIfAborted();
+      if (!release || !existsSync(program)) return fail(release ? 'Paperclip is not installed.' : 'Paperclip is being removed or replaced.');
       // A first start that was cut off can leave a database that never starts again. It is kept, not deleted.
       if (!saved.companyId && existsSync(folder)) {
         renameSync(folder, `${folder}-unfinished-${new Date().toISOString().replace(/[:.]/g, '-')}`);
@@ -170,13 +180,15 @@ export function createPaperclip(options: {
       };
       const command = [program, 'onboard', '--yes', '--no-install-service', '--bind', 'loopback', '--data-dir', folder];
       // Its own process group, with its database in it; the watchdog kills the group if we are killed.
+      const letGo = release;
+      release = null; // from here on it goes when the program has
       gone = run(command, { cwd: folder, replaceEnv: env, signal: abort.signal }).then(({ log }) => {
         if (abort.signal.aborted) return;
         const lines = redact(log, current.secret).trimEnd().split('\n');
         if (log.length >= LOG_LIMIT) lines.shift(); // cut in the middle, so perhaps in the middle of the secret
         console.error(`factory paperclip: it stopped by itself; its last output:\n${lines.slice(-LAST_LINES).join('\n')}`);
         fail('Paperclip stopped by itself.');
-      });
+      }).finally(letGo);
 
       const url = `http://127.0.0.1:${port}`;
       const call = api(url, abort.signal);
@@ -195,6 +207,7 @@ export function createPaperclip(options: {
       console.error('factory paperclip:', error instanceof Error ? error.message : error);
       fail('Paperclip could not be set up.');
     } finally {
+      release?.();
       clearTimeout(timer);
     }
   }
@@ -249,7 +262,8 @@ export function createPaperclip(options: {
       refuse();
       await gone; // after a failed start its program may still be ending
       refuse();
-      if (!(await installer.remove())) throw new PaperclipError(409, 'Paperclip is not installed');
+      const refused = await installer.remove();
+      if (refused) throw new PaperclipError(409, refused);
       if (phase === 'failed') set('off');
       return status();
     },

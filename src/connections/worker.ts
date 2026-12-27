@@ -1,4 +1,5 @@
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { toolsFolder } from './shared-tools.ts';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import type { AddressInfo } from 'node:net';
@@ -141,7 +142,7 @@ export function connectedWorker(deps: {
           // The factory's repository, which the copy's git reads; the rest of the data folder stays closed.
           readable: [worktreePath, ...(gitDir ? [dirname(dirname(gitDir))] : []), ...programFolders([path, process.execPath], realpathSync.native(homedir()))],
           replaceable: call.signInFiles.map((signIn) => signIn.file),
-          closed: [places.dataDir],
+          closed: [places.dataDir, toolsFolder(places.dataDir, places.tools)],
           network: 'internet',
           ...(port === null ? {} : { loopbackPort: port }),
         });
