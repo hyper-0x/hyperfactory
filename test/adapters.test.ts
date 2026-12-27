@@ -69,7 +69,7 @@ describe('command lines', () => {
     }
   });
   test('with its own sign-in no key variable is set, and only sign-in files are opened', () => {
-    const own = { claude: /^$/, codex: /^\/home\/me\/\.codex\/auth\.(json|lock)$/, opencode: /^$/, pi: /^$/ };
+    const own = { claude: /^$/, codex: /^\/home\/me\/\.codex\/auth\.(json|lock|json\.lock)$/, opencode: /^$/, pi: /^$/ };
     for (const tool of tools) {
       const call = tool.prepare(options());
       assert.deepEqual(Object.keys(call.env).filter((name) => /KEY|TOKEN/.test(name)), [], tool.id);
