@@ -37,8 +37,8 @@ exit $code
   const path = process.env.PATH;
   process.env.PATH = bin + delimiter + path;
   cleanup(t, () => { process.env.PATH = path; });
-  const set = (point: Point, script: string) => writeFileSync(join(at, point), script);
-  const clear = () => { for (const point of POINTS) rmSync(join(at, point), { force: true }); rmSync(join(at, 'hold'), { force: true }); rmSync(join(at, 'at'), { force: true }); };
+  const set = (point: Point | 'before-index-pack', script: string) => writeFileSync(join(at, point), script);
+  const clear = () => { for (const point of [...POINTS, 'before-index-pack']) rmSync(join(at, point), { force: true }); rmSync(join(at, 'hold'), { force: true }); rmSync(join(at, 'at'), { force: true }); };
   return {
     set, clear,
     /** Publishing stops there until `release`. */
@@ -263,7 +263,13 @@ describe('the project\'s folder moved while a run waits for approval', () => {
     const { f, run, orig } = await waiting(t);
     const clone = join(f.root, 'clone');
     git(f.root, 'clone', '-q', f.repo, clone);
-    g.set(point, `mv '${f.repo}' '${orig}' && mv '${clone}' '${f.repo}'\n`);
+    const swap = `mv '${f.repo}' '${orig}' && mv '${clone}' '${f.repo}'\n`;
+    if (point === 'after-index-pack') g.set(point, swap);
+    else {
+      // index-pack runs beside pack-objects and makes folders by path: it starts only when the swap is done.
+      g.set(point, `${swap}: > '${f.root}/swapped'\n`);
+      g.set('before-index-pack', `while ! [ -e '${f.root}/swapped' ]; do sleep 0.02; done\n`);
+    }
     await approve(f, run);
     await f.engine.idle();
     assert.equal(f.get(run.id).state, 'NEEDS_ATTENTION', f.get(run.id).reason ?? '');
