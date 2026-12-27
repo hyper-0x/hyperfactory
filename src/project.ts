@@ -322,4 +322,5 @@ const reply = await answer().catch((error: unknown) => {
   const why = error instanceof Error ? error.message : String(error);
   return { ok: false, why: `The folder could not be read or saved: ${why}` };
 });
-process.stdout.write(`${JSON.stringify(reply)}\n`);
+// The app's reader refuses half of a surrogate pair, which a script's name can hold.
+process.stdout.write(`${JSON.stringify(reply, (_, value) => (typeof value === 'string' ? value.toWellFormed() : value))}\n`);

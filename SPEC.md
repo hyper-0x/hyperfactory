@@ -249,6 +249,8 @@ GET /api/events also sends `data: {"paperclip": true}` when the status changes, 
 
 **Approve.** The question shows first, without scrolling, that the end of the change was not reached, that the change was cut and that package lists changed (long paths cut in the middle). A long question scrolls, also by keyboard. Without the loaded run, its diff and the state there is no approving: the question says so and offers to load again. Changed files with an empty diff are warned about on the page and in the question. A diff drawn behind a question does not count as seen.
 
+**Text in answers.** Every string the service sends is whole text: half of a surrogate pair is sent as U+FFFD. What is saved and what git gets are not changed.
+
 **Diffs and logs.** A column left of the text is the app's own: the sign of a diff line, and a mark beside every further row of a wrapped or split line. Copying gives the text as it was.
 
 **Keys.** Esc closes every question. Cmd+W (asks as quitting does), Cmd+M, Cmd+H, Cmd+Opt+H, Cmd+comma; a Window menu; smallest window 800x560; the title bar follows a chosen theme.

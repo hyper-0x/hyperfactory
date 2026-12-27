@@ -157,9 +157,9 @@ export function createServer({ engine, store, config, connections, paperclip, we
   function events(req: http.IncomingMessage, res: http.ServerResponse): void {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
     res.write(': connected\n\n');
-    const unsubscribe = engine.subscribe((runId) => res.write(`data: ${JSON.stringify({ runId })}\n\n`));
-    const unwatch = connections.subscribe(() => res.write(`data: ${JSON.stringify({ connections: true })}\n\n`));
-    const unfollow = paperclip.subscribe(() => res.write(`data: ${JSON.stringify({ paperclip: true })}\n\n`));
+    const unsubscribe = engine.subscribe((runId) => res.write(`data: ${json({ runId })}\n\n`));
+    const unwatch = connections.subscribe(() => res.write(`data: ${json({ connections: true })}\n\n`));
+    const unfollow = paperclip.subscribe(() => res.write(`data: ${json({ paperclip: true })}\n\n`));
     res.on('close', () => {
       unsubscribe();
       unwatch();
@@ -204,9 +204,16 @@ export function createServer({ engine, store, config, connections, paperclip, we
   });
 }
 
+/**
+ * JSON as it leaves the service. Half of a surrogate pair (an agent's text, or a log cut in the
+ * middle of a character) is no text and a reader may refuse the whole reply: it becomes U+FFFD.
+ * What is saved, compared or given to git is not touched.
+ */
+const json = (body: unknown) => JSON.stringify(body, (_, value) => (typeof value === 'string' ? value.toWellFormed() : value));
+
 function send(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(JSON.stringify(body));
+  res.end(json(body));
 }
 
 function readJson(req: http.IncomingMessage, limit = BODY_LIMIT): Promise<unknown> {
