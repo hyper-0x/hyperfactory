@@ -2,7 +2,8 @@
 //!
 //! `gallery [--theme ID] [--page N] [--dialog] [--shot FILE [--tab N]]`: the
 //! flags put it in a given state. `--shot` (with `--features shots`) saves the
-//! window as a PNG and quits; `--tab` first presses Tab N times.
+//! window as a PNG and quits without showing it; `--tab` first presses Tab N
+//! times.
 
 use factory_ui::{
     Assets, Badge, Button, ButtonKind, Card, CodeBlock, ControlSize, Dialog, DiffView, EmptyState,
@@ -339,7 +340,11 @@ fn main() {
             }
         })
         .detach();
+        // A picture is drawn by the app itself: its window stays off the screen.
+        let hidden = cfg!(feature = "shots") && flag(&args, "--shot").is_some();
         let options = WindowOptions {
+            show: !hidden,
+            focus: !hidden,
             window_bounds: Some(WindowBounds::centered(size(tokens::layout::READING + tokens::layout::SIDEBAR, tokens::layout::READING), cx)),
             titlebar: Some(TitlebarOptions { title: Some(brand::SHORT_NAME.into()), ..Default::default() }),
             ..Default::default()
@@ -377,6 +382,8 @@ fn main() {
             factory_ui::window_root(view, window, cx)
         })
         .expect("cannot open the window");
-        cx.activate(true);
+        if !hidden {
+            cx.activate(true);
+        }
     });
 }
