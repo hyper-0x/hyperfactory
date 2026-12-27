@@ -106,8 +106,8 @@ printf 'Source: hyperfactory\n\nPackage: hyperfactory\nArchitecture: any\n' > "$
 LINKED=$(cd "$WORK/shlibs" && dpkg-shlibdeps -O "$LIB/hyperfactory" "$LIB/node/bin/node" | sed -n 's/^shlibs:Depends=//p')
 [ -n "$LINKED" ] || { echo "linux.sh: no libraries found" >&2; exit 1; }
 # What is not linked. git: src/engine/git.ts (2.40); bubblewrap, setpriv, prlimit, nice: src/engine/sandbox-linux.ts;
-# the AppArmor profile: postinst; secret-tool: keys; Vulkan and Wayland: loaded by the window while it runs.
-NEEDED="bubblewrap, util-linux, coreutils, git (>= 1:2.40), apparmor-profiles, libsecret-tools, libvulkan1, mesa-vulkan-drivers | vulkan-icd, libwayland-client0"
+# the AppArmor profile: postinst; secret-tool: keys; Vulkan, EGL and Wayland: loaded by the window while it runs.
+NEEDED="bubblewrap, util-linux, coreutils, git (>= 1:2.40), apparmor-profiles, libsecret-tools, libvulkan1, mesa-vulkan-drivers | vulkan-icd, libegl1, libwayland-client0, libwayland-egl1"
 cat > "$PKG/DEBIAN/control" <<CONTROL
 Package: hyperfactory
 Version: $VERSION

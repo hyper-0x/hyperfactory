@@ -15,6 +15,7 @@ ok() { echo "check-linux: ok: $*"; }
 apt() { apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 -q -y "$@" > "$S/apt.log" 2>&1 || { tail -30 "$S/apt.log" >&2; fail "apt-get $*"; }; }
 
 install -d -m 755 "$S" "$S/fake"
+cd "$S" # the ordinary user cannot be in root's folder
 . /etc/os-release
 echo "check-linux: on $PRETTY_NAME, kernel $(uname -r), $(dpkg --print-architecture)"
 restricted=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo none)
@@ -49,7 +50,7 @@ for so in $(grep -aoE 'lib[A-Za-z0-9_+-]+\.so\.[0-9]+' "$LIB/hyperfactory" | sor
   if [ -z "$path" ]; then echo "check-linux: loaded if there: $so is not installed"; continue; fi
   owner=$({ dpkg -S "$(readlink -f "$path")" 2>/dev/null || dpkg -S "*/$so"; } | head -1 | cut -d: -f1)
   if grep -qx "$owner" <<< "$closure"; then echo "check-linux: loaded if there: $so from $owner, a dependency"
-  else echo "check-linux: loaded if there: $so from $owner, NOT among the dependencies"; fi
+  else fail "the window loads $so from $owner, which is not among the dependencies"; fi
 done
 
 OURS=("$LIB/hyperfactory" "$LIB/service" "$LIB/licenses" "$LIB/source-commit" /usr/share/doc/hyperfactory /usr/share/applications/*hyperfactory*.desktop)
@@ -106,7 +107,11 @@ as DISPLAY=$DISPLAY XDG_RUNTIME_DIR="$S/runtime" FACTORY_CONFIG="$H/work/factory
 APP=$!
 seen() { wmctrl -l 2>/dev/null | grep -q Hyperfactory && pgrep -u checker -f "^$LIB/node/bin/node .*src/main.ts" > /dev/null; }
 for _ in $(seq 120); do seen && break; kill -0 $APP 2>/dev/null || break; sleep 0.5; done
-seen || { cat "$S/window.log" >&2; left >&2; fail "the window did not open with its service"; }
+seen || {
+  import -window root "$S/window.png" || true
+  { cat "$S/window.log" "$S/openbox.log" "$S/xvfb.log"; wmctrl -l || true; xwininfo -root -tree || true; left; } >&2
+  fail "the window did not open with its service"
+}
 sleep 8
 import -window root "$S/window.png"
 [ "$(convert "$S/window.png" -format %k info:)" -gt 16 ] || fail "the screenshot shows nothing"
@@ -134,7 +139,10 @@ snapshot() {
   find /etc /usr /opt /srv/check/fake /var/cache/apparmor -xdev \( -name '*.cache' -o -name ld.so.cache \) -prune -o -print 2>/dev/null | sort
   profiles
 }
-userfiles() { find "$H/work" "$H/app data" -type f -exec sha256sum {} + 2>/dev/null | sort -k2; }
+# Where the window keeps the person's settings and projects, beside what the runs above left in the home.
+as mkdir -p "$H/.config/dev.hyperox.hyperfactory"
+as sh -c 'echo "{}" > "$HOME/.config/dev.hyperox.hyperfactory/settings.json"'
+userfiles() { find "$H" -type f -exec sha256sum {} + | sort -k2; }
 userfiles > "$S/user-before"
 apt purge hyperfactory
 for f in $files; do
