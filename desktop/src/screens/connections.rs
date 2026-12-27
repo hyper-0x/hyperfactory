@@ -2,7 +2,7 @@
 
 use factory_client::{Connections, PaperclipInstall, PaperclipState, SignIn, ToolId, ToolStatus};
 use factory_ui::{
-    Button, ButtonKind, Card, ErrorNote, KeyValue, PageHeader, Spinner, Status, StatusBadge, Tabs,
+    Block, Button, ButtonKind, ErrorNote, KeyValue, PanelHead, Spinner, StatePill, Status, Tabs,
     TextInput, brand, h_flex, theme, tokens, tokens::Type as _, v_flex,
 };
 use gpui::{
@@ -21,7 +21,7 @@ impl App {
         if let Some(blocked) = self.without_service("Connections", cx) {
             return blocked;
         }
-        let header = PageHeader::new("Connections");
+        let header = PanelHead::new("Connections");
         let all = match &self.connections {
             None => return loading(header, "Looking for tools"),
             Some(Err(error)) => {
@@ -52,7 +52,7 @@ impl App {
         let id = tool.id;
         let selected = all.selected.as_ref().filter(|s| s.tool == id);
         let demo = id == ToolId::Demo;
-        let mut card = Card::new().title(tool.name.clone());
+        let mut card = Block::new().title(tool.name.clone());
         if let Some(selected) = selected {
             let how = match (selected.provider, demo) {
                 (_, true) => "In use".to_owned(),
@@ -63,7 +63,7 @@ impl App {
                 Some(model) => format!("{how}, model {model}"),
                 None => how,
             };
-            card = card.child(h_flex().child(StatusBadge::new(Status::Done, how)));
+            card = card.child(h_flex().child(StatePill::new(Status::Done, how)));
         }
         if !demo {
             card = card.child(
@@ -103,7 +103,11 @@ impl App {
         }
 
         let mut actions = h_flex().flex_wrap().gap(tokens::space::S);
-        if let Some(install) = tool.install.as_ref().filter(|install| install.offered || tool.path.is_none()) {
+        if let Some(install) = tool
+            .install
+            .as_ref()
+            .filter(|install| install.offered || tool.path.is_none())
+        {
             if install.running {
                 card = card.child(
                     h_flex()
@@ -201,7 +205,7 @@ impl App {
                 .child("Paperclip is not installed, so it cannot be used yet.")
                 .into_any_element();
         }
-        let mut card = Card::new()
+        let mut card = Block::new()
             .title("Paperclip")
             .child(div().child(
                 format!("Assign a task to {} in Paperclip and it becomes a run here. Only you can approve it, here.", brand::SHORT_NAME),
@@ -228,7 +232,7 @@ impl App {
             return self.paperclip_install(card, install, cx);
         }
         let (badge, word) = model::paperclip_word(status.state);
-        let mut card = card.child(h_flex().child(StatusBadge::new(badge, word)));
+        let mut card = card.child(h_flex().child(StatePill::new(badge, word)));
         if let Some(version) = &status.version {
             card = card.child(KeyValue::new("Version", version.clone()));
         }
@@ -281,7 +285,7 @@ impl App {
     /// The Paperclip card while Paperclip is not installed.
     fn paperclip_install(
         &self,
-        card: Card,
+        card: Block,
         install: &PaperclipInstall,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -316,7 +320,7 @@ impl App {
             None => {
                 let (badge, word) = model::paperclip_word(PaperclipState::Missing);
                 (
-                    card.child(h_flex().child(StatusBadge::new(badge, word))),
+                    card.child(h_flex().child(StatePill::new(badge, word))),
                     "Install…",
                 )
             }
@@ -398,7 +402,7 @@ impl App {
                     ),
             )
         });
-        Card::new()
+        Block::new()
             .title("API keys")
             .child("Keys are kept in this computer's key store.")
             .children(rows.collect::<Vec<_>>())

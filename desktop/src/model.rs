@@ -646,10 +646,10 @@ pub fn exit(code: Option<i64>) -> String {
 /// Why a run needs attention, without the config file's names.
 pub fn reason(why: &str) -> String {
     match why.strip_prefix("Attempt limit reached (maxAttempts ") {
-        Some(rest) => format!(
-            "No attempts left ({} attempts were allowed)",
-            rest.trim_end_matches(')')
-        ),
+        Some(rest) => match rest.trim_end_matches(')') {
+            "1" => "No attempts left (1 attempt was allowed)".to_owned(),
+            most => format!("No attempts left ({most} attempts were allowed)"),
+        },
         None => why.to_owned(),
     }
 }
@@ -883,6 +883,10 @@ mod tests {
         assert_eq!(
             reason("Attempt limit reached (maxAttempts 3)"),
             "No attempts left (3 attempts were allowed)"
+        );
+        assert_eq!(
+            reason("Attempt limit reached (maxAttempts 1)"),
+            "No attempts left (1 attempt was allowed)"
         );
         assert_eq!(
             reason("interrupted by a restart"),

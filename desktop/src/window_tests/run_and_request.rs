@@ -785,3 +785,32 @@ fn a_request_cut_off_on_its_way_may_have_been_accepted(cx: &mut TestAppContext) 
         assert_eq!(told(&app, cx).contains("may have been"), maybe);
     }
 }
+
+/// Where there is room, the request is in the middle of its panel and the
+/// bar's buttons stand beside short facts; long facts keep them after.
+#[gpui::test]
+fn a_wide_window_centres_the_request_and_puts_buttons_beside_short_facts(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    cx.simulate_resize(size(Pixels::from(1400.), Pixels::from(1000.)));
+    settle(cx);
+    let box_ = cx.debug_bounds("request").expect("the request");
+    let off = box_.center().y - Pixels::from(500.);
+    assert!(off.abs() < Pixels::from(2.), "{box_:?}");
+    // One failed check, named: little enough to stand beside the buttons.
+    let made = Made::default();
+    let mut short = detail(&made);
+    short.events.retain(|e| e.seq == 1);
+    app.update(cx, |app, cx| {
+        app.go(Screen::Run("r".into()), cx);
+        app.show_detail(Ok((short, String::new())));
+        cx.notify();
+    });
+    settle(cx);
+    let beside = |cx: &mut VisualTestContext| {
+        let button = cx.debug_bounds("approve").expect("approve");
+        button.top() < cx.debug_bounds("decision-fact-0").expect("a fact").bottom()
+    };
+    assert!(beside(cx));
+    show(&app, cx, &made, SHORT);
+    assert!(!beside(cx), "five facts");
+}

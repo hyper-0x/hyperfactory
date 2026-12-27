@@ -167,7 +167,7 @@ fn scroll_keys(box_: ScrollHandle) -> impl Fn(&KeyDownEvent, &mut Window, &mut A
     }
 }
 
-/// Up to this many letters of good news, the buttons may stand beside it.
+/// Up to this many letters of facts, the buttons may stand beside them.
 const BESIDE: usize = 120;
 
 /// The one place a run stops for a person: the question, the exact commit and
@@ -246,11 +246,11 @@ impl DecisionBar {
         self
     }
 
-    /// Whether the buttons may stand beside the facts: only where all is well
-    /// and short, so that nothing is left to be passed on the way to them.
+    /// Whether the buttons may stand beside the facts: only where these are
+    /// short enough to be seen whole, so that nothing is left to be passed on
+    /// the way to the buttons.
     fn beside(&self) -> bool {
-        self.facts.iter().all(|(s, _)| *s == Some(Status::Done))
-            && self.facts.iter().map(|(_, t)| t.len()).sum::<usize>() <= BESIDE
+        self.facts.iter().map(|(_, t)| t.len()).sum::<usize>() <= BESIDE
     }
 }
 
@@ -337,7 +337,7 @@ impl RenderOnce for DecisionBar {
             .debug_selector(|| "decision".into())
             .on_key_down(scroll_keys(scroll.clone()))
             .w_full()
-            // Good news alone is as tall as it is.
+            // Short facts are as tall as they are.
             .when(!beside, |bar| bar.min_h(tokens::layout::BAR_MIN))
             .max_h(window.viewport_size().height * tokens::layout::BAR_SHARE)
             .gap(tokens::space::XXS)

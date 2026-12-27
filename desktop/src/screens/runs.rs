@@ -1,10 +1,10 @@
 //! The run list at the left, and the request screen.
 
 use factory_ui::{
-    Button, ButtonKind, Chip, ControlSize, ErrorNote, GroupHeading, IconName, ListRow, PageHeader,
-    RunRow, Spinner, StageTrack, Status, TextArea, brand, h_flex, theme,
+    Button, ButtonKind, Chip, ControlSize, ErrorNote, GroupHeading, IconName, ListRow, PanelHead,
+    RunRow, ScrollArea, Spinner, StageTrack, Status, TextArea, brand, h_flex, theme,
     tokens::{self, Type as _},
-    v_flex,
+    v_flex, visible_line,
 };
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -177,7 +177,7 @@ impl App {
         }
         let me = cx.entity();
         let c = theme::colors(cx);
-        let header = PageHeader::new("New request");
+        let header = PanelHead::new("New request");
         let state = match &self.state {
             None => return loading(header, "Loading runs"),
             Some(Err(error)) => {
@@ -185,21 +185,13 @@ impl App {
             }
             Some(Ok(state)) => state,
         };
-        // One line: a path as long as it likes must not push the page away.
-        let header = header
-            .note(format!(
-                "{} · branch {}",
-                state.config.repo_path, state.config.base_branch
-            ))
-            .one_line();
-
-        let mut body = Vec::new();
+        let mut notes = Vec::new();
         if let Some(error) = self.failures.get(&self.screen) {
-            body.push(ErrorNote::new(error.to_owned()).into_any_element());
+            notes.push(ErrorNote::new(error.to_owned()).into_any_element());
         }
         if self.no_tool() {
             // Why queued runs wait is the same thing: one note.
-            body.push(
+            notes.push(
                 ErrorNote::new("No tool is chosen, so nothing can be built. Choose one first.")
                     .action(
                         Button::new("to-connections", "Open Connections")
@@ -209,7 +201,7 @@ impl App {
             );
         }
         if let Some(why) = model::waiting(state).filter(|_| !self.no_tool()) {
-            body.push(ErrorNote::new(why.to_owned()).into_any_element());
+            notes.push(ErrorNote::new(why.to_owned()).into_any_element());
         }
 
         let typed = self.request_text.read(cx).value();
@@ -235,63 +227,76 @@ impl App {
                 track.stage(name, Status::Idle, "not yet")
             });
         let submit = me.clone();
-        body.push(
-            v_flex()
-                .flex_none()
-                .w_full()
-                .max_w(tokens::layout::READING)
-                .gap(tokens::space::M)
-                .child(
-                    TextArea::new("What should change?", &self.request_text)
-                        .large()
-                        .on_submit(move |_, cx| submit.update(cx, |app, cx| app.send(cx))),
-                )
-                .children(problem.map(|why| {
+        // One line: a folder's name is as long as it likes.
+        let question = format!(
+            "What should change in {}?",
+            visible_line(&folder_name(&state.config.repo_path))
+        );
+        let send = div().debug_selector(|| "send".into()).child(
+            Button::new("send", "Start")
+                .kind(ButtonKind::Primary)
+                .busy(self.sending)
+                .on_click(on(&me, |app, _, cx| app.send(cx))),
+        );
+        // In the middle of the panel; where it does not fit it starts at the
+        // top and scrolls.
+        let column = v_flex()
+            .debug_selector(|| "request".into())
+            .flex_none()
+            .w_full()
+            .max_w(tokens::layout::READING)
+            .mx_auto()
+            .my_auto()
+            .gap(tokens::space::M)
+            .children(notes)
+            .child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .truncate()
+                    .title()
+                    .child(question),
+            )
+            .child(
+                TextArea::new("What should change?", &self.request_text)
+                    .large()
+                    .on_submit(move |_, cx| submit.update(cx, |app, cx| app.send(cx))),
+            )
+            .children(problem.map(|why| {
+                div()
+                    .debug_selector(|| "request-problem".into())
+                    .text_color(c.blocked)
+                    .child(why)
+            }))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(tokens::space::S)
+                    .children(chips.into_iter().flatten().map(Chip::new))
+                    .child(div().ml_auto().child(send)),
+            )
+            .child(
+                div()
+                    .small()
+                    .text_center()
+                    .text_color(c.muted)
+                    .child("The first line is the title. Cmd+Enter starts."),
+            )
+            .child(h_flex().justify_center().child(track))
+            .when(state.runs.is_empty(), |column| {
+                column.child(
                     div()
-                        .debug_selector(|| "request-problem".into())
-                        .text_color(c.blocked)
-                        .child(why)
-                }))
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap(tokens::space::S)
-                        .children(chips.into_iter().flatten().map(Chip::new))
-                        .child(div().ml_auto().child(track)),
-                )
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .justify_between()
-                        .gap(tokens::space::M)
+                        .debug_selector(|| "what-next".into())
+                        .text_center()
+                        .text_color(c.muted)
                         .child(
-                            div()
-                                .small()
-                                .text_color(c.muted)
-                                .child("The first line is the title. Cmd+Enter starts."),
-                        )
-                        .child(
-                            div().debug_selector(|| "send".into()).child(
-                                Button::new("send", "Start")
-                                    .kind(ButtonKind::Primary)
-                                    .busy(self.sending)
-                                    .on_click(on(&me, |app, _, cx| app.send(cx))),
-                            ),
+                            "When you start it, the tool builds the change, the checks and \
+                                 a review run, and nothing is published until you approve it.",
                         ),
                 )
-                .when(state.runs.is_empty(), |column| {
-                    column.child(
-                        div()
-                            .debug_selector(|| "what-next".into())
-                            .text_color(c.muted)
-                            .child(
-                                "When you start it, the tool builds the change, the checks and \
-                                 a review run, and nothing is published until you approve it.",
-                            ),
-                    )
-                })
-                .into_any_element(),
-        );
-        page("runs", header, body)
+            });
+        ScrollArea::new("runs")
+            .children([column])
+            .into_any_element()
     }
 }

@@ -8,7 +8,7 @@ mod runs;
 mod settings;
 
 use factory_ui::{
-    Button, ButtonKind, EmptyState, ErrorNote, IconName, PageHeader, Panel, ScrollArea, Shell,
+    Button, ButtonKind, EmptyState, ErrorNote, IconName, Panel, PanelHead, ScrollArea, Shell,
     Spinner, brand, h_flex,
     theme::{self},
     tokens::{self, Type as _, layout::Place},
@@ -34,7 +34,7 @@ fn on(
 }
 
 /// A header above a scrolling column.
-fn page(id: impl Into<gpui::ElementId>, header: PageHeader, body: Vec<AnyElement>) -> AnyElement {
+fn page(id: impl Into<gpui::ElementId>, header: PanelHead, body: Vec<AnyElement>) -> AnyElement {
     v_flex()
         .size_full()
         .child(header)
@@ -54,7 +54,7 @@ fn failed(app: &Entity<App>, why: &str) -> AnyElement {
 }
 
 /// A header above one thing in the middle.
-fn whole(header: PageHeader, body: impl IntoElement) -> AnyElement {
+fn whole(header: PanelHead, body: impl IntoElement) -> AnyElement {
     v_flex()
         .size_full()
         .child(header)
@@ -62,7 +62,7 @@ fn whole(header: PageHeader, body: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
-fn loading(header: PageHeader, what: &'static str) -> AnyElement {
+fn loading(header: PanelHead, what: &'static str) -> AnyElement {
     whole(
         header,
         h_flex()
@@ -90,7 +90,7 @@ impl App {
         if self.as_up {
             return None;
         }
-        let header = PageHeader::new(title);
+        let header = PanelHead::new(title);
         match &self.link {
             Link::Up(_) => None,
             Link::NoProject | Link::Gone(_) => Some(self.without_project(header, cx)),

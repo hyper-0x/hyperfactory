@@ -1,7 +1,7 @@
 //! The theme, and what this program is made of.
 
 use factory_ui::{
-    Button, Card, CodeBlock, ErrorNote, IconName, KeyValue, ListRow, PageHeader, Switch, brand,
+    Block, Button, CodeBlock, ErrorNote, IconName, KeyValue, ListRow, PanelHead, Switch, brand,
     h_flex, theme::Appearance, tokens, v_flex,
 };
 use gpui::{AnyElement, Context, IntoElement, ParentElement as _, SharedString, Styled as _};
@@ -63,7 +63,7 @@ impl App {
                     row
                 }
             });
-        Card::new()
+        Block::new()
             .title(title)
             .child(v_flex().gap(tokens::space::XXS).children(rows))
             .into_any_element()
@@ -71,7 +71,7 @@ impl App {
 
     pub(super) fn settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity();
-        let mut about = Card::new()
+        let mut about = Block::new()
             .title("About")
             .child(KeyValue::new("Name", brand::NAME))
             .child(KeyValue::new("Version", env!("CARGO_PKG_VERSION")));
@@ -93,7 +93,7 @@ impl App {
             self.project_cards(cx)
         };
         body.extend([
-            Card::new()
+            Block::new()
                 .title("Appearance")
                 .child(Switch::new(
                     "follow",
@@ -121,19 +121,19 @@ impl App {
         } else {
             body.push(self.themes(Slot::Fixed, "Theme", cx));
         }
-        page("settings", PageHeader::new("Settings"), body)
+        page("settings", PanelHead::new("Settings"), body)
     }
 
     pub(super) fn licences(&self, cx: &mut Context<Self>) -> AnyElement {
         let back = Button::icon_only("back", IconName::Back, "Back to settings")
             .on_click(on(&cx.entity(), |app, _, cx| app.go(Screen::Settings, cx)));
-        let header = PageHeader::new("Licences")
+        let header = PanelHead::new("Licences")
             .note("Code and assets taken from other projects")
             .back(back);
         // An app bundle carries the full notices.
         if !self.notices.is_empty() {
             let cards = self.notices.iter().map(|(file, text)| {
-                Card::new()
+                Block::new()
                     .title(file.clone())
                     .child(CodeBlock::new(
                         SharedString::from(format!("notice-{file}")),
@@ -145,7 +145,7 @@ impl App {
         }
         let rows = model::licences(include_str!("../../../THIRD_PARTY.md"));
         let cards = rows.into_iter().map(|[file, from, licence, changed]| {
-            Card::new()
+            Block::new()
                 .child(KeyValue::new("Files", file))
                 .child(KeyValue::new("From", from))
                 .child(KeyValue::new("Licence", licence))

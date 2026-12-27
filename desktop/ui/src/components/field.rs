@@ -104,7 +104,8 @@ impl TextArea {
         }
     }
 
-    /// The box a request is typed in: higher, and rounded as a panel is.
+    /// The box a request is typed in: higher, rounded as a panel is, and
+    /// without its label, as the question above it says the same.
     pub fn large(mut self) -> Self {
         self.large = true;
         self
@@ -150,7 +151,12 @@ impl RenderOnce for TextArea {
                 state.update(cx, |state, cx| state.focus(window, cx))
             })
             .child(div().size_full().child(Textarea::new(&self.state)));
-        labelled(self.label, ringed(focused, field, cx))
+        let field = ringed(focused, field, cx);
+        if self.large {
+            field.into_any_element()
+        } else {
+            labelled(self.label, field).into_any_element()
+        }
     }
 }
 

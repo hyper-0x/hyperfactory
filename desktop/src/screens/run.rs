@@ -2,9 +2,9 @@
 
 use factory_client::{RunDetail, RunEvent, RunState, Severity};
 use factory_ui::{
-    Badge, Button, ButtonKind, Card, CodeBlock, DecisionBar, DiffView, ErrorNote, IconName,
-    KeyValue, PageHeader, RightToLeftTag, ScrollArea, StageTrack, StatePill, Status, StatusBadge,
-    Tabs, TimelineLine, h_flex, right_to_left, theme,
+    Block, Button, ButtonKind, Chip, CodeBlock, DecisionBar, DiffView, ErrorNote, IconName,
+    KeyValue, PanelHead, RightToLeftTag, ScrollArea, StageTrack, StatePill, Status, Tabs,
+    TimelineLine, h_flex, right_to_left, theme,
     tokens::{self, Type as _},
     v_flex, visible, visible_line,
 };
@@ -43,11 +43,11 @@ impl App {
         let back = Button::icon_only("back", IconName::Back, "Back to runs")
             .on_click(on(&me, |app, _, cx| app.go(Screen::Runs, cx)));
         let (detail, diff) = match &self.detail {
-            None => return loading(PageHeader::new("Run").back(back), "Loading the run"),
+            None => return loading(PanelHead::new("Run").back(back), "Loading the run"),
             Some(Err(error)) => {
                 return page(
                     "run-error",
-                    PageHeader::new("Run").back(back),
+                    PanelHead::new("Run").back(back),
                     vec![failed(&me, error)],
                 );
             }
@@ -293,7 +293,7 @@ impl App {
             };
             let name = branch.clone();
             body.push(
-                Card::new()
+                Block::new()
                     .title("Published")
                     .child(
                         h_flex()
@@ -309,15 +309,16 @@ impl App {
                     .into_any_element(),
             );
         }
-        let mut about = Card::new()
-            .child(h_flex().flex_wrap().gap(tokens::space::S).children(
-                model::stages(detail).map(|(name, status, word)| {
-                    StatusBadge::new(status, format!("{name}: {word}"))
-                }),
-            ))
-            .child(KeyValue::new("Title", run.title.clone()))
-            .child(KeyValue::new("Run id", run.id.clone()).mono())
-            .child(KeyValue::new("Updated", model::when(&run.updated_at)));
+        let mut about =
+            Block::new()
+                .child(h_flex().flex_wrap().gap(tokens::space::S).children(
+                    model::stages(detail).map(|(name, status, word)| {
+                        StatePill::new(status, format!("{name}: {word}"))
+                    }),
+                ))
+                .child(KeyValue::new("Title", run.title.clone()))
+                .child(KeyValue::new("Run id", run.id.clone()).mono())
+                .child(KeyValue::new("Updated", model::when(&run.updated_at)));
         if let Some(label) = model::from_paperclip(run) {
             about = about.child(KeyValue::new("From Paperclip", visible_line(label)));
         }
@@ -358,7 +359,7 @@ impl App {
                 .child(
                     h_flex()
                         .gap(tokens::space::S)
-                        .child(StatusBadge::new(
+                        .child(StatePill::new(
                             if passed {
                                 Status::Done
                             } else {
@@ -395,7 +396,7 @@ impl App {
                 })
         });
         Some(
-            Card::new()
+            Block::new()
                 .title("Checks")
                 .children(rows.collect::<Vec<_>>())
                 .into_any_element(),
@@ -408,7 +409,7 @@ fn review(detail: &RunDetail, cx: &mut Context<App>) -> AnyElement {
         return nothing("No review yet.", cx);
     };
     let c = theme::colors(cx);
-    let card = Card::new().title("Review");
+    let card = Block::new().title("Review");
     let card = match review {
         None => card.child("The reviewer's answer could not be read."),
         Some(review) => {
@@ -425,7 +426,7 @@ fn review(detail: &RunDetail, cx: &mut Context<App>) -> AnyElement {
                     h_flex()
                         .items_start()
                         .gap(tokens::space::S)
-                        .child(Badge::new(kind))
+                        .child(Chip::new(kind))
                         .children(
                             finding
                                 .file
@@ -470,7 +471,7 @@ fn changes(detail: &RunDetail, diff: &str, app: &Entity<App>, cx: &mut Context<A
             }),
         ));
     }
-    let mut block = Card::new().title("Changes").flush().child(about);
+    let mut block = Block::new().title("Changes").flush().child(about);
     if !diff.is_empty() {
         // Its own state, scroll position included, for each attempt's commit.
         let (run, attempt) = (&detail.run.id, detail.run.attempt);
@@ -504,7 +505,7 @@ fn agents(detail: &RunDetail) -> Option<AnyElement> {
         })
         .collect();
     (!rows.is_empty()).then(|| {
-        Card::new()
+        Block::new()
             .title("Agents")
             .children(rows)
             .into_any_element()
@@ -517,7 +518,7 @@ fn events(detail: &RunDetail, cx: &mut Context<App>) -> AnyElement {
         return nothing("Nothing has happened yet.", cx);
     }
     let last = accepted.len() - 1;
-    Card::new()
+    Block::new()
         .title("Events")
         .child(
             v_flex()

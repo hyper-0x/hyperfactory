@@ -2,7 +2,7 @@
 //! under Settings.
 
 use factory_ui::{
-    Button, ButtonKind, Card, ErrorNote, IconName, KeyValue, ListRow, Logo, PageHeader, ScrollArea,
+    Block, Button, ButtonKind, ErrorNote, IconName, KeyValue, ListRow, Logo, PanelHead, ScrollArea,
     Spinner, TextArea, TextInput, h_flex, theme, tokens, tokens::Type as _, v_flex, visible_line,
 };
 use gpui::{
@@ -90,7 +90,7 @@ impl App {
         let others = self.other_projects(cx);
         if !others.is_empty() {
             column = column.child(
-                Card::new()
+                Block::new()
                     .title("Your projects")
                     .child(v_flex().gap(tokens::space::XXS).children(others)),
             );
@@ -121,7 +121,7 @@ impl App {
         };
         let hint = |text: &'static str| div().small().text_color(c.muted).child(text);
 
-        let mut branch = Card::new()
+        let mut branch = Block::new()
             .title("Base branch")
             .child(hint("Changes start from this branch."));
         if form.choosing {
@@ -225,7 +225,7 @@ impl App {
                     shown.absolute().inset_0()
                 }))
         });
-        let checks = Card::new()
+        let checks = Block::new()
             .title("Checks")
             .child(hint(
                 "Commands that must succeed before you are asked to approve a change. \
@@ -240,14 +240,14 @@ impl App {
                 ),
             );
 
-        let folders = Card::new()
+        let folders = Block::new()
             .title("Folders the checks need")
             .child(hint(
                 "Copied for the checks, never part of the change. Usually the installed packages.",
             ))
             .child(TextArea::new("One per line", &self.folders));
 
-        let protected = Card::new()
+        let protected = Block::new()
             .title("Protected files (optional)")
             .child(hint("A change that touches these is not accepted."))
             .child(TextArea::new("Files and folders", &self.protected));
@@ -257,7 +257,7 @@ impl App {
             body.push(ErrorNote::new(note.clone()).into_any_element());
         }
         if let Some(advice) = &form.advice {
-            body.push(Card::new().child(advice.clone()).into_any_element());
+            body.push(Block::new().child(advice.clone()).into_any_element());
         }
         body.push(branch.into_any_element());
         body.push(checks.into_any_element());
@@ -303,7 +303,7 @@ impl App {
                             .on_click(on(&me, |app, _, cx| app.switch_or_ask(Then::Save, cx))),
                     ),
             );
-        let header = PageHeader::new("Set up the project").note(form.folder.clone());
+        let header = PanelHead::new("Set up the project").note(form.folder.clone());
         v_flex()
             .size_full()
             .child(header)
@@ -314,7 +314,7 @@ impl App {
 
     /// Settings: the open project, another one, and its checks.
     pub(super) fn project_cards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut current = Card::new().title("Project");
+        let mut current = Block::new().title("Project");
         if let Some(p) = &self.project {
             current = current.child(KeyValue::new("Folder", p.folder.clone()).mono());
             if let Some(Ok(state)) = &self.state {
@@ -338,7 +338,7 @@ impl App {
             current = current.child("No project is open.");
         }
         let others = self.other_projects(cx);
-        let mut another = Card::new().title("Open another project");
+        let mut another = Block::new().title("Open another project");
         if !others.is_empty() {
             another = another.child(v_flex().gap(tokens::space::XXS).children(others));
         }
@@ -350,7 +350,7 @@ impl App {
     }
 
     /// No service because no project is open.
-    pub(super) fn without_project(&self, header: PageHeader, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn without_project(&self, header: PanelHead, cx: &mut Context<Self>) -> AnyElement {
         let open = Button::new("to-start", "Choose a project folder")
             .on_click(on(&cx.entity(), |app, _, cx| app.go(Screen::Runs, cx)));
         page(

@@ -170,111 +170,20 @@ impl RenderOnce for Logo {
     }
 }
 
-/// The left column: the logo above its entries.
-#[derive(IntoElement, Default)]
-pub struct Sidebar {
-    entries: Vec<AnyElement>,
-}
-
-impl Sidebar {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// An entry; `current` marks where the person is.
-    pub fn entry(
-        mut self,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        icon: IconName,
-        current: bool,
-        on_click: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.entries.push(
-            SidebarEntry {
-                id: id.into(),
-                label: label.into(),
-                icon,
-                current,
-                on_click: Box::new(on_click),
-            }
-            .into_any_element(),
-        );
-        self
-    }
-}
-
-impl RenderOnce for Sidebar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = theme::colors(cx);
-        v_flex()
-            .flex_none()
-            .w(tokens::layout::SIDEBAR)
-            .h_full()
-            .p(tokens::space::M)
-            .gap(tokens::space::XS)
-            .bg(c.chrome)
-            .border_r_1()
-            .border_color(c.border)
-            .child(div().px(tokens::space::S).pb(tokens::space::M).child(Logo))
-            .children(self.entries)
-    }
-}
-
-type Click = Box<dyn Fn(&mut Window, &mut App)>;
-
+/// The head of a panel: a title, a line under it, and its actions.
 #[derive(IntoElement)]
-struct SidebarEntry {
-    id: ElementId,
-    label: SharedString,
-    icon: IconName,
-    current: bool,
-    on_click: Click,
-}
-
-impl RenderOnce for SidebarEntry {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = theme::colors(cx);
-        let on_click = self.on_click;
-        gpui_base::Button::new(self.id)
-            .selected(self.current)
-            .on_click(move |_, window, cx| on_click(window, cx))
-            .flex()
-            .justify_start()
-            .gap(tokens::space::S)
-            .px(tokens::space::S)
-            .h(tokens::control::L)
-            .rounded(tokens::radius::M)
-            .border_2()
-            .border_color(gpui::transparent_black())
-            .body()
-            .cursor_pointer()
-            .hover(|s| s.bg(c.hover))
-            .when(self.current, |s| {
-                s.bg(c.selected).font_weight(gpui::FontWeight::SEMIBOLD)
-            })
-            .focus_visible(|s| s.border_color(c.ring))
-            .child(Icon::new(self.icon).color(if self.current { c.foreground } else { c.muted }))
-            .child(self.label)
-    }
-}
-
-/// A screen's title, a line under it, and its actions.
-#[derive(IntoElement)]
-pub struct PageHeader {
+pub struct PanelHead {
     title: SharedString,
     note: Option<SharedString>,
-    one_line: bool,
     back: Option<AnyElement>,
     actions: Vec<AnyElement>,
 }
 
-impl PageHeader {
+impl PanelHead {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: crate::visible_line(&title.into()),
             note: None,
-            one_line: false,
             back: None,
             actions: Vec::new(),
         }
@@ -282,13 +191,6 @@ impl PageHeader {
 
     pub fn note(mut self, note: impl Into<SharedString>) -> Self {
         self.note = Some(crate::visible(&note.into()));
-        self
-    }
-
-    /// A note that ends in an ellipsis where it does not fit, for one whose
-    /// whole text is on the screen elsewhere.
-    pub fn one_line(mut self) -> Self {
-        self.one_line = true;
         self
     }
 
@@ -303,7 +205,7 @@ impl PageHeader {
     }
 }
 
-impl RenderOnce for PageHeader {
+impl RenderOnce for PanelHead {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = theme::colors(cx);
         h_flex()
@@ -313,10 +215,8 @@ impl RenderOnce for PageHeader {
             // Actions that would squeeze the title go under it.
             .flex_wrap()
             .gap(tokens::space::M)
-            .px(tokens::space::XL)
-            .py(tokens::space::L)
-            .border_b_1()
-            .border_color(c.border)
+            .px(tokens::space::L)
+            .pt(tokens::space::M)
             .children(self.back)
             .child(
                 v_flex()
@@ -325,8 +225,7 @@ impl RenderOnce for PageHeader {
                     .gap(tokens::space::XXS)
                     .child(div().title().child(self.title))
                     .when_some(self.note, |this, note| {
-                        let line = div().w_full().small().text_color(c.muted);
-                        this.child(line.when(self.one_line, |d| d.truncate()).child(note))
+                        this.child(div().w_full().small().text_color(c.muted).child(note))
                     }),
             )
             .child(
@@ -389,11 +288,11 @@ impl RenderOnce for ScrollArea {
 
 #[cfg(test)]
 mod tests {
-    use super::PageHeader;
+    use super::PanelHead;
 
     #[test]
     fn a_page_title_writes_out_hidden_characters() {
-        let header = PageHeader::new("a\u{202E}b\nc");
+        let header = PanelHead::new("a\u{202E}b\nc");
         assert_eq!(header.title.as_ref(), "a\\u{202E}b\\u{000A}c");
     }
 }

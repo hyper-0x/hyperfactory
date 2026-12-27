@@ -2,8 +2,8 @@
 
 use factory_client::{Options, PaperclipStatus, RunDetail, State};
 use factory_ui::{
-    Button, CodeBlock, DecisionBar, Dialog, PageHeader, Panel, ScrollArea, Shell, StatePill,
-    Status, Tabs, TextArea, TextareaState, tokens,
+    Button, CodeBlock, DecisionBar, Dialog, Panel, PanelHead, ScrollArea, Shell, StatePill, Status,
+    Tabs, TextArea, TextareaState, tokens,
     tokens::layout::{Place, width_of},
     v_flex, window_root,
 };
@@ -331,7 +331,7 @@ impl Render for Titled {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .child(PageHeader::new("Runs").action(Button::new("new", "New request")))
+            .child(PanelHead::new("Runs").action(Button::new("new", "New request")))
     }
 }
 

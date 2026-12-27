@@ -9,9 +9,9 @@
 
 use factory_ui::{
     Assets, Block, Button, ButtonKind, Chip, CodeBlock, ControlSize, DecisionBar, Dialog, DiffView,
-    EmptyState, ErrorNote, GroupHeading, IconName, InputState, KeyValue, ListRow, Logo, PageHeader,
-    Panel, RunRow, ScrollArea, Shell, Sidebar, Spinner, StageTrack, StatePill, Status, Switch,
-    Tabs, TextArea, TextInput, TextareaState, TimelineLine, brand, h_flex,
+    EmptyState, ErrorNote, GroupHeading, IconName, InputState, KeyValue, ListRow, Logo, Panel,
+    PanelHead, RunRow, ScrollArea, Shell, Spinner, StageTrack, StatePill, Status, Switch, Tabs,
+    TextArea, TextInput, TextareaState, TimelineLine, brand, h_flex,
     theme::{self, Library},
     tokens::{self, Type as _, layout::Place},
     v_flex,
@@ -512,7 +512,7 @@ impl Gallery {
                         )
                         .child(
                             ListRow::new("row-selected", "A selected row with a title far too long to fit on one line, so it is cut off with an ellipsis at the end")
-                                .note("The note under it is cut the same way when there is not enough room for all of it")
+                                .note("The note under it wraps where there is not enough room for all of it")
                                 .selected(true)
                                 .end(StatePill::new(Status::Done, "Published")),
                         ),
@@ -622,16 +622,24 @@ impl Render for Gallery {
                 .child(self.frame(cx))
                 .into_any_element();
         }
-        let mut sidebar = Sidebar::new();
-        for (i, (name, icon)) in PAGES.into_iter().enumerate() {
+        let pages = PAGES.into_iter().enumerate().map(|(i, (name, _))| {
             let me = me.clone();
-            sidebar = sidebar.entry(name, name, icon, i == self.page, move |_, cx| {
-                me.update(cx, |g, cx| {
-                    g.page = i;
-                    cx.notify();
+            ListRow::new(name, name)
+                .selected(i == self.page)
+                .on_click(move |_, cx| {
+                    me.update(cx, |g, cx| {
+                        g.page = i;
+                        cx.notify();
+                    })
                 })
-            });
-        }
+        });
+        let list = v_flex()
+            .flex_none()
+            .w(tokens::layout::GALLERY_LIST)
+            .p(tokens::space::M)
+            .gap(tokens::space::XS)
+            .child(Logo)
+            .children(pages);
         let body = match self.page {
             0 => self.controls(cx),
             1 => self.data(cx),
@@ -653,14 +661,14 @@ impl Render for Gallery {
             .text_color(c.foreground)
             .font_family(tokens::FONT_UI)
             .body()
-            .child(sidebar)
+            .child(list)
             .child(
                 v_flex()
                     .flex_1()
                     .h_full()
                     .min_w_0()
                     .child(
-                        PageHeader::new(PAGES[self.page].0)
+                        PanelHead::new(PAGES[self.page].0)
                             .note(format!("Theme: {theme_name}"))
                             .action(
                                 Button::new("header-action", "New request")
@@ -713,7 +721,7 @@ fn main() {
         let bounds = if args.iter().any(|a| a == "--narrow") {
             size(tokens::layout::MIN_WIDTH, tokens::layout::MIN_HEIGHT)
         } else {
-            size(tokens::layout::READING + tokens::layout::SIDEBAR, tokens::layout::READING)
+            size(tokens::layout::READING + tokens::layout::GALLERY_LIST, tokens::layout::READING)
         };
         let options = WindowOptions {
             show: !hidden,
