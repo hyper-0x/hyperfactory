@@ -7,7 +7,8 @@ use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How long after a program has ended its output is still read, when nothing more comes.
+/// How long after a program has ended its output is still read: what it wrote itself is there at once,
+/// and whatever still writes after that is another program.
 const AFTER: Duration = Duration::from_secs(3);
 /// What is kept of each of a program's two outputs.
 const KEPT: u64 = 4 << 20;
@@ -99,11 +100,10 @@ pub fn stream(
     let deadline = Instant::now() + limit;
     let (mut err, mut written, mut over) = (Vec::new(), 0, false);
     let mut code = None;
-    let mut heard = Instant::now();
+    let mut ended = Instant::now();
     loop {
         let closed = match pieces.recv_timeout(Duration::from_millis(20)) {
             Ok((out, bytes)) => {
-                heard = Instant::now();
                 if !out {
                     let room = (KEPT as usize).saturating_sub(err.len());
                     err.extend_from_slice(&bytes[..bytes.len().min(room)]);
@@ -120,7 +120,7 @@ pub fn stream(
             match child.try_wait() {
                 Ok(Some(status)) => {
                     code = Some(Ok(status.code()));
-                    heard = Instant::now();
+                    ended = Instant::now();
                 }
                 Ok(None) if Instant::now() < deadline && !over => {
                     if closed {
@@ -131,10 +131,10 @@ pub fn stream(
                     let _ = child.kill();
                     let _ = child.wait();
                     code = Some(Err(format!("{name} did not finish in time")));
-                    heard = Instant::now();
+                    ended = Instant::now();
                 }
             }
-        } else if closed || heard.elapsed() > AFTER || Instant::now() > deadline + AFTER {
+        } else if closed || ended.elapsed() > AFTER {
             break;
         }
     }
