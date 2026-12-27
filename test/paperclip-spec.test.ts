@@ -34,7 +34,7 @@ async function connect(t: TestContext) {
     },
   } as unknown as Engine;
   const paperclip = createPaperclip({ dataDir: data, engine, store });
-  const server = createServer({ engine, store, config, connections: { subscribe: () => () => {} } as never, paperclip, webDir: data, token: 'ab'.repeat(32) });
+  const server = createServer({ engine, store, config, connections: { subscribe: () => () => {} } as never, paperclip, token: 'ab'.repeat(32) });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   cleanup(t, async () => { await paperclip.stop(); server.close(); server.closeAllConnections(); store.close(); });

@@ -3,7 +3,6 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, 
 import { connect } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { claudeEnvNames } from './connections/claude-env.ts';
 import { createConnections } from './connections/connections.ts';
 import { DESKTOP } from './connections/signin.ts';
@@ -116,10 +115,9 @@ try {
   const closed = onWsl() && process.env.FACTORY_TEST_RUNS !== '1' ? 'runs are not available on Windows yet' : null;
   const engine = createEngine({ store, config, worker: connections.worker(), dataDir, closed });
   const paperclip = createPaperclip({ dataDir, engine, store });
-  const webDir = fileURLToPath(new URL('../web/dist', import.meta.url));
   // Kept in memory only: whoever started the service reads it from the line printed below.
   const token = randomBytes(32).toString('hex');
-  const server = createServer({ engine, store, config, connections, paperclip, webDir, token });
+  const server = createServer({ engine, store, config, connections, paperclip, token });
 
   // Listen before starting the engine: a taken port usually means another factory owns these runs.
   await new Promise<void>((done, reject) => {

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { symlinkSync } from 'node:fs';
 import http from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import type { Run } from '../src/contract.ts';
+import { put, tempDir } from './helpers.ts';
 import { refusedWith, serve, signIn, token, type Reply } from './serve.ts';
 
 test('the whole way over HTTP', async (t) => {
@@ -117,7 +117,7 @@ describe('the token', () => {
     assert.deepEqual(reply.json, { error: 'Not signed in' }, what);
     assert.equal(reply.headers['set-cookie'], undefined, what);
   };
-  test('without it every route and every file gives the same 401, and nothing is done', async (t) => {
+  test('without it every route and every path gives the same 401, and nothing is done', async (t) => {
     const s = await serve(t);
     const { id } = (await s.post('/api/runs', { title: 'x', description: '' })).json.run;
     await s.f.engine.idle();
@@ -140,27 +140,17 @@ describe('the token', () => {
     for (const cookie of [`xfactory_token=${token}`, `factory_token_=${token}`, `token=${token}`]) notSignedIn(await s.get('/', { ...without, cookie }), cookie);
     assert.equal((await s.get('/api/state')).status, 200, 'it still answers');
   });
-  test('the cookie opens everything the header does', async (t) => {
+  test('a cookie and ?token= are refused with the right secret too: only the header opens', async (t) => {
     const s = await serve(t);
     for (const cookie of [`factory_token=${token}`, `a=b; factory_token=${token}; c=d`]) {
       const headers = { ...without, cookie };
-      assert.equal((await s.get('/api/state', headers)).status, 200);
-      assert.equal((await s.get('/assets/app.js', headers)).text, 'APP');
-      assert.equal((await s.post('/api/runs', { title: 'x', description: '' }, headers)).status, 201);
+      for (const path of ['/', '/api/state', '/api/events']) notSignedIn(await s.get(path, headers), `${path} with ${cookie}`);
+      notSignedIn(await s.post('/api/runs', { title: 'x', description: '' }, headers), cookie);
     }
-  });
-  test('the right token in the address gives the cookie and goes to /, only there', async (t) => {
-    const s = await serve(t);
-    const reply = await s.get(`/?token=${token}`, without);
-    assert.deepEqual([reply.status, reply.headers.location], [303, '/']);
-    assert.equal(reply.headers['set-cookie']?.length, 1);
-    const [value, ...flags] = reply.headers['set-cookie']![0]!.split(/;\s*/);
-    assert.equal(value, `factory_token=${token}`);
-    for (const flag of ['httponly', 'samesite=strict', 'path=/']) assert.ok(flags.map((x) => x.toLowerCase()).includes(flag), flag);
-    assert.doesNotMatch(reply.text, /INDEX/);
-    assert.equal((await s.get('/', { ...without, cookie: value })).text, '<p>INDEX</p>');
-    for (const path of ['/api/state', '/index.html', '/assets/app.js', '/api/events']) notSignedIn(await s.get(`${path}?token=${token}`, without), path);
-    notSignedIn(await s.post(`/?token=${token}`, {}, without), 'POST');
+    for (const path of ['/', '/api/state', '/api/events']) notSignedIn(await s.get(`${path}?token=${token}`, without), `${path}?token=`);
+    notSignedIn(await s.post(`/api/runs?token=${token}`, { title: 'x', description: '' }, without), 'POST with ?token=');
+    assert.deepEqual(s.f.store.listRuns(), []);
+    assert.equal((await s.get('/api/state')).status, 200, 'the header opens it');
   });
   test('host and origin come first, with or without a token', async (t) => {
     const s = await serve(t);
@@ -172,38 +162,17 @@ describe('the token', () => {
   });
 });
 
-describe('static files', () => {
-  test('files, and index.html for the rest', async (t) => {
-    const s = await serve(t);
-    const app = await s.get('/assets/app.js');
-    assert.deepEqual([app.status, app.text], [200, 'APP']);
-    assert.match(app.type, /javascript/);
-    assert.equal((await s.get('/a%20b.txt')).text, 'SPACE');
-    for (const path of ['/', '/index.html', '/runs/abc', '/assets', '/assets/', '/?x=1']) {
-      const page = await s.get(path);
-      assert.deepEqual([page.status, page.text], [200, '<p>INDEX</p>'], path);
-      assert.match(page.type, /text\/html/);
-    }
-  });
-  test('nothing outside the folder', async (t) => {
-    const s = await serve(t);
-    symlinkSync(join(s.root, 'secret.txt'), join(s.webDir, 'link.txt'));
-    symlinkSync(join(s.root, 'other'), join(s.webDir, 'linked'));
-    symlinkSync('../../secret.txt', join(s.webDir, 'assets/rel.txt'));
-    const secret = join(s.root, 'secret.txt');
-    const paths = ['/link.txt', '/linked/secret.txt', '/assets/rel.txt', secret, `/${secret}`, `/${encodeURIComponent(secret)}`, '/..%5csecret.txt', '/..\\secret.txt', '/link.txt%00.js', 'http://x/../secret.txt', 'secret.txt'];
-    for (const u of ['..', '%2e%2e', '%2E%2E', '.%2e', '%252e%252e', '..;']) paths.push(`/${u}/secret.txt`, `/${u}%2fsecret.txt`, `/${u}/web-secret/secret.txt`, `/${u}%2fweb-secret%2fsecret.txt`, `/assets/${u}/${u}/secret.txt`, `//${u}/secret.txt`);
-    for (const path of paths) {
-      const reply = await s.get(path).catch((error) => ({ status: 400, text: String(error) }));
-      assert.doesNotMatch(reply.text, /SECRET/, path);
-      assert.ok(reply.status < 500, `${path}: ${reply.status}`);
-    }
-  });
-  test('without a built page it still answers', async (t) => {
-    const s = await serve(t, { web: false });
-    assert.ok((await s.get('/')).status >= 400);
-    assert.equal((await s.get('/api/state')).status, 200);
-  });
+test('an unknown path is 404, and no file of the disk is served', async (t) => {
+  const s = await serve(t);
+  const folder = tempDir(t);
+  put(folder, { 'secret.txt': 'SECRET' });
+  const secret = join(folder, 'secret.txt');
+  const paths = ['/', '/index.html', '/no/such/file', '/api/nothing', '/%', secret, `/${secret}`, `/${encodeURIComponent(secret)}`, `/..%2f..%2f${encodeURIComponent(secret)}`, `/%2e%2e/%2e%2e${secret}`, '/src/main.ts', '/../package.json'];
+  for (const path of paths) {
+    const reply = await s.get(path);
+    refusedWith(reply, 404, path);
+    assert.deepEqual(reply.json, { error: 'Not found' }, path);
+  }
 });
 
 test('event stream', async (t) => {

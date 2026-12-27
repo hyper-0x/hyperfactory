@@ -52,7 +52,7 @@ test('where runs are closed, the service itself makes, retries and starts none',
   const config = { repoPath: dataDir, baseBranch: 'main', checks: [], protectedPaths: [], maxAttempts: 1, maxActiveRuns: 1, stageTimeoutMs: 1000 };
   const worker = { pin: () => assert.fail('a stage was started') };
   const engine = createEngine({ store, config, worker, dataDir, closed });
-  const server = createServer({ engine, store, config, connections: {} as never, paperclip: {} as never, webDir: dataDir, token: 'x'.repeat(64) });
+  const server = createServer({ engine, store, config, connections: {} as never, paperclip: {} as never, token: 'x'.repeat(64) });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   t.after(() => server.close());
   const post = async (path: string, body: object) => {

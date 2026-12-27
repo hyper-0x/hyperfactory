@@ -83,7 +83,7 @@ test('one line on stdout, a new token each time, and the token is written nowher
     assert.match(line.token, /^[0-9a-f]{64}$/);
     tokens.push(line.token);
     assert.equal((await fetch(`${line.url}/api/state`)).status, 401);
-    assert.equal((await fetch(`${line.url}/?token=${line.token}`, { redirect: 'manual' })).status, 303);
+    assert.equal((await fetch(`${line.url}/api/state`, { headers: { authorization: `Bearer ${line.token}` } })).status, 200);
     const { run } = await m.judged(await m.create());
     assert.equal(run.state, 'AWAITING_APPROVAL', run.reason ?? '');
     const port = Number(new URL(line.url).port);

@@ -1,7 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
-import { readFile, realpath } from 'node:fs/promises';
-import { extname, join, resolve, sep } from 'node:path';
 import { ConnectionsError, type ConnectionsService } from '../connections/connections.ts';
 import type { Actor, Engine, FactoryConfig, HumanAction, Store } from '../contract.ts';
 import { PaperclipError, type PaperclipService } from '../paperclip/paperclip.ts';
@@ -11,16 +9,6 @@ const BODY_LIMIT = 64 * 1024;
 const CALL_LIMIT = 1024 * 1024;
 const ACTOR: Actor = { kind: 'human', name: 'local-user' };
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
-const TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-};
-
 class HttpError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -29,24 +17,21 @@ class HttpError extends Error {
   }
 }
 
-export function createServer({ engine, store, config, connections, paperclip, webDir, token }: {
+export function createServer({ engine, store, config, connections, paperclip, token }: {
   engine: Engine;
   store: Store;
   config: FactoryConfig;
   connections: ConnectionsService;
   paperclip: PaperclipService;
-  webDir: string;
   token: string;
 }): http.Server {
   // Comparing digests takes the same time whatever was sent, its length included.
   const digest = (value: string) => createHash('sha256').update(value).digest();
   const expected = digest(token);
-  const right = (value: string | null | undefined) => value != null && timingSafeEqual(digest(value), expected);
+  const right = (value: string | undefined) => value !== undefined && timingSafeEqual(digest(value), expected);
 
   function signedIn(req: http.IncomingMessage): boolean {
-    const bearer = /^Bearer (.+)$/i.exec(req.headers.authorization ?? '')?.[1];
-    const cookies = (req.headers.cookie ?? '').split(';').map((part) => part.trim());
-    return right(bearer) || cookies.some((c) => c.startsWith('factory_token=') && right(c.slice('factory_token='.length)));
+    return right(/^Bearer (.+)$/i.exec(req.headers.authorization ?? '')?.[1]);
   }
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -59,17 +44,7 @@ export function createServer({ engine, store, config, connections, paperclip, we
     }
 
     // Prefixing (not using a base) keeps a path like "//x" from being read as a host.
-    const url = URL.parse(`http://localhost${req.url ?? '/'}`);
-    const path = url?.pathname;
-    // For the temporary page: the address with the token leaves a cookie behind.
-    if (req.method === 'GET' && path === '/' && right(url?.searchParams.get('token'))) {
-      res.writeHead(303, {
-        location: '/',
-        'set-cookie': `factory_token=${token}; HttpOnly; SameSite=Strict; Path=/`,
-        'cache-control': 'no-store',
-      });
-      return void res.end();
-    }
+    const path = URL.parse(`http://localhost${req.url ?? '/'}`)?.pathname;
     // The one route without the app's token: Paperclip has its own secret, which opens nothing else.
     if (path === '/paperclip/call') {
       if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed');
@@ -133,7 +108,7 @@ export function createServer({ engine, store, config, connections, paperclip, we
       requireRun(id);
       return send(res, 200, { diff: await engine.diff(id) });
     }
-    return file(res, path);
+    throw new HttpError(404, 'Not found');
   }
 
   function requireRun(id: string) {
@@ -153,31 +128,6 @@ export function createServer({ engine, store, config, connections, paperclip, we
       unwatch();
       unfollow();
     });
-  }
-
-  async function file(res: http.ServerResponse, path: string): Promise<void> {
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(path);
-    } catch {
-      throw new HttpError(400, 'Bad URL');
-    }
-    if (decoded.includes('\0')) throw new HttpError(400, 'Bad URL');
-    const root = await realpath(webDir).catch(() => resolve(webDir));
-    // realpath also catches symlinks that point outside webDir.
-    const target = await realpath(join(root, decoded)).catch(() => null);
-    let name = target?.startsWith(root + sep) ? target : join(root, 'index.html');
-    let body = await readFile(name).catch(() => null);
-    if (body === null) {
-      name = join(root, 'index.html');
-      body = await readFile(name).catch(() => null);
-    }
-    if (body === null) throw new HttpError(404, 'Page not built. Run: npm run web:build');
-    res.writeHead(200, {
-      'content-type': TYPES[extname(name)] ?? 'application/octet-stream',
-      'x-content-type-options': 'nosniff',
-    });
-    res.end(body);
   }
 
   return http.createServer((req, res) => {
