@@ -11,6 +11,16 @@ export interface Keychain {
   remove(provider: ProviderId): Promise<void>;
 }
 
+/** One change at a time: two at once can both find no item, and both then add one. */
+export function oneAtATime(): (change: () => Promise<void>) => Promise<void> {
+  let last: Promise<unknown> = Promise.resolve();
+  return (change) => {
+    const next = last.then(change, change);
+    last = next.catch(() => {});
+    return next;
+  };
+}
+
 /** `file` is a keychain to use instead of the login Keychain. Nothing here returns or throws tool output. */
 export function openKeychain(options: { security: string; file?: string | undefined; cwd: string }): Keychain {
   const { security, file, cwd } = options;
@@ -29,13 +39,7 @@ export function openKeychain(options: { security: string; file?: string | undefi
   const has = async (provider: ProviderId) =>
     (await call(['find-generic-password', ...item(provider), ...where])).exitCode === 0;
 
-  // One change at a time: two at once can both find no item, and the second add then fails.
-  let last: Promise<unknown> = Promise.resolve();
-  const inTurn = (change: () => Promise<void>): Promise<void> => {
-    const next = last.then(change, change);
-    last = next.catch(() => {});
-    return next;
-  };
+  const inTurn = oneAtATime();
 
   return {
     has,

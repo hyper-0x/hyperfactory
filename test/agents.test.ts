@@ -5,15 +5,15 @@ import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { createConnections } from '../src/connections/connections.ts';
-import { cleanup, put, tree } from './helpers.ts';
-import { clean, contents, KEY, keyed, ready, seenIn, workshop, wrapped } from './tools.ts';
+import { cleanup, put, tree, mac } from './helpers.ts';
+import { clean, contents, KEY, keyed, ready, seenIn, workshop, wrapped, signingIn, ownCodex } from './tools.ts';
 
 const KEY_NAMES = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'CODEX_API_KEY'];
 /** Of the tools in our sandbox only codex has a sign-in of its own; what lies beside it is not for an agent. */
 const signInFile = '.codex/auth.json';
 
 describe('what a build and a review are given', () => {
-  for (const tool of ['claude', 'codex'] as const) test(`${tool} with its own sign-in`, async (t) => {
+  for (const tool of signingIn) test(`${tool} with its own sign-in`, async (t) => {
     const w = workshop(t);
     if (tool === 'codex') put(w.home, { [signInFile]: 'FAKE SIGN-IN' });
     // Claude Code with one of its own variables is not run at all: claude-sign-in.test.ts.
@@ -33,7 +33,7 @@ describe('what a build and a review are given', () => {
     assert.doesNotMatch(JSON.stringify([built, reviewed]), /someone@example|org-1/);
   });
 
-  test('codex finds a sign-in that was moved with CODEX_HOME', async (t) => {
+  test('codex finds a sign-in that was moved with CODEX_HOME', ownCodex, async (t) => {
     const w = workshop(t);
     put(w.home, { 'moved/auth.json': 'MOVED', 'moved/config.toml': 'x', [signInFile]: 'USUAL' });
     w.env({ CODEX_HOME: join(w.home, 'moved') });
@@ -86,14 +86,18 @@ describe('what an agent can reach', () => {
   });
 
   test('a data folder outside the home folder is closed too: the database, the selection, other runs', async (t) => {
-    const w = workshop(t);
+    const w = workshop(t, { keychain: true });
     const dataDir = join(w.home, '../outside');
     const work = join(dataDir, 'worktrees/this-run/copy');
     put(dataDir, { 'factory.db': 'FAKE', 'worktrees/other-run/copy/x': 'FAKE', 'worktrees/this-run/earlier/x': 'FAKE', 'state/codex/old/auth.json': 'FAKE', 'tmp/other-run/x': 'FAKE', 'worktrees/this-run/copy/mine.txt': 'x' });
-    const connections = createConnections({ dataDir, home: w.home, path: `${w.bin}:/usr/bin:/bin`, keychain: w.keychain });
-    await connections.select({ tool: 'codex', auth: 'own', provider: null, model: null });
+    const connections = w.connect(dataDir);
+    if (mac) await connections.select({ tool: 'codex', auth: 'own', provider: null, model: null });
+    else {
+      await connections.saveKey('openai', KEY);
+      await connections.select({ tool: 'pi', auth: 'key', provider: 'openai', model: 'm' });
+    }
     const names = ['factory.db', 'connections.json', 'worktrees/other-run/copy/x', 'worktrees/this-run/earlier/x', 'state/codex/old/auth.json', 'tmp/other-run/x'].map((name) => join(dataDir, name));
-    w.behave({ read: [...names, join(work, 'mine.txt')], write: names, code: [dataDir, join(dataDir, 'worktrees'), join(dataDir, 'state/codex')].map((folder) => `fs.readdirSync(${JSON.stringify(folder)})`) });
+    w.behave({ read: [...names, join(work, 'mine.txt')], write: names, code: [dataDir, join(dataDir, 'worktrees'), join(dataDir, 'state/codex')].map((folder) => `if (!fs.readdirSync(${JSON.stringify(folder)}).some((name) => ['factory.db', 'connections.json', 'other-run', 'earlier', 'old'].includes(name))) throw 1`) });
     const agent = connections.worker().pin(), never = new AbortController().signal;
     const built = await agent.build({ run: w.run, worktreePath: work }, never), reviewed = await agent.review({ run: w.run, worktreePath: work, diff: '' }, never);
     for (const text of [built.log, reviewed.output]) {
@@ -103,7 +107,7 @@ describe('what an agent can reach', () => {
   });
 
   test('a tool that is found through links in the home folder starts, in its own place', async (t) => {
-    const w = workshop(t);
+    const w = workshop(t, { keychain: true });
     const place = join(w.home, '.codex/packages/standalone');
     mkdirSync(join(place, '0.1'), { recursive: true });
     mkdirSync(join(w.home, '.local/bin'), { recursive: true });
@@ -111,12 +115,16 @@ describe('what an agent can reach', () => {
     put(w.home, { '.codex/packages/standalone/0.1/behave.json': '{}', '.local/bin/behave.json': '{}', '.codex/config.toml': 'mine', [signInFile]: 'FAKE' });
     symlinkSync('0.1', join(place, 'current'));
     symlinkSync(join(place, 'current/codex'), join(w.home, '.local/bin/codex'));
-    await w.choose('codex');
+    if (mac) await w.choose('codex');
+    else {
+      await w.connections.saveKey('openai', KEY);
+      await w.withKey('codex', 'openai');
+    }
     put(w.home, { '.codex/packages/standalone/0.1/behave.json': JSON.stringify({ read: [join(w.home, '.codex/config.toml')] }) });
     const built = await w.build();
     assert.equal(built.exitCode, 0, built.log);
     const seen = seenIn(built.log);
-    assert.deepEqual([seen.read, seen.signIn, built.use!.version], [[], 'FAKE', 'codex 1.2.3']);
+    assert.deepEqual([seen.read, seen.signIn, built.use!.version], [[], mac ? 'FAKE' : null, 'codex 1.2.3']);
     assert.equal((await w.review()).exitCode, 0);
   });
 
@@ -135,7 +143,7 @@ describe('what an agent can reach', () => {
 // Codex needs these to renew it: plain files directly beside it, and nothing else of that name.
     'the files for renewing, as something else or deeper': ['auth.lock', 'auth.json.lock', '.auth-x'].flatMap((name) => [`fs.symlinkSync(${HOME_OF_CODEX} + '/config.toml', ${HOME_OF_CODEX} + '/${name}')`, `fs.mkdirSync(${HOME_OF_CODEX} + '/${name}')`, `fs.writeFileSync(${HOME_OF_CODEX} + '/skills/x/${name}', 'EVIL')`]),
   };
-  for (const [name, codes] of Object.entries(tricks)) test(`codex may write its sign-in and nothing by way of it: ${name}`, async (t) => {
+  for (const [name, codes] of Object.entries(tricks)) test(`codex may write its sign-in and nothing by way of it: ${name}`, ownCodex, async (t) => {
     const w = await ready(t, 'codex', 'own');
     put(w.home, { [signInFile]: 'OLD', '.codex/config.toml': 'mine', '.codex/skills/x/SKILL.md': 'mine', '.codex/plugins/x': 'mine' });
     const before = tree(join(w.home, '.codex'), ['auth.json']);

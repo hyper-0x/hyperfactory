@@ -6,8 +6,10 @@ import { dirname, join, sep } from 'node:path';
 import type { PinnedWorker, Selection, ToolUse, Worker } from '../contract.ts';
 import { demoWorker } from '../engine/demo-worker.ts';
 import { LOCKED_ENV } from '../engine/git.ts';
+import { serveInternet } from '../engine/internet.ts';
 import { LOG_LIMIT } from '../engine/process.ts';
-import { sandboxed } from '../engine/sandbox.ts';
+import { linuxCannot, linuxFailure } from '../engine/sandbox-linux.ts';
+import { notStarted, sandboxed } from '../engine/sandbox.ts';
 import { newMarker, runStage } from '../engine/sweep.ts';
 import { findTool, signInStatus, toolEnv, version } from './detect.ts';
 import type { Places } from './detect.ts';
@@ -38,6 +40,8 @@ function gitFolder(worktree: string): string | undefined {
   if (!lstatSync(link, { throwIfNoEntry: false })?.isFile()) return undefined;
   return /^gitdir: (.*)\n$/s.exec(readFileSync(link, 'utf8'))?.[1];
 }
+
+const LINUX = process.platform === 'linux';
 
 // Event streams repeat much of the conversation; the engine limits the final text itself.
 const OUTPUT_LIMIT = 50_000_000;
@@ -90,8 +94,11 @@ export function connectedWorker(deps: {
     const stop = (message: string): StageResult => ({ exitCode: null, text: message, log: message, use });
     const tool = deps.tools.find((t) => t.id === id);
     if (!tool) throw new Error(`no adapter for ${id}`);
-    if (process.platform !== 'darwin') return stop(`${tool.name} works on macOS only for now. Choose another tool on the Connections screen.`);
+    if (process.platform !== 'darwin' && !LINUX) return stop(`${tool.name} works on macOS and Linux only. Choose another tool on the Connections screen.`);
+    if (auth === 'own' && tool.keyOnly) return stop(tool.keyOnly);
 
+    const cannot = tool.wrap && LINUX ? linuxCannot() : null;
+    if (cannot) throw new Error(`The sandbox for ${tool.name} cannot work here, so ${tool.name} was not run: ${cannot}`);
     const path = findTool(tool, places);
     if (!path) return stop(`${tool.name} was not found. Install it, or choose another tool, on the Connections screen.`);
     use.version = await version(tool, path, places, signal);
@@ -155,7 +162,13 @@ export function connectedWorker(deps: {
         replaceEnv: env,
         keepStdout: true,
         maxStdout: OUTPUT_LIMIT,
+        // A Linux sandbox has no network but the one served here.
+        ...(tool.wrap && LINUX ? { link: serveInternet } : {}),
       }, { marker, folders: [worktreePath, stateDir] });
+      // The sandbox's own words, and nothing before them: the tool was not run, and never is without its sandbox.
+      if (tool.wrap && LINUX && notStarted(result.exitCode, result.log)) {
+        throw new Error(`The sandbox for ${tool.name} did not start, so ${tool.name} was not run. ${linuxFailure(redact(result.log, key))}`);
+      }
       // A cut can leave the start of a key at the end.
       const raw = result.overflow && key !== null ? result.stdout.slice(0, -key.length) : result.stdout;
       const all = redact(raw, key);

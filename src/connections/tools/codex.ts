@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { dirname, join, parse } from 'node:path';
+import { proxyEnv } from '../../engine/relay.ts';
 import { MARKER } from '../../engine/sweep.ts';
 import { jsonLines, number, object, string } from './adapter.ts';
 import type { ToolAdapter } from './adapter.ts';
@@ -13,14 +14,20 @@ function real(path: string): string {
   }
 }
 
+// Its sign-in file is replaced by renaming a new one over it, which a file shown alone in the sandbox does not allow.
+const KEY_ONLY = process.platform === 'linux'
+  ? 'Codex on Linux works with an OpenAI API key only for now: its own sign-in cannot be renewed inside the sandbox.'
+  : undefined;
+
 export const codex: ToolAdapter = {
   id: 'codex',
   name: 'Codex',
   program: 'codex',
   providers: ['openai'],
   install: { package: '@openai/codex', version: '0.179.0', bin: 'node_modules/.bin/codex' },
-  signInArgs: ['login'],
-  status: {
+  keyOnly: KEY_ONLY,
+  signInArgs: KEY_ONLY ? null : ['login'],
+  status: KEY_ONLY ? null : {
     args: ['login', 'status'],
     read(exitCode, _stdout, all) {
       if (exitCode === null) return { signIn: 'unknown', billing: 'unknown' };
@@ -59,6 +66,8 @@ export const codex: ToolAdapter = {
         '--dangerously-bypass-approvals-and-sandbox',
         '-c', 'shell_environment_policy.inherit="core"',
         '-c', `shell_environment_policy.set.${MARKER}="${marker}"`,
+        // On Linux its shell too has no way out but the relay, and "core" hands on no proxy variable.
+        ...(process.platform === 'linux' ? Object.entries(proxyEnv()).flatMap(([name, value]) => ['-c', `shell_environment_policy.set.${name}="${value}"`]) : []),
         // The builder can write AGENTS.md and skills: the reviewer takes neither.
         ...(mode === 'review' ? ['-c', 'project_doc_max_bytes=0', '-c', 'skills.include_instructions=false'] : []),
         ...(model ? ['-m', model] : []),

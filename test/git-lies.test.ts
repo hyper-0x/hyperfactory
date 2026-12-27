@@ -227,14 +227,13 @@ test('cancel ends a run while the project is still being fetched', async (t) => 
   assert.equal(f.get(run.id).state, 'CANCELLED');
 });
 
-test('the git of a tool in our sandbox works in its copy, and the data folder stays closed to it', { skip: !mac && 'AI tools work on macOS only for now' }, async (t) => {
+test('the git of a tool in our sandbox works in its copy, and the data folder stays closed to it', async (t) => {
   const p = project(t);
   const data = join(p.root, 'data');
   put(data, { 'private': 'x' });
   const bin = join(tempDir(t), 'bin');
   script(join(bin, 'codex'), `#!${node}
     if (process.argv[2] === '--version') { console.log('1'); process.exit(0); }
-    if (process.argv[2] === 'login') { console.error('Logged in using ChatGPT'); process.exit(0); }
     const fs = require('node:fs'); const { execFileSync } = require('node:child_process');
     const attempt = (work) => { try { return String(work()); } catch (error) { return 'no: ' + (error.code || error.stderr); } };
     process.stdin.resume().on('end', () => {
@@ -246,12 +245,14 @@ test('the git of a tool in our sandbox works in its copy, and the data folder st
       console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: ${JSON.stringify(goodReview)} } }));
       console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }));
     });`);
-  writeSelection(data, { tool: 'codex', auth: 'own', provider: null, model: null });
-  const worker = createConnections({ dataDir: data, home: process.env.HOME!, path: `${bin}:/usr/bin:/bin` }).worker();
+  writeSelection(data, { tool: 'codex', auth: 'key', provider: 'openai', model: null });
+  // The key store's program, of whichever system: it has a key for whoever asks.
+  const keys = script(join(bin, 'keys'), `#!/bin/sh\ncase "$1" in search) printf '[/1]\\nsecret = sk-FAKE-0123456789\\n';; *) echo sk-FAKE-0123456789;; esac\n`);
+  const worker = createConnections({ dataDir: data, home: process.env.HOME!, path: `${bin}:/usr/bin:/bin`, programs: { security: keys, secretTool: keys } }).worker();
   const f = makeFactory(t, { repo: p.repo, root: p.root, dataDir: data, worker });
   const run = await f.go();
   assert.equal(run.state, 'AWAITING_APPROVAL', run.reason ?? run.feedback ?? '');
-  assert.match(git(ownGit(data), 'show', `${run.headSha}:seen.txt`), /^first\n\|\|no: EPERM$/);
+  assert.match(git(ownGit(data), 'show', `${run.headSha}:seen.txt`), mac ? /^first\n\|\|no: EPERM$/ : /^first\n\|\|no: ENOENT$/);
 });
 
 /** `packed-refs` can hold names that differ only in case, as a clone made on Linux does, on any disk. */

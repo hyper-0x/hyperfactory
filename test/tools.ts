@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { ProviderId, Run, Selection } from '../src/contract.ts';
 import { createConnections } from '../src/connections/connections.ts';
-import { cleanup, node, script, tempDir } from './helpers.ts';
+import { cleanup, node, script, tempDir, mac } from './helpers.ts';
 
 /** What a fake tool does, read from a file at each start. */
 export interface Behaviour {
@@ -136,23 +136,28 @@ export function workshop(t: TestContext, options: { tools?: string[]; keychain?:
   for (const tool of tools) script(join(bin, tool), `#!${node}\n${FAKE}`);
   script(join(side, 'npm'), `#!${node}\n${NPM}`);
   script(join(side, 'open'), `#!/bin/sh\nprintf '%s\\n' "$@" >> "$(dirname "$0")/open.log"\n`);
+  // Linux: a key store of files beside the home folder, as secret-tool shows one.
+  script(join(side, 'secret-tool'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$(dirname "$0")/secret-tool.log"\nkeys='${join(root, 'keys')}'; mkdir -p "$keys"; for last; do :; done\ncase "$1" in\n  store) cat > "$keys/$last";;\n  search) if [ -f "$keys/$last" ]; then printf '[/1]\\nsecret = '; cat "$keys/$last"; echo; fi;;\n  clear) rm -f "$keys/$last";;\nesac\n`);
   script(join(side, 'security'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$(dirname "$0")/security.log"\nexec /usr/bin/security "$@"\n`);
 
   const keychain = join(root, 'throwaway.keychain-db');
   const security = (...args: string[]) => execFileSync('/usr/bin/security', args, { env: { HOME: home, PATH: '/usr/bin:/bin' }, encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] });
-  if (options.keychain) {
+  if (options.keychain && mac) {
     security('create-keychain', '-p', 'pw', keychain);
     cleanup(t, () => security('delete-keychain', keychain));
     security('set-keychain-settings', keychain); // no lock after a while
   }
-  const connect = () => createConnections({ dataDir, home, path: `${bin}:/usr/bin:/bin`, keychain, programs: { security: join(side, 'security'), open: join(side, 'open'), npm: join(side, 'npm') } });
+  const programs = { security: join(side, 'security'), secretTool: join(side, 'secret-tool'), open: join(side, 'open'), npm: join(side, 'npm') };
+  const connect = (data = dataDir) => createConnections({ dataDir: data, home, path: `${bin}:/usr/bin:/bin`, keychain, programs });
+  /** The key that is saved, as the key store has it. */
+  const saved = (provider: ProviderId) => (mac ? security('find-generic-password', '-s', 'factory-app', '-a', provider, '-w', keychain).trimEnd() : readFileSync(join(root, 'keys', provider), 'utf8'));
   const connections = connect();
   const log = (name: string) => (existsSync(join(side, name)) ? readFileSync(join(side, name), 'utf8') : '');
   const run = { id: 'r1', title: 'TITLE_X', description: 'DESC_X', state: 'BUILDING', attempt: 1, triesUsed: 1, feedback: null } as Run;
   const worker = connections.worker();
   const never = new AbortController().signal;
   return {
-    bin, home, dataDir, work, side, keychain, security, connections, connect, behave, env, log, run, worker,
+    bin, home, dataDir, work, side, keychain, security, saved, connections, connect, behave, env, log, run, worker,
     choose: (tool: Selection['tool'], changes: Partial<Selection> = {}) => connections.select({ tool, auth: 'own', provider: null, model: null, ...changes }),
     withKey: (tool: Selection['tool'], provider: ProviderId, model: string | null = 'm') => connections.select({ tool, auth: 'key', provider, model }),
     build: (signal = never) => worker.pin().build({ run, worktreePath: work }, signal),
@@ -167,7 +172,9 @@ export const keyed: [Selection['tool'], ProviderId, string][] = [['codex', 'open
 export type Shop = ReturnType<typeof workshop>;
 export const seenIn = (text: string) => JSON.parse(text) as Seen;
 /** A workshop with this tool chosen, and signed in this way. */
-export async function ready(t: TestContext, tool: 'codex' | 'opencode' | 'pi', auth: 'own' | 'key'): Promise<Shop> {
+export async function ready(t: TestContext, tool: 'codex' | 'opencode' | 'pi', wanted: 'own' | 'key'): Promise<Shop> {
+  // On Linux codex has no sign-in of its own.
+  const auth = mac ? wanted : 'key';
   const w = workshop(t, { keychain: auth === 'key' });
   if (auth === 'own') await w.choose(tool);
   else {
@@ -186,4 +193,7 @@ export const contents = (folder: string) => readdirSync(folder, { recursive: tru
 export const clean = (what: string, value: unknown) => { const text = typeof value === 'string' ? value : JSON.stringify(value); assert.ok(!text.includes(SECRET) && !text.toLowerCase().includes(HEX), `the key is in ${what}`); };
 
 /** The tools that run in our sandbox, with each way to sign in. */
-export const wrapped = [['codex', 'own'], ['codex', 'key'], ['opencode', 'key'], ['pi', 'key']] as const;
+export const wrapped = ([['codex', 'own'], ['codex', 'key'], ['opencode', 'key'], ['pi', 'key']] as const).filter(([, auth]) => mac || auth === 'key');
+/** The tools that sign in by themselves, on this system. */
+export const signingIn = mac ? (['claude', 'codex'] as const) : (['claude'] as const);
+export const ownCodex = { skip: !mac && 'codex has no sign-in of its own on Linux' };

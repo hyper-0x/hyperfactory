@@ -140,9 +140,7 @@ describe('sandboxed', () => {
   });
 });
 
-test('agents are refused on Linux', { skip: !linux }, () => { assert.throws(() => sandboxed(['true'], { writable: [], network: 'internet' }), /agents/); });
-
-describe('internet mode, for agents', { skip: !mac && 'macOS only for now' }, () => {
+describe('internet mode, for agents', { skip: !mac && 'the macOS sandbox; internet-linux.test.ts has the same for Linux' }, () => {
   const probe = `const net = require('node:net');
     const go = (name, options) => new Promise((done) => { const s = net.connect({ ...options, autoSelectFamily: false }); const end = (word) => { s.destroy(); console.log(name, word); done(); };
       s.setTimeout(1500, () => end('timeout')); s.on('connect', () => end('OPEN')); s.on('error', (e) => end(e.code)); });

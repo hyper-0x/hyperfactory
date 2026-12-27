@@ -276,6 +276,8 @@ fn claude_variables_reach_the_service_by_name_only() {
             .env("ANTHROPIC_PROFILE", "")
             .env("ANTHROPIC_AUTH_TOKEN", "0")
             .env("CLAUDE_CODE_USE_VERTEX", "false")
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere")
+            .env("WAYLAND_DISPLAY", "wayland-7")
             .status()
             .unwrap();
         assert!(status.success());
@@ -313,6 +315,11 @@ fn claude_variables_reach_the_service_by_name_only() {
     drop(service);
     let tools = serde_json::to_string(&options.tools_dir).unwrap();
     assert!(env.contains(&format!("\"FACTORY_TOOLS\":{tools}")), "{env}");
+    // Only Linux hands the service the way to the key store and to a terminal window.
+    for name in ["DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY"] {
+        let passed = env.contains(&format!("\"{name}\":"));
+        assert_eq!(passed, cfg!(target_os = "linux"), "{name}");
+    }
     for name in CLAUDE_NAMES {
         assert!(!env.contains(&format!("\"{name}\":")), "{name} got through");
     }

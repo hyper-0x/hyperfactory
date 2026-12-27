@@ -40,6 +40,19 @@ const PASSED_ON: [&str; 10] = [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
 ];
+/// Linux: the way to the key store and to a terminal window (DESKTOP in src/connections/signin.ts).
+#[cfg(not(windows))]
+const DESKTOP: [&str; 9] = [
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "XDG_DATA_DIRS",
+    "XDG_CONFIG_DIRS",
+];
 /// Windows programs cannot open a connection or make random numbers without SystemRoot.
 #[cfg(windows)]
 const PASSED_ON_WINDOWS: [&str; 7] = [
@@ -419,7 +432,9 @@ fn without_secrets(line: &str, token: &str) -> String {
 
 #[cfg(not(windows))]
 fn passed_on(name: &str) -> bool {
-    PASSED_ON.contains(&name) || (name.starts_with("XDG_") && name.ends_with("_HOME"))
+    PASSED_ON.contains(&name)
+        || (name.starts_with("XDG_") && name.ends_with("_HOME"))
+        || (cfg!(target_os = "linux") && DESKTOP.contains(&name))
 }
 
 /// Upper and lower case are the same in Windows names: its PATH is written `Path`.
