@@ -35,6 +35,8 @@ interface Options {
   listed?: Record<string, object>;
   integrity?: string;
   published?: string;
+  /** The scripts the registry lists for `outer`. */
+  scripts?: Record<string, string>;
 }
 
 function check(t: TestContext, options: Options = {}) {
@@ -63,7 +65,7 @@ function check(t: TestContext, options: Options = {}) {
       [url]: bytes.toString('base64'),
       'https://registry.npmjs.org/@x%2fhidden': base64({ time: {} }),
       'https://registry.npmjs.org/ghost': base64({ time: { '2.0.0': published } }),
-      'https://registry.npmjs.org/outer': base64({ time: { '1.0.0': published } }),
+      'https://registry.npmjs.org/outer': base64({ time: { '1.0.0': published }, versions: { '1.0.0': { scripts: options.scripts } } }),
       'https://registry.npmjs.org/inner': base64({ time: Object.fromEntries(['2.0.0', '3.0.0'].map((v) => [v, options.young?.includes(v) ? new Date().toISOString() : published])) }),
     }),
   });
@@ -95,6 +97,12 @@ test('a carried package is checked as it is in the file, not only as the list de
   const bad = check(t, { malware: 'inner' });
   assert.match(bad.said, /PROBLEM: MAL-1 in inner@2\.0\.0/);
   assert.deepEqual([young.status, scripted.status, bad.status], [1, 1, 1]);
+});
+
+test('an install script that the list does not mention is found in what the registry says', (t) => {
+  const run = check(t, { scripts: { postinstall: 'x' } });
+  assert.match(run.said, /PROBLEM: npm outer: has an install script with no written reason/);
+  assert.equal(run.status, 1);
 });
 
 test('a carrying file must match its checksum', (t) => {

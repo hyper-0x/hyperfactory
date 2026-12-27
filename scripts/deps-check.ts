@@ -29,8 +29,10 @@ const add = (dep: Dep) => deps.set(`${dep.ecosystem}:${dep.name}@${dep.version}`
 /** Locked packages that carry others inside their own file: those are read from the file, below. */
 const carriers = new Map<string, { entry: any; listed: Map<string, string> }>();
 const needReason = (name: string) => {
-  if (!allow.installScripts[name]) problems.push(`npm ${name}: has an install script with no written reason`);
+  const problem = `npm ${name}: has an install script with no written reason`;
+  if (!allow.installScripts[name] && !problems.includes(problem)) problems.push(problem);
 };
+const runsAtInstall = (scripts?: Reasons) => ['preinstall', 'install', 'postinstall'].some((script) => scripts?.[script]);
 for (const lock of ['package-lock.json', 'src/paperclip/package/package-lock.json']) {
   if (!existsSync(new URL(lock, root))) continue;
   const packages: Record<string, any> = JSON.parse(read(lock)).packages;
@@ -98,7 +100,12 @@ async function download(url: string, body?: unknown): Promise<Buffer> {
 }
 
 async function published({ ecosystem, name, version }: Dep): Promise<string | undefined> {
-  if (ecosystem === 'npm') return JSON.parse(await get(`https://registry.npmjs.org/${name.replace('/', '%2f')}`)).time?.[version];
+  if (ecosystem === 'npm') {
+    const registry = JSON.parse(await get(`https://registry.npmjs.org/${name.replace('/', '%2f')}`));
+    // The registry says it too: a lockfile can leave `hasInstallScript` out.
+    if (runsAtInstall(registry.versions?.[version]?.scripts)) needReason(name);
+    return registry.time?.[version];
+  }
   const n = name.toLowerCase();
   const folder = n.length < 3 ? n.length : n.length === 3 ? `3/${n[0]}` : `${n.slice(0, 2)}/${n.slice(2, 4)}`;
   const lines = (await get(`https://index.crates.io/${folder}/${n}`)).trim().split('\n').map((line) => JSON.parse(line));
@@ -137,7 +144,7 @@ async function carried([id, { entry, listed }]: [string, { entry: any; listed: M
     const found = new Map<string, string>();
     for (const member of members) {
       const { name, version, scripts } = JSON.parse(readFileSync(join(folder, member), 'utf8'));
-      if (['preinstall', 'install', 'postinstall'].some((script) => scripts?.[script])) needReason(name);
+      if (runsAtInstall(scripts)) needReason(name);
       add({ ecosystem: 'npm', name, version, local: false });
       found.set(member.slice(member.indexOf('/') + 1, -'/package.json'.length), version);
     }
