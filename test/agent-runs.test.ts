@@ -86,7 +86,8 @@ describe('a run that cannot go on says why', () => {
   });
   test('tool missing', async (t) => {
     const w = workshop(t, { tools: ['claude'] });
-    await w.choose('codex');
+    if (mac) await w.choose('codex');
+    else await w.withKey('codex', 'openai');
     await plain(w, /not found/i);
     for (const tool of ['codex', 'opencode', 'pi'] as const) { await w.withKey(tool, 'openai'); await plain(w, /not found/i); }
   });

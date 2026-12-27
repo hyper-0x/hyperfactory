@@ -53,8 +53,8 @@ describe('finding tools', () => {
       return got;
     };
     const all = await list();
-    assert.deepEqual(all.tools.map((x) => [x.id, x.version, x.signIn]), [['demo', null, 'not-needed'], ['claude', 'claude 1.2.3', 'in'], ['codex', 'codex 1.2.3', 'in'], ['opencode', 'opencode 1.2.3', 'not-needed'], ['pi', 'pi 1.2.3', 'not-needed']]);
-    assert.deepEqual(all.tools.slice(0, 3).map((x) => x.billing), ['none', 'plan', 'plan']);
+    assert.deepEqual(all.tools.map((x) => [x.id, x.version, x.signIn]), [['demo', null, 'not-needed'], ['claude', 'claude 1.2.3', 'in'], ['codex', 'codex 1.2.3', mac ? 'in' : 'not-needed'], ['opencode', 'opencode 1.2.3', 'not-needed'], ['pi', 'pi 1.2.3', 'not-needed']]);
+    assert.deepEqual(all.tools.slice(0, 3).map((x) => x.billing), ['none', 'plan', mac ? 'plan' : 'unknown']);
     const detail = (id: string) => all.tools.find((x) => x.id === id)!.detail ?? '';
     for (const id of ['opencode', 'pi']) assert.ok(detail(id), id);
     for (const word of [/internet/, /sign-in/, /key/, /environment/, /process/]) assert.match(detail('codex'), word, 'the known limits of codex');
@@ -62,7 +62,7 @@ describe('finding tools', () => {
     assert.equal(all.tools.find((x) => x.id === 'claude')!.install, null);
     w.behave({ signedOut: true });
     const out = await list();
-    assert.deepEqual(out.tools.filter((x) => ['claude', 'codex'].includes(x.id)).map((x) => x.signIn), ['out', 'out']);
+    assert.deepEqual(out.tools.filter((x) => ['claude', 'codex'].includes(x.id)).map((x) => x.signIn), mac ? ['out', 'out'] : ['out', 'not-needed']);
     assert.doesNotMatch(JSON.stringify([all, out]), /someone@example|org-1/);
   });
   test('slow or failing is found, with version null', async (t) => {
