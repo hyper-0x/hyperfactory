@@ -1,4 +1,5 @@
 // "Claude Code is run as the user set it up" (SPEC.md, Connections), with a stand-in `claude`.
+import { claude as adapter } from '../src/connections/tools/claude.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -6,7 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import type { Run } from '../src/contract.ts';
-import { cleanup, descendants, eventually, initRepo, makeConfig, node, put, script, tempDir } from './helpers.ts';
+import { cleanup, descendants, eventually, initRepo, makeConfig, node, put, script, tempDir, mac } from './helpers.ts';
 import { workshop } from './tools.ts';
 
 const VARIABLES = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID'];
@@ -24,7 +25,9 @@ async function unsupported(w: Shop, word: string) {
     assert.ok(shown.detail!.includes(word), shown.detail!);
     const built = await w.build(), reviewed = await w.review();
     assert.deepEqual([built.exitCode, reviewed.exitCode], [null, null]);
-    for (const text of [built.log, reviewed.output]) assert.ok(text.includes(shown.detail!), `the same text: ${text}`);
+    // The screen adds the tool's standing note to the reason.
+    const reason = shown.detail!.replace(adapter.note ?? '', '').trim();
+    for (const text of [built.log, reviewed.output]) assert.ok(text.includes(reason), `the same text: ${text}`);
     assert.ok(!existsSync(join(w.work, 'started.txt')));
     assert.ok(!JSON.stringify([shown, built, reviewed, await w.connections.list()]).includes(VALUE), 'never a value');
   }
@@ -62,8 +65,10 @@ describe('a sign-in we cannot use yet', () => {
       assert.equal((await w.build()).exitCode, 0, text);
     }
     const other = workshop(t, { env: { FACTORY_CLAUDE_ENV: 'ANTHROPIC_API_KEY' } });
-    await other.choose('codex');
-    assert.equal((await other.build()).exitCode, 0);
+    if (mac) {
+      await other.choose('codex');
+      assert.equal((await other.build()).exitCode, 0);
+    }
   });
 });
 

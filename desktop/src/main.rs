@@ -12,6 +12,8 @@ mod open;
 mod projects;
 mod screens;
 mod settings;
+#[cfg(test)]
+mod window_tests;
 
 use factory_ui::{Assets, Copy, Cut, Paste, SelectAll, brand, tokens};
 use gpui::{
@@ -53,6 +55,11 @@ fn on_windows(cx: &mut gpui::App, act: fn(&mut gpui::Window)) {
     });
 }
 
+/// A scripted window (drive.rs) stays off the screen.
+fn scripted() -> bool {
+    cfg!(feature = "shots") && std::env::var_os("FACTORY_DRIVE").is_some()
+}
+
 /// The menu bar and its keys.
 fn menus(app: gpui::Entity<app::App>, cx: &mut gpui::App) {
     let about = app.clone();
@@ -71,6 +78,9 @@ fn menus(app: gpui::Entity<app::App>, cx: &mut gpui::App) {
                 close_windows(cx);
             } else {
                 // The question must be seen.
+                if scripted() {
+                    return;
+                }
                 for window in cx.windows() {
                     let _ = window.update(cx, |_, window, _| window.activate_window());
                 }
@@ -148,6 +158,8 @@ fn main() {
             factory_ui::init(cx);
             let bounds = size(tokens::layout::WINDOW_WIDTH, tokens::layout::WINDOW_HEIGHT);
             let options = WindowOptions {
+                show: !scripted(),
+                focus: !scripted(),
                 window_bounds: Some(WindowBounds::centered(bounds, cx)),
                 titlebar: Some(TitlebarOptions {
                     title: Some(brand::NAME.into()),
@@ -186,6 +198,8 @@ fn main() {
                 .detach();
             })
             .detach();
-            cx.activate(true);
+            if !scripted() {
+                cx.activate(true);
+            }
         });
 }

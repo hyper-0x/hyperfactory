@@ -1,5 +1,5 @@
 /**
- * Linux sandbox for checks: bubblewrap, with a system-call filter of our own (SPEC.md, "Engine").
+ * Linux sandbox for checks and agents: bubblewrap, with a system-call filter of our own (SPEC.md, "Engine").
  * The system is read-only and the home folder empty; only the given folders can be written.
  */
 import { execFileSync } from 'node:child_process';
@@ -163,11 +163,11 @@ function writableByUs(path: string): boolean {
 const outermost = (paths: string[]) => paths.filter((path, i) => paths.indexOf(path) === i && !paths.some((other) => other !== path && within(path, other)));
 
 /** Nothing in a `hidden` folder can be seen but what `writable` and `readable` name. Each must be there. */
-export interface Places { writable: string[]; readable?: string[]; hidden?: string[] }
+export interface Places { writable: string[]; readable?: string[]; hidden?: string[]; agent?: boolean }
 /** Where sign-ins are: `paths` in the home folder or moved, `moved` the folders outside it that hold them. */
 export interface Secrets { paths: string[]; moved: string[] }
 
-function view({ writable, readable = [], hidden = [] }: Places, secrets: Secrets): string[] {
+function view({ writable, readable = [], hidden = [], agent = false }: Places, secrets: Secrets): string[] {
   const own = homes();
   if (own.includes(sep)) throw new Error('the home folder of this user is /, which cannot be kept from checks');
   const mounts = mounted();
@@ -194,7 +194,8 @@ function view({ writable, readable = [], hidden = [] }: Places, secrets: Secrets
   // As it is named, only with a home folder behind a link resolved, and where it really is.
   const both = (folder: string) => [within(folder, homedir()) ? join(real(homedir()), relative(homedir(), folder)) : join(folder), real(folder)];
   const programs = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).flatMap(both).flatMap((folder) => [folder, join(dirname(folder), 'lib')]);
-  const extra = programs.filter((folder) => covered(folder) && safe(folder) && safe(real(folder)) && isFolder(folder));
+  // An agent gets no program of the home folder but those named in `readable`.
+  const extra = agent ? [] : programs.filter((folder) => covered(folder) && safe(folder) && safe(real(folder)) && isFolder(folder));
   // Our own node, for the self-test: it may come with the desktop app.
   const back = outermost([...extra, ...[process.execPath, ...readable].map(real).filter(covered)]);
 

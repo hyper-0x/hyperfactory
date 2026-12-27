@@ -257,6 +257,20 @@ impl Client {
         self.post("/api/paperclip/off", &serde_json::json!({}))
     }
 
+    /// Returns at once, as `paperclip_on` does.
+    pub fn paperclip_install(&self) -> Result<PaperclipStatus, Error> {
+        self.post("/api/paperclip/install", &serde_json::json!({}))
+    }
+
+    pub fn paperclip_cancel_install(&self) -> Result<PaperclipStatus, Error> {
+        self.post("/api/paperclip/install/cancel", &serde_json::json!({}))
+    }
+
+    /// Deletes the program, never Paperclip's data.
+    pub fn paperclip_remove(&self) -> Result<PaperclipStatus, Error> {
+        self.post("/api/paperclip/remove", &serde_json::json!({}))
+    }
+
     /// What changes. Ends when the connection does; call again to reconnect,
     /// then read the state again, because changes in between are not repeated.
     pub fn events(&self) -> Result<Events, Error> {

@@ -84,6 +84,7 @@ export function createPaperclip(options: { dataDir: string; engine: Engine; stor
       url: phase === 'on' ? session!.url! : null,
       version: version(),
       detail: missing ? 'Paperclip is not installed.' : detail,
+      install: null, // installing from the app is not built yet
     };
   }
 

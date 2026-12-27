@@ -2016,6 +2016,8 @@ impl Element for Div {
             scroll_handle.scroll_to_active_item();
         }
 
+        // HyperOx: a box that scrolls follows the keyboard's focus.
+        let scrolled = self.interactivity.scroll_offset.clone();
         self.interactivity.prepaint(
             global_id,
             inspector_id,
@@ -2029,6 +2031,9 @@ impl Element for Div {
                     return hitbox;
                 }
 
+                let scrolled = scrolled.filter(|_| style.overflow.y == Overflow::Scroll);
+                // Only what is asked from inside is this box's to show.
+                let outer = scrolled.as_ref().and_then(|_| window.take_autoscroll());
                 window.with_image_cache(image_cache, |window| {
                     window.with_element_offset(scroll_offset, |window| {
                         if let Some(order_fn) = &self.prepaint_order_fn {
@@ -2049,6 +2054,30 @@ impl Element for Div {
                         listener(children_bounds, window, cx);
                     }
                 });
+
+                if let Some(offset) = scrolled {
+                    if let Some(mut target) = window.take_autoscroll() {
+                        // Room for the focus ring.
+                        let room = px(8.);
+                        let above = bounds.top() + room - target.top();
+                        let below = target.bottom() + room - bounds.bottom();
+                        let by = if above > px(0.) {
+                            above
+                        } else if below > px(0.) {
+                            -below.min(-above)
+                        } else {
+                            px(0.)
+                        };
+                        if by != px(0.) {
+                            offset.borrow_mut().y += by;
+                            target.origin.y += by;
+                            window.on_next_frame(|window, _| window.refresh());
+                        }
+                        window.request_autoscroll(target);
+                    } else if let Some(outer) = outer {
+                        window.request_autoscroll(outer);
+                    }
+                }
 
                 hitbox
             },
@@ -2325,6 +2354,11 @@ impl Interactivity {
 
         if let Some(focus_handle) = self.tracked_focus_handle.as_ref() {
             window.set_focus_handle(focus_handle, cx);
+            // HyperOx: ask the scroll box around to show it.
+            if window.reveal_focus && focus_handle.is_focused(window) {
+                window.reveal_focus = false;
+                window.request_autoscroll(bounds);
+            }
 
             if window.a11y.is_active() {
                 if let Some(global_id) = global_id {

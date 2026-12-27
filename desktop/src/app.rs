@@ -2,8 +2,10 @@
 //! runs on a background thread.
 
 use std::{
+    cell::Cell,
     collections::HashSet,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -61,6 +63,8 @@ pub enum Ask {
     Reject(String),
     Cancel(String),
     Install(ToolId),
+    InstallPaperclip,
+    RemovePaperclip,
     DeleteKey(ProviderId),
     /// Stop the service while a run is working.
     Switch(Then),
@@ -110,6 +114,8 @@ pub struct App {
     /// Grows with each question, so late answers are dropped.
     pub(crate) looks: u64,
     pub refused: Option<Refusal>,
+    /// The note of a refusal has arrived and is to be scrolled to.
+    pub reveal_refusal: Rc<Cell<bool>>,
     /// The licence notices an app bundle carries.
     pub notices: Vec<(String, String)>,
     pub data: PathBuf,
@@ -127,6 +133,10 @@ pub struct App {
     pub detail: Option<Result<(RunDetail, String), String>>,
     pub connections: Option<Result<Connections, String>>,
     pub paperclip: Option<Result<PaperclipStatus, String>>,
+    /// Why the last thing asked of Paperclip was not done.
+    pub paperclip_refused: Option<String>,
+    /// Cancel was pressed, and the install has not ended yet.
+    pub cancelling: bool,
     /// The choice the cards were last set to.
     shown_choice: Option<Selection>,
     pub ask: Option<Ask>,
@@ -221,7 +231,17 @@ impl App {
         {
             options.service_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/..").into();
         }
-        let data = settings::folder();
+        Self::with(options, settings::folder(), resources, window, cx)
+    }
+
+    /// `new` with its surroundings given, so that a test chooses them.
+    pub(crate) fn with(
+        options: Options,
+        data: PathBuf,
+        resources: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut library = Library::shipped();
         let theme_errors = library.load_folder(&data.join("themes"));
         let (choice, damaged) = settings::theme(&data);
@@ -260,6 +280,7 @@ impl App {
             looking: false,
             looks: 0,
             refused: None,
+            reveal_refusal: Default::default(),
             notices: resources.as_deref().map(notices).unwrap_or_default(),
             data,
             library,
@@ -273,6 +294,8 @@ impl App {
             detail: None,
             connections: None,
             paperclip: None,
+            paperclip_refused: None,
+            cancelling: false,
             shown_choice: None,
             ask: None,
             asked: 0,
@@ -337,6 +360,8 @@ impl App {
         self.detail = None;
         self.connections = None;
         self.paperclip = None;
+        self.paperclip_refused = None;
+        self.cancelling = false;
         self.shown_choice = None;
         self.close_question();
         self.busy = false;
@@ -586,7 +611,7 @@ impl App {
             cx,
             |client| client.paperclip(),
             |app, result, cx| {
-                app.paperclip = Some(result);
+                app.paperclip_is(result);
                 app.paperclip_slot.loading = false;
                 if std::mem::take(&mut app.paperclip_slot.again) {
                     app.refresh_paperclip(cx);
@@ -595,31 +620,65 @@ impl App {
         );
     }
 
+    fn paperclip_is(&mut self, now: Result<PaperclipStatus, String>) {
+        // The install question was about what has changed since.
+        if matches!(self.ask, Some(Ask::InstallPaperclip))
+            && !self.busy
+            && self.paperclip.as_ref() != Some(&now)
+        {
+            self.close_question();
+        }
+        if !matches!(&now, Ok(s) if s.install.as_ref().is_some_and(|i| i.running)) {
+            self.cancelling = false;
+        }
+        self.paperclip = Some(now);
+    }
+
+    /// Stops the install that is running.
+    pub fn cancel_paperclip_install(&mut self, cx: &mut Context<Self>) {
+        self.cancelling = true;
+        self.change_paperclip(cx, "The install was not cancelled", |c| {
+            c.paperclip_cancel_install()
+        });
+    }
+
     /// Switches Paperclip on or off.
     pub fn switch_paperclip(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change_paperclip(cx, "Paperclip was not switched", move |client| {
+            if on {
+                client.paperclip_on()
+            } else {
+                client.paperclip_off()
+            }
+        });
+    }
+
+    pub fn change_paperclip(
+        &mut self,
+        cx: &mut Context<Self>,
+        failed: &'static str,
+        work: impl FnOnce(Client) -> Result<PaperclipStatus, Error> + Send + 'static,
+    ) {
+        let asked = self.asked;
         self.busy = true;
-        self.failures.forget(&Screen::Connections);
-        self.request(
-            cx,
-            move |client| {
-                if on {
-                    client.paperclip_on()
-                } else {
-                    client.paperclip_off()
+        self.error = None;
+        self.paperclip_refused = None;
+        self.request(cx, work, move |app, result, cx| {
+            app.busy = false;
+            if app.asked == asked {
+                app.close_question();
+            }
+            match result {
+                Ok(status) => app.paperclip_is(Ok(status)),
+                Err(error) => {
+                    app.cancelling = false;
+                    app.paperclip_refused = Some(format!("{failed}: {error}"));
+                    app.reveal_refusal.set(true);
                 }
-            },
-            |app, result, cx| {
-                app.busy = false;
-                if let Err(error) = result {
-                    app.failures.put(
-                        Screen::Connections,
-                        format!("Paperclip was not switched: {error}"),
-                    );
-                }
-                // It may have moved on since the reply was made.
-                app.refresh_paperclip(cx);
-            },
-        );
+            }
+            // It may have moved on since the reply was made.
+            app.refresh_paperclip(cx);
+        });
         cx.notify();
     }
 
@@ -640,6 +699,9 @@ impl App {
             };
         if shown && screen != self.screen {
             self.failures.forget(&self.screen);
+        }
+        if self.screen == Screen::Connections && screen != self.screen {
+            self.paperclip_refused = None;
         }
         self.screen = screen;
         self.error = None;
@@ -738,6 +800,12 @@ impl App {
             }
             Some(Ask::Install(tool)) => {
                 self.change_connections(cx, "Not installed", move |c| c.install(tool))
+            }
+            Some(Ask::InstallPaperclip) => {
+                self.change_paperclip(cx, "Paperclip was not installed", |c| c.paperclip_install())
+            }
+            Some(Ask::RemovePaperclip) => {
+                self.change_paperclip(cx, "Paperclip was not removed", |c| c.paperclip_remove())
             }
             Some(Ask::DeleteKey(provider)) => {
                 self.change_connections(cx, "The key was not deleted", move |c| {

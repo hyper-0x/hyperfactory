@@ -1,5 +1,6 @@
 /**
- * The sandbox for checks and agents. On Linux: sandbox-linux.ts, for checks only. On macOS: a Seatbelt profile run by /usr/bin/sandbox-exec.
+ * The sandbox for checks and agents. On Linux: sandbox-linux.ts, and for an agent's internet relay.ts inside and
+ * internet.ts outside. On macOS: a Seatbelt profile run by /usr/bin/sandbox-exec.
  *
  * Adapted from Mastra, packages/core/src/workspace/sandbox/native-sandbox/seatbelt.ts
  * (Apache License 2.0, licenses/Apache-2.0-mastra.txt).
@@ -12,7 +13,11 @@
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PROXY_PORT } from './relay.ts';
 import { linuxSandbox } from './sandbox-linux.ts';
+
+const RELAY = fileURLToPath(new URL('./relay.ts', import.meta.url));
 
 const MACH_SERVICES = [
   'com.apple.distributed_notifications@Uv3',
@@ -107,6 +112,8 @@ function above(path: string): string[] {
  * which reads nothing in the home folder or the `closed` folders but `writable`, `readable` and `replaceable` (a sign-in file
  * that is rewritten in place of itself).
  * Nothing in a `hidden` folder can be read or started but what `writable` and `readable` name. Each must be there.
+ * An agent on Linux has its way out only when whoever runs the command serves it (`link: serveInternet`); there
+ * `loopbackPort` needs no opening, and no `replaceable` file is possible yet.
  */
 export function sandboxed(
   command: string[],
@@ -115,8 +122,19 @@ export function sandboxed(
   const moved = movedSecrets();
   // Both spellings: a secret folder may itself be a link to somewhere else.
   const secrets = [...SECRETS.map((name): [string, string] => [homedir(), name]), ...moved].flatMap(([base, name]) => [join(real(base), name), real(join(base, name))]);
-  if (process.platform === 'linux' && !options.network) return linuxSandbox(command, options, { paths: secrets, moved: moved.map(([base]) => base) });
-  if (process.platform !== 'darwin') throw new Error(`there is no sandbox for ${options.network ? 'agents' : 'checks'} on ${process.platform}`);
+  if (process.platform === 'linux') {
+    const places = { paths: secrets, moved: moved.map(([base]) => base) };
+    if (!options.network) return linuxSandbox(command, options, places);
+    // A file shown alone cannot be replaced by renaming another over it, and that is how it is renewed.
+    if (options.replaceable?.length) throw new Error('a sign-in file cannot be renewed inside the sandbox on Linux yet: use an API key');
+    return linuxSandbox([process.execPath, RELAY, String(PROXY_PORT), ...command], {
+      writable: options.writable,
+      readable: [...(options.readable ?? []), RELAY],
+      hidden: [...(options.closed ?? []), ...(options.hidden ?? [])],
+      agent: true,
+    }, places);
+  }
+  if (process.platform !== 'darwin') throw new Error(`there is no sandbox on ${process.platform}`);
   // Seatbelt matches real paths (/tmp is /private/tmp).
   const roots = options.writable.map((path) => quote(realpathSync.native(path)));
   // Both spellings: what is named may be a link.

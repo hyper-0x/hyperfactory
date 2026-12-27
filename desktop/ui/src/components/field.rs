@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_base::{
     InputBase, SwitchThumb, SwitchTrack, h_flex,
-    input::{Input, InputState, Textarea, TextareaState},
+    input::{IndentInline, Input, InputState, OutdentInline, Textarea, TextareaState},
     v_flex,
 };
 
@@ -99,6 +99,16 @@ impl RenderOnce for TextArea {
                 .h(tokens::layout::TEXT_AREA)
                 .py(tokens::space::S)
                 .overflow_hidden()
+                // Tab goes on to the next control, as everywhere else: these
+                // are sentences and lists, not code to indent.
+                .capture_action(|_: &IndentInline, window, cx| {
+                    cx.stop_propagation();
+                    window.focus_next(cx);
+                })
+                .capture_action(|_: &OutdentInline, window, cx| {
+                    cx.stop_propagation();
+                    window.focus_prev(cx);
+                })
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     state.update(cx, |state, cx| state.focus(window, cx))
                 })
