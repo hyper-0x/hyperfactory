@@ -3,7 +3,7 @@
 // PATH stops, delays, fails or swaps folders at the steps of publishing.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -530,4 +530,40 @@ describe('a branch of the run\'s name that is ahead of the approved commit', () 
     agrees(f, run.id);
     assert.equal(f.get(run.id).state, 'DONE');
   });
+});
+
+test('the note that our writing has begun is saved before update-ref starts', async (t) => {
+  const g = gate(t);
+  const started = join(tempDir(t), 'started');
+  let early: boolean | undefined;
+  const f = makeFactory(t, { store: watched((event) => {
+    if (event.type !== 'writing') return;
+    // Nothing else of ours runs meanwhile; a git that was started before this does.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+    early = existsSync(started);
+  }) });
+  const run = await f.go();
+  g.set('before-update-ref', `: > '${started}'\n`);
+  await approve(f, run);
+  await f.engine.idle();
+  assert.equal(early, false);
+  assert.ok(existsSync(started));
+  assert.equal(f.get(run.id).state, 'DONE');
+});
+
+test('a link is looked for in the git folder that is written to, not the one of the start', async (t) => {
+  const root = tempDir(t);
+  const [main, moved, project, outside] = [initRepo(join(root, 'main')), join(root, 'main-moved'), join(root, 'linked'), join(root, 'outside')];
+  git(main, 'worktree', 'add', '-q', '-b', 'work', project);
+  const f = makeFactory(t, { root, repo: project });
+  const run = await f.go();
+  renameSync(main, moved);
+  git(moved, 'worktree', 'repair', project);
+  mkdirSync(outside);
+  symlinkSync(outside, join(moved, '.git/refs/heads/factory'));
+  await approve(f, run);
+  await f.engine.idle();
+  assert.equal(f.get(run.id).state, 'NEEDS_ATTENTION');
+  assert.match(f.get(run.id).reason!, /is a link/);
+  assert.deepEqual(tree(outside), {});
 });
