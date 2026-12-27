@@ -52,10 +52,12 @@ describe('with GNOME Keyring', { skip: !linux && 'Linux only' }, () => {
   /** A bus and a key store of this test alone; the service's variables point at it. */
   async function session(t: TestContext) {
     const home = tempDir(t);
-    const env = { ...process.env, HOME: home, XDG_DATA_HOME: join(home, 'data'), XDG_RUNTIME_DIR: home };
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_RUNTIME_DIR: home };
+    delete env.XDG_DATA_HOME;
     const children: ChildProcess[] = [];
+    // The key ring's daemon ends with its bus.
     cleanup(t, async () => {
-      for (const child of children.reverse()) {
+      for (const child of children) {
         const ended = once(child, 'exit');
         try { process.kill(-child.pid!, 'SIGKILL'); } catch { continue; }
         await ended;
@@ -69,9 +71,7 @@ describe('with GNOME Keyring', { skip: !linux && 'Linux only' }, () => {
     cleanup(t, () => { if (before === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS; else process.env.DBUS_SESSION_BUS_ADDRESS = before; });
     const busEnv = { ...env, DBUS_SESSION_BUS_ADDRESS: address as string };
     const gdbus = (...args: string[]) => execFileSync('gdbus', ['call', '--session', '-d', 'org.freedesktop.secrets', ...args], { env: busEnv, encoding: 'utf8' });
-    const daemon = spawn('gnome-keyring-daemon', ['--unlock', '--foreground', '--components=secrets'], { env: busEnv, detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
-    children.push(daemon);
-    daemon.stdin!.end('invented-password');
+    execFileSync('gnome-keyring-daemon', ['--unlock', '--components=secrets'], { env: busEnv, input: 'invented-password', stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 });
     const locked = () => gdbus('-o', '/org/freedesktop/secrets/aliases/default', '-m', 'org.freedesktop.DBus.Properties.Get', 'org.freedesktop.Secret.Collection', 'Locked');
     await eventually('the key ring is open', 30_000, () => {
       try { return locked().includes('false'); } catch { return false; }
