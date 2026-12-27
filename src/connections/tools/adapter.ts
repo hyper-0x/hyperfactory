@@ -63,6 +63,8 @@ export interface ToolAdapter {
     /** For an answer that `read` cannot settle from the one reply. */
     confirm?(sign: Sign, stdout: string, ask: Ask): Promise<Sign>;
   } | null;
+  /** Why its own sign-in cannot be used on this system, in one sentence; then only a key. */
+  keyOnly?: string;
   /** Said when signed out: a way to sign in that the sign-in button does not take. */
   signedOutHint?: string;
   /** Always shown with the tool: a limit the user should know. */

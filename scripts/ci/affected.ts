@@ -9,21 +9,18 @@ import { dirname, join, posix } from 'node:path';
 export type Graph = Record<string, string[]>;
 export interface Jobs { core: boolean; tests: string[]; rust: boolean; deps: boolean }
 
-// These need agents, the Keychain or the macOS sandbox for agents, so Linux cannot run them. A new test file is in
-// neither list, so it runs in the plain job on Linux and fails loudly there if it needs a sandbox.
-export const MAC_ONLY = [
+// These run checks or agents, so on Linux they need bubblewrap and have jobs of their own. A new test file is not
+// in the list, so it runs in the plain job on Linux and fails loudly there if it needs a sandbox.
+export const SANDBOX = [
   'test/agent-leftovers.test.ts',
   'test/agent-runs.test.ts',
   'test/agents.test.ts',
+  'test/attacks-linux.test.ts',
   'test/claude-sign-in.test.ts',
   'test/claude-worker.test.ts',
+  'test/connections-linux.test.ts',
   'test/connections-server.test.ts',
   'test/connections.test.ts',
-  'test/key-rule.test.ts',
-];
-// These run checks, so on Linux they need bubblewrap and have jobs of their own.
-export const SANDBOX = [
-  'test/attacks-linux.test.ts',
   'test/engine-steps.test.ts',
   'test/engine.test.ts',
   'test/git-lies.test.ts',
@@ -31,6 +28,7 @@ export const SANDBOX = [
   'test/hostile-check.test.ts',
   'test/hostile-worker.test.ts',
   'test/internet-linux.test.ts',
+  'test/key-rule.test.ts',
   'test/main.test.ts',
   'test/prepare.test.ts',
   'test/process.test.ts',
@@ -96,6 +94,6 @@ if (import.meta.main) {
   console.log(`core=${jobs.core}\nrust=${jobs.rust}\ndeps=${jobs.deps}`);
   console.log(`full=${jobs.tests.length > 0 && jobs.tests.length === Object.keys(graph).length}`);
   console.log(`tests=${jobs.tests.join(' ')}`);
-  console.log(`linux_tests=${jobs.tests.filter((test) => ![...MAC_ONLY, ...SANDBOX].includes(test)).join(' ')}`);
+  console.log(`linux_tests=${jobs.tests.filter((test) => !SANDBOX.includes(test)).join(' ')}`);
   console.log(`sandbox_tests=${jobs.tests.filter((test) => SANDBOX.includes(test)).join(' ')}`);
 }

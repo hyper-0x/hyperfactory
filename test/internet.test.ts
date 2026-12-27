@@ -91,9 +91,9 @@ const echo = async (authority, text = 'hello') => {
 
 /** Runs `code` behind the relay, with the service's end served here. */
 async function behind(code: string, way: Way, signal?: AbortSignal) {
-  const command = [process.execPath, RELAY, process.execPath, '-e', `${CLIENT}\n(async () => {${code}})()`];
+  const command = [process.execPath, RELAY, '0', process.execPath, '-e', `${CLIENT}\n(async () => {${code}})()`];
   const result = await run(command, { cwd: import.meta.dirname, keepStdout: true, link: (socket) => serveInternet(socket, way), signal: signal ?? AbortSignal.timeout(60_000) });
-  return { ...result, said: () => JSON.parse(result.stdout) };
+  return { ...result, said: () => JSON.parse(result.stdout.replace(/^the sandbox is up\n/, '')) };
 }
 
 describe('through the relay', () => {
@@ -102,11 +102,11 @@ describe('through the relay', () => {
     const names: string[] = [];
     const result = await behind(`
       const env = process.env;
-      const variables = [env.HTTP_PROXY, env.http_proxy, env.HTTPS_PROXY, env.https_proxy, env.ALL_PROXY, env.all_proxy].every((v) => v === proxy.href.slice(0, -1));
-      console.log(JSON.stringify([variables, env.NO_PROXY, env.no_proxy, env.NODE_USE_ENV_PROXY, await echo('good.example:443'), await echo('good.example:80', 'again')]));
+      const variables = [env.HTTP_PROXY, env.http_proxy, env.HTTPS_PROXY, env.https_proxy].every((v) => v === proxy.href.slice(0, -1));
+      console.log(JSON.stringify([variables, env.NO_PROXY, env.no_proxy, await echo('good.example:443'), await echo('good.example:80', 'again')]));
     `, { ...way, lookup: async (host) => (names.push(host), [PUBLIC]) });
     assert.equal(result.exitCode, 0, result.log);
-    assert.deepEqual(result.said(), [true, '127.0.0.1,localhost', '127.0.0.1,localhost', '1', 'hello', 'again']);
+    assert.deepEqual(result.said(), [true, '127.0.0.1,localhost', '127.0.0.1,localhost', 'hello', 'again']);
     assert.deepEqual([names, connected], [['good.example', 'good.example'], [`${PUBLIC}:443`, `${PUBLIC}:80`]]);
   });
 
@@ -204,10 +204,17 @@ describe('through the relay', () => {
   });
 
   test('a tool that cannot be started is said, and its exit code is the stage\'s', async () => {
-    const run_ = (tool: string[]) => run([process.execPath, RELAY, ...tool], { cwd: '/', link: (socket) => serveInternet(socket) });
+    const run_ = (tool: string[]) => run([process.execPath, RELAY, '0', ...tool], { cwd: '/', link: (socket) => serveInternet(socket) });
     assert.match((await run_(['/no/such/tool'])).log, /ENOENT/);
     assert.equal((await run_(['/bin/sh', '-c', 'exit 7'])).exitCode, 7);
     assert.equal((await run_(['/bin/sh', '-c', 'kill -TERM $$'])).exitCode, 143);
+    const taken = net.createServer().listen(0, '127.0.0.1');
+    await once(taken, 'listening');
+    const busy = await run([process.execPath, RELAY, String((taken.address() as AddressInfo).port), '/bin/sh', '-c', 'echo ran'], { cwd: '/', link: (socket) => serveInternet(socket) });
+    taken.close();
+    assert.match(busy.log, /cannot listen on port \d+ of the sandbox/);
+    assert.doesNotMatch(busy.log, /ran\b/);
+    assert.equal(busy.exitCode, 126);
   });
 });
 

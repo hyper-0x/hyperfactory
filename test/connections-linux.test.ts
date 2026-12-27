@@ -1,30 +1,30 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import type { Run } from '../src/contract.ts';
-import { ConnectionsError, createConnections } from '../src/connections/connections.ts';
-import { linux, put, script, tempDir } from './helpers.ts';
+import { ConnectionsError } from '../src/connections/connections.ts';
+import { linux, put } from './helpers.ts';
+import { seenIn, workshop } from './tools.ts';
 
-test('on Linux the AI tools are shown as not supported and refused, and the demo tool can be chosen', { skip: !linux && 'Linux only' }, async (t) => {
-  const root = tempDir(t);
-  const [bin, log] = [join(root, 'bin'), join(root, 'ran')];
-  // Every program that could be asked notes that it ran.
-  for (const name of ['claude', 'codex', 'opencode', 'pi', 'security', 'open', 'npm']) script(join(bin, name), `#!/bin/sh\necho "$0" >> '${log}'\necho 1.0\n`);
-  const own = { programs: { secretTool: join(bin, 'none'), security: join(bin, 'security'), open: join(bin, 'open'), npm: join(bin, 'npm') } };
-  const connections = createConnections({ dataDir: join(root, 'data'), home: root, path: bin, ...own });
-  const list = await connections.list();
-  assert.deepEqual(list.tools.map((tool) => tool.id), ['demo', 'claude', 'codex', 'opencode', 'pi']);
-  for (const tool of list.tools.slice(1)) assert.deepEqual([tool.signIn, tool.detail, tool.path, tool.install, tool.providers], ['unsupported', 'Works on macOS only for now.', null, null, []]);
-  const refused = (error: unknown) => error instanceof ConnectionsError && error.status === 409 && /macOS only/.test(error.message);
-  const claude = { tool: 'claude', auth: 'own', provider: null, model: null };
-  for (const act of [() => connections.select(claude), () => connections.select({ tool: 'pi', auth: 'key', provider: 'openai', model: 'm' }), () => connections.install('pi'), () => connections.signIn('claude')]) await assert.rejects(act, refused);
+test('on Linux codex has no sign-in of its own: said where it is shown, chosen, signed in and run', { skip: !linux && 'Linux only' }, async (t) => {
+  const w = workshop(t, { keychain: true });
+  const why = /Codex on Linux works with an OpenAI API key only for now/;
+  const codex = (await w.connections.list()).tools.find((tool) => tool.id === 'codex')!;
+  assert.deepEqual([codex.signIn, codex.providers], ['not-needed', ['openai']]);
+  assert.match(codex.detail!, why);
+  const refused = (error: unknown) => error instanceof ConnectionsError && error.status === 409 && why.test(error.message);
+  const own = { tool: 'codex', auth: 'own', provider: null, model: null };
+  await assert.rejects(w.connections.select(own), refused);
+  await assert.rejects(w.connections.signIn('codex'), refused);
   // Chosen elsewhere, say by a data folder that came from a Mac.
-  put(root, { 'data/connections.json': JSON.stringify(claude) });
-  const run = { title: 'x', description: '', feedback: null } as Run;
-  const built = await connections.worker().pin().build({ run, worktreePath: root }, new AbortController().signal);
+  put(w.dataDir, { 'connections.json': JSON.stringify(own) });
+  put(w.home, { '.codex/auth.json': 'SIGN-IN' });
+  const built = await w.build();
   assert.equal(built.exitCode, null);
-  assert.match(built.log, /macOS only/);
-  assert.equal((await connections.select({ tool: 'demo', auth: 'none', provider: null, model: null })).selected?.tool, 'demo');
-  assert.equal(existsSync(log), false, 'nothing ran');
+  assert.match(built.log, why);
+  await w.connections.saveKey('openai', 'sk-FAKE-0123456789');
+  await w.withKey('codex', 'openai');
+  const seen = seenIn((await w.build()).log);
+  assert.equal(seen.signIn, null);
+  // Its shell is handed the way out too.
+  assert.ok(seen.argv.includes('shell_environment_policy.set.HTTPS_PROXY="http://127.0.0.1:3128"'), seen.argv.join(' '));
+  assert.ok(seen.env.includes('HTTPS_PROXY') && seen.env.includes('https_proxy'));
 });

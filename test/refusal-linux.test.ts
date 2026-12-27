@@ -8,7 +8,9 @@ import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { cleanup, initRepo, linux, makeConfig, node, put, tempDir } from './helpers.ts';
+import { makeFactory } from './factory.ts';
+import { cleanup, initRepo, linux, makeConfig, node, put, script, tempDir } from './helpers.ts';
+import { ready } from './tools.ts';
 
 const BWRAP = '/usr/bin/bwrap';
 const root = (command: string, ...args: string[]) => execFileSync('sudo', ['/bin/sh', '-c', command, 'sh', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -30,6 +32,18 @@ async function start(t: TestContext, data?: string, before: string[] = []): Prom
   return err;
 }
 
+/** A run with an agent whose sandbox does not start: the run says why, and the tool was not run. */
+async function agentIsNotRun(t: TestContext, says: RegExp): Promise<void> {
+  const w = await ready(t, 'pi', 'key');
+  const ran = join(w.home, '..', 'ran');
+  script(join(w.bin, 'pi'), `#!/bin/sh\n[ "$1" = --version ] && { echo 1.0; exit 0; }\necho ran > '${ran}'\n`);
+  const f = makeFactory(t, { root: w.home, dataDir: w.dataDir, worker: w.connections.worker(), config: { maxAttempts: 3 } });
+  const run = await f.go();
+  assert.deepEqual([run.state, run.triesUsed], ['NEEDS_ATTENTION', 1]);
+  assert.match(run.reason ?? '', says);
+  assert.equal(existsSync(ran), false, 'the tool was not run');
+}
+
 test('every reason not to start, and the way out of each', { skip: (!linux || !process.env['FACTORY_TEST_THROWAWAY']) && 'only on a throwaway computer' }, async (t) => {
   const commands = (text: string) => [...text.matchAll(/"(sudo [^"]+)"/g)].map((m) => m[1]!);
   const follow = (text: string) => { for (const command of commands(text)) execFileSync('/bin/sh', ['-c', command.replace('apt install', 'apt-get install -y')], { stdio: ['ignore', 'ignore', 'inherit'] }); };
@@ -38,6 +52,7 @@ test('every reason not to start, and the way out of each', { skip: (!linux || !p
     assert.equal(existsSync(BWRAP), false);
     const refusal = await start(t);
     assert.match(refusal ?? '', /not installed/);
+    await agentIsNotRun(t, /^The sandbox for Pi cannot work here, so Pi was not run: bubblewrap .* is not installed/);
     follow(refusal!);
     assert.ok(existsSync(BWRAP));
   });
@@ -51,6 +66,7 @@ test('every reason not to start, and the way out of each', { skip: (!linux || !p
     const refusal = await start(t);
     assert.match(refusal ?? '', /Ubuntu/);
     assert.equal(commands(refusal!).length, 3);
+    await agentIsNotRun(t, /^The sandbox for Pi did not start, so Pi was not run\. Ubuntu does not let bubblewrap/);
     follow(refusal!);
     assert.equal(await start(t), null, 'the commands it gives are enough');
   });

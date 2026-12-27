@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import type { Run } from '../src/contract.ts';
-import { cleanup, descendants, eventually, initRepo, makeConfig, node, put, script, tempDir } from './helpers.ts';
+import { cleanup, descendants, eventually, initRepo, makeConfig, node, put, script, tempDir, mac } from './helpers.ts';
 import { workshop } from './tools.ts';
 
 const VARIABLES = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID'];
@@ -62,8 +62,10 @@ describe('a sign-in we cannot use yet', () => {
       assert.equal((await w.build()).exitCode, 0, text);
     }
     const other = workshop(t, { env: { FACTORY_CLAUDE_ENV: 'ANTHROPIC_API_KEY' } });
-    await other.choose('codex');
-    assert.equal((await other.build()).exitCode, 0);
+    if (mac) {
+      await other.choose('codex');
+      assert.equal((await other.build()).exitCode, 0);
+    }
   });
 });
 

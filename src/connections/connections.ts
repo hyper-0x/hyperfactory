@@ -8,7 +8,7 @@ import { install as runInstall } from './install.ts';
 import { openKeychain } from './keychain.ts';
 import { KeyStoreError, openSecretStore } from './secret-store.ts';
 import { parseSelection, readSelection, writeSelection } from './selection.ts';
-import { signIn as openSignIn } from './signin.ts';
+import { NoTerminal, signIn as openSignIn, signInOnLinux } from './signin.ts';
 import type { Sign, ToolAdapter } from './tools/adapter.ts';
 import { claude } from './tools/claude.ts';
 import { codex } from './tools/codex.ts';
@@ -22,10 +22,9 @@ const PROVIDERS: { id: ProviderId; name: string }[] = [
   { id: 'openai', name: 'OpenAI' },
   { id: 'openrouter', name: 'OpenRouter' },
 ];
-const mac = process.platform === 'darwin';
-/** Agents need more than the Linux sandbox gives yet. */
-const refusal = mac ? null : 'Works on macOS only for now.';
-const keys = mac || process.platform === 'linux';
+const linux = process.platform === 'linux';
+/** Agents and keys need a sandbox and a key store that only these two have here. */
+const refusal = linux || process.platform === 'darwin' ? null : 'Works on macOS and Linux only.';
 const KEY = /^[\x21-\x7e]{8,512}$/;
 
 /** A refusal the server can answer with: its status and a message that is safe to show. */
@@ -67,7 +66,7 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
   };
   mkdirSync(places.dataDir, { recursive: true });
   const programs = options.programs ?? {};
-  const keychain = process.platform === 'linux'
+  const keychain = linux
     ? openSecretStore({ secretTool: programs.secretTool ?? '/usr/bin/secret-tool', cwd: places.dataDir })
     : openKeychain({ security: programs.security ?? '/usr/bin/security', file: options.keychain, cwd: places.dataDir });
   const installs = new Map<ToolId, { running: boolean; error: string | null }>();
@@ -92,17 +91,13 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
     if (refusal) throw new ConnectionsError(409, refusal);
   }
 
-  function keysSupported(): void {
-    if (!keys) throw new ConnectionsError(409, refusal!);
-  }
-
   /** A key store's own reason reaches the person. */
   const told = (error: unknown): never => {
     throw error instanceof KeyStoreError ? new ConnectionsError(409, error.message) : error;
   };
 
   async function hasKey(id: ProviderId): Promise<{ hasKey: boolean; problem?: string }> {
-    if (!keys) return { hasKey: false };
+    if (refusal) return { hasKey: false };
     try {
       return { hasKey: await keychain.has(id) };
     } catch (error) {
@@ -128,7 +123,7 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
       version: found,
       signIn: sign.signIn,
       billing: sign.billing,
-      detail: [path ? null : missing, sign.reason, sign.signIn === 'out' ? tool.signedOutHint : null, tool.note].filter(Boolean).join(' ') || null,
+      detail: [path ? null : missing, tool.keyOnly, sign.reason, sign.signIn === 'out' ? tool.signedOutHint : null, tool.note].filter(Boolean).join(' ') || null,
       install: tool.install
         ? {
             package: tool.install.package,
@@ -160,6 +155,8 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
       const selection = parseSelection(value);
       if (typeof selection === 'string') throw new ConnectionsError(400, selection);
       if (selection.tool !== 'demo') supported();
+      const keyOnly = TOOLS.find((t) => t.id === selection.tool)?.keyOnly;
+      if (selection.auth === 'own' && keyOnly) throw new ConnectionsError(409, keyOnly);
       writeSelection(places.dataDir, selection);
       notify();
       return list();
@@ -169,13 +166,13 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
       if (typeof key !== 'string' || !KEY.test(key)) {
         throw new ConnectionsError(400, 'a key is 8 to 512 printable characters without spaces');
       }
-      keysSupported();
+      supported();
       await keychain.save(id, key).catch(told);
       return list();
     },
     async deleteKey(provider) {
       const id = providerId(provider);
-      keysSupported();
+      supported();
       await keychain.remove(id).catch(told);
       return list();
     },
@@ -198,10 +195,16 @@ export function createConnections(options: ConnectionsOptions): ConnectionsServi
     async signIn(id) {
       const tool = adapter(id);
       supported();
+      if (tool.keyOnly) throw new ConnectionsError(409, tool.keyOnly);
       if (!tool.signInArgs) throw new ConnectionsError(400, `${tool.name} has no sign-in of its own here`);
       const path = findTool(tool, places);
       if (!path) throw new ConnectionsError(409, `${tool.name} was not found`);
-      await openSignIn(tool, path, programs.open ?? '/usr/bin/open', places);
+      if (!linux) await openSignIn(tool, path, programs.open ?? '/usr/bin/open', places);
+      else {
+        await signInOnLinux(tool, path, places).catch((error: unknown) => {
+          throw error instanceof NoTerminal ? new ConnectionsError(409, error.message) : error;
+        });
+      }
       return list();
     },
     subscribe(listener) {

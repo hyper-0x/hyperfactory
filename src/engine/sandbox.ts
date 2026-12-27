@@ -14,6 +14,7 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PROXY_PORT } from './relay.ts';
 import { linuxSandbox } from './sandbox-linux.ts';
 
 const RELAY = fileURLToPath(new URL('./relay.ts', import.meta.url));
@@ -126,7 +127,7 @@ export function sandboxed(
     if (!options.network) return linuxSandbox(command, options, places);
     // A file shown alone cannot be replaced by renaming another over it, and that is how it is renewed.
     if (options.replaceable?.length) throw new Error('a sign-in file cannot be renewed inside the sandbox on Linux yet: use an API key');
-    return linuxSandbox([process.execPath, RELAY, ...command], {
+    return linuxSandbox([process.execPath, RELAY, String(PROXY_PORT), ...command], {
       writable: options.writable,
       readable: [...(options.readable ?? []), RELAY],
       hidden: [...(options.closed ?? []), ...(options.hidden ?? [])],

@@ -3,7 +3,7 @@ import http from 'node:http';
 import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import type { Connections } from '../src/contract.ts';
-import { cleanup, put } from './helpers.ts';
+import { cleanup, put, mac } from './helpers.ts';
 import { refusedWith, serve, signIn } from './serve.ts';
 import { workshop } from './tools.ts';
 
@@ -40,7 +40,7 @@ test('list, select, keys and delete', async (t) => {
   assert.deepEqual([gone.status, hasKey(gone.json)], [200, []]);
 });
 
-test('sign-in: 202, and 409 when the tool is not there', async (t) => {
+test('sign-in: 202, and 409 when the tool is not there', { skip: !mac && 'signin.test.ts has the terminals of Linux' }, async (t) => {
   const { w, s } = await screen(t, { tools: ['claude'] });
   const reply = await s.post('/api/connections/sign-in', { tool: 'claude' });
   assert.equal(reply.status, 202);
