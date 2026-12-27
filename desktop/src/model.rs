@@ -82,6 +82,11 @@ pub fn paperclip_removable(status: &PaperclipStatus) -> bool {
     status.state == PaperclipState::Off && status.install.is_none()
 }
 
+/// The install's error, unless the refusal shown above it already says it.
+pub fn unsaid<'a>(error: &'a str, refused: Option<&str>) -> Option<&'a str> {
+    (!refused.is_some_and(|said| said.contains(error))).then_some(error)
+}
+
 /// Whether an address is a plain http page of this computer, the only kind the
 /// app hands to the browser for another program.
 pub fn local_url(url: &str) -> bool {
@@ -792,6 +797,16 @@ mod tests {
             "createdAt": "", "updatedAt": "",
         });
         serde_json::from_value(serde_json::json!({ "run": run, "events": events })).unwrap()
+    }
+
+    #[test]
+    fn an_install_error_is_left_out_only_when_the_refusal_says_it() {
+        let error = "Too little disk.";
+        let same = "Paperclip was not installed: Too little disk.";
+        let other = "The install was not cancelled: Paperclip is not being installed";
+        assert_eq!(unsaid(error, Some(same)), None);
+        assert_eq!(unsaid(error, Some(other)), Some(error));
+        assert_eq!(unsaid(error, None), Some(error));
     }
 
     #[test]

@@ -306,9 +306,13 @@ impl App {
                 .into_any_element();
         }
         let (mut card, label) = match &install.error {
-            // A refusal just now is said instead: often in the same words.
-            Some(_) if self.paperclip_refused.is_some() => (card, "Install again…"),
-            Some(error) => (card.child(self.revealed(error)), "Install again…"),
+            Some(error) => {
+                let card = match model::unsaid(error, self.paperclip_refused.as_deref()) {
+                    Some(error) => card.child(self.revealed(error)),
+                    None => card,
+                };
+                (card, "Install again…")
+            }
             None => {
                 let (badge, word) = model::paperclip_word(PaperclipState::Missing);
                 (
