@@ -257,11 +257,6 @@ test('npm, workspaces, make, cargo and git work in a check, also with the data f
     // On Linux rustup's tools are in the home folder, which checks do not see (SPEC.md, "Limits").
     ...(mac && spawnSync('cargo', ['--version']).status === 0 ? [sh('cargo', 'cargo test --offline')] : []),
   ];
-  if (!mac) {
-    const f = makeFactory(t, { repo, config: { ...withFolders, checks: [sh('cargo', 'command -v cargo; cargo test --offline')] } });
-    const run = await f.go();
-    t.diagnostic(`CARGO ${run.state} ${JSON.stringify(f.results(run.id))}`);
-  }
   await passes(t, repo, checks, withFolders, join(repo, 'data'));
   await passes(t, repo, checks, withFolders);
 });
