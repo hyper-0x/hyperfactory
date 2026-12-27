@@ -23,6 +23,8 @@ const WSL = 'C:\\Program Files\\WSL\\wsl.exe';
 const NAME = 'hf-build';
 
 function must(program, args, options = {}) {
+  // Said before it starts, so that the log of a step that hangs shows which one.
+  console.log(`${new Date().toISOString().slice(11, 19)} ${args.join(' ')}`);
   const done = spawnSync(program, args, { env: { ...process.env, WSL_UTF8: '1' }, maxBuffer: 1 << 28, timeout: 900_000, ...options });
   if (done.status !== 0) throw new Error(`${program} ${args.join(' ')}: ${done.status}\n${done.stdout ?? ''}${done.stderr ?? ''}`);
   return done.stdout;
