@@ -8,8 +8,8 @@ use factory_ui::{
     v_flex, visible, visible_line,
 };
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, IntoElement, ParentElement as _, SharedString,
-    Styled as _, div, prelude::FluentBuilder as _,
+    AnyElement, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _,
 };
 
 use super::{failed, loading, on, page};
@@ -21,6 +21,16 @@ use crate::{
 /// A part of a card: a heading line and what belongs to it.
 fn part() -> gpui::Div {
     v_flex().w_full().gap(tokens::space::XS)
+}
+
+/// Named, so that a test can find it.
+fn marked(name: &'static str, child: impl IntoElement) -> AnyElement {
+    div()
+        .flex_none()
+        .w_full()
+        .debug_selector(move || name.to_owned())
+        .child(child)
+        .into_any_element()
 }
 
 impl App {
@@ -131,10 +141,19 @@ impl App {
         if let Some(sha) = &run.head_sha {
             about = about.child(KeyValue::new("Change id", sha.clone()).mono());
         }
-        if run.state == RunState::AwaitingApproval
-            && let Some(note) = self.packages_untried(detail)
-        {
-            body.push(ErrorNote::new(note).into_any_element());
+        if run.state == RunState::AwaitingApproval {
+            if let Some(Err(error)) = &self.state {
+                // Some warnings come from the state, so their absence says nothing.
+                body.push(marked("run-unknown", failed(&me, error)));
+            }
+            if let Some(note) = self.packages_untried(detail) {
+                body.push(ErrorNote::new(note).into_any_element());
+            }
+            if diff.is_empty()
+                && let Some(warning) = model::not_shown(detail, diff)
+            {
+                body.push(marked("run-not-shown", ErrorNote::new(warning)));
+            }
         }
         if model::needs_connections(detail) {
             body.push(
@@ -176,7 +195,8 @@ impl App {
 
         body.extend(self.checks(detail, cx));
         body.extend(review(detail, cx));
-        body.extend(changes(detail, diff, &me));
+        // Drawn behind a question, a change is not seen.
+        body.extend(changes(detail, diff, self.ask.is_none().then_some(&me)));
         body.extend(agents(detail));
         body.extend(model::accepted(detail).next().map(|_| events(detail, cx)));
         page(SharedString::from(format!("run-{id}")), header, body)
@@ -290,7 +310,7 @@ fn clipped() -> gpui::Div {
     div().min_w_0().overflow_hidden()
 }
 
-fn changes(detail: &RunDetail, diff: &str, app: &Entity<App>) -> Option<AnyElement> {
+fn changes(detail: &RunDetail, diff: &str, app: Option<&Entity<App>>) -> Option<AnyElement> {
     let files = model::changed_files(detail);
     if diff.is_empty() && files.is_empty() {
         return None;
@@ -313,11 +333,12 @@ fn changes(detail: &RunDetail, diff: &str, app: &Entity<App>) -> Option<AnyEleme
         // Its own state, scroll position included, for each commit.
         let commit = detail.run.head_sha.clone().unwrap_or_default();
         let id = SharedString::from(format!("diff-{}-{commit}", detail.run.id));
-        let app = app.clone();
-        card = card.child(
-            DiffView::new(id, diff.to_owned())
-                .on_end(move |_, cx| app.update(cx, |app, cx| app.saw_end(commit.clone(), cx))),
-        );
+        let mut view = DiffView::new(id, diff.to_owned());
+        if let Some(app) = app.cloned() {
+            view =
+                view.on_end(move |_, cx| app.update(cx, |app, cx| app.saw_end(commit.clone(), cx)));
+        }
+        card = card.child(view);
     }
     Some(card.into_any_element())
 }

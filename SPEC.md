@@ -247,7 +247,9 @@ GET /api/events also sends `data: {"paperclip": true}` when the status changes, 
 
 **Paperclip under Connections.** While not installed: Install, which first says the version, the folder, the disk space and that it comes from npm; while installing: Cancel and no percentage; after a failure: the service's sentence and Install again. Installed and off: Remove, after a question that says it is removed for all projects and their tasks and data stay. A refusal is said in the card; after Cancel the card says Cancelling until the install has ended. What the service says about an installed Paperclip that has not failed, such as that a newer one can be installed, is a plain note.
 
-**Approve.** The question shows first, without scrolling, that the end of the change was not reached, that the change was cut and that package lists changed (long paths cut in the middle). A long question scrolls, also by keyboard.
+**Approve.** The question shows first, without scrolling, that the end of the change was not reached, that the change was cut and that package lists changed (long paths cut in the middle). A long question scrolls, also by keyboard. Without the loaded run, its diff and the state there is no approving: the question says so and offers to load again. Changed files with an empty diff are warned about on the page and in the question. A diff drawn behind a question does not count as seen.
+
+**Diffs and logs.** A column left of the text is the app's own: the sign of a diff line, and a mark beside every further row of a wrapped or split line. Copying gives the text as it was.
 
 **Keys.** Esc closes every question. Cmd+W (asks as quitting does), Cmd+M, Cmd+H, Cmd+Opt+H, Cmd+comma; a Window menu; smallest window 800x560; the title bar follows a chosen theme.
 

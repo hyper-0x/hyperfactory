@@ -78,32 +78,42 @@ impl App {
                     .child(TextArea::new("Description", &self.description));
             }
             Ask::Approve { run, sha } => {
-                let shown = match &self.detail {
-                    Some(Ok((detail, diff))) if detail.run.id == *run => Some((detail, diff)),
-                    _ => None,
-                };
-                let branch = shown.and_then(|(detail, _)| detail.run.branch.clone());
-                // What must be known first, so that it is seen without scrolling.
-                let diff = shown.is_some_and(|(_, diff)| !diff.is_empty());
-                if diff && !self.seen_end.contains(sha) {
+                if let Some((detail, diff)) = self.loaded(run, sha) {
+                    let branch = detail.run.branch.as_deref();
+                    // What must be known first, so that it is seen without scrolling.
+                    if !diff.is_empty() && !self.seen_end.contains(sha) {
+                        dialog = dialog.child(marked(
+                            "approve-unseen",
+                            "You have not scrolled to the end of the change.",
+                        ));
+                    }
+                    if let Some(warning) = model::not_shown(detail, diff) {
+                        dialog = dialog.child(marked("approve-cut", ErrorNote::new(warning)));
+                    }
+                    if let Some(note) = self.packages_untried(detail) {
+                        dialog = dialog.child(marked("approve-packages", ErrorNote::new(note)));
+                    }
+                    dialog = dialog
+                        .child(model::approving(branch))
+                        .child(KeyValue::new("Change id", sha.clone()).mono());
+                } else {
                     dialog = dialog.child(marked(
-                        "approve-unseen",
-                        "You have not scrolled to the end of the change.",
+                        "approve-unknown",
+                        ErrorNote::new(
+                            "The change is not loaded, so it cannot be approved. \
+                             What you should know about it is not known.",
+                        )
+                        .action(
+                            Button::new("approve-load", "Load again").on_click(on(
+                                &me,
+                                |app, _, cx| {
+                                    app.refresh(cx);
+                                    cx.notify();
+                                },
+                            )),
+                        ),
                     ));
                 }
-                if let Some((_, diff)) = shown
-                    && let Some(warning) = model::left_out(diff, branch.as_deref())
-                {
-                    dialog = dialog.child(marked("approve-cut", ErrorNote::new(warning)));
-                }
-                if let Some((detail, _)) = shown
-                    && let Some(note) = self.packages_untried(detail)
-                {
-                    dialog = dialog.child(marked("approve-packages", ErrorNote::new(note)));
-                }
-                dialog = dialog
-                    .child(model::approving(branch.as_deref()))
-                    .child(KeyValue::new("Change id", sha.clone()).mono());
             }
             Ask::Reject(run) => {
                 if let (Some(Ok(state)), Some(Ok((detail, _)))) = (&self.state, &self.detail)

@@ -6,7 +6,8 @@ use factory_ui::{
 };
 use gpui::{
     AnyView, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, size,
+    ParentElement as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window,
+    div, size,
 };
 use serde_json::json;
 
@@ -260,3 +261,5 @@ fn what_changes_about_paperclip_is_followed(cx: &mut TestAppContext) {
         assert!(app.reveal_refusal.get(), "the failure is not scrolled to");
     });
 }
+
+mod approval;

@@ -36,6 +36,10 @@ const PLAIN_BYTES: usize = 8000;
 /// until it has been on screen.
 const MEASURED_ROWS: usize = 4000;
 const LINE: Pixels = px(19.);
+/// The column left of the text. We alone draw in it.
+const SIGN: Pixels = px(12.);
+/// In that column, beside all of a line after its first row on screen.
+const CONTINUED: &str = "↪";
 /// Of the window's height, what the scrolling box takes.
 const BOX_SHARE: f32 = 0.7;
 
@@ -49,6 +53,8 @@ enum Kind {
     Hunk,
     Added,
     Removed,
+    /// Unchanged, inside a hunk.
+    Context,
     Warning,
 }
 
@@ -61,6 +67,25 @@ struct Row {
     /// The rest of the row above: no line break between them.
     joins: bool,
     right_to_left: bool,
+}
+
+impl Row {
+    /// How many bytes of `text` are the diff's sign. They are not drawn as
+    /// text: the column shows what [`Row::mark`] says.
+    fn sign_len(&self) -> usize {
+        let signed = matches!(self.kind, Kind::Added | Kind::Removed | Kind::Context);
+        usize::from(signed && !self.joins && self.text.starts_with(['+', '-', ' ']))
+    }
+
+    /// What the column says beside the `line`th row on screen of this row.
+    fn mark(&self, line: usize) -> &'static str {
+        match self.kind {
+            _ if self.joins || line > 0 => CONTINUED,
+            Kind::Added => "+",
+            Kind::Removed => "-",
+            _ => "",
+        }
+    }
 }
 
 /// Where a unified diff is, to tell a `+++` header from an added line that
@@ -88,7 +113,7 @@ impl Diff {
                 Some(b' ') | None => {
                     self.old = self.old.saturating_sub(1);
                     self.new = self.new.saturating_sub(1);
-                    return Kind::Text;
+                    return Kind::Context;
                 }
                 // "\ No newline at end of file"
                 Some(b'\\') => return Kind::Text,
@@ -242,6 +267,7 @@ fn copied(rows: &[Row], range: (Place, Place)) -> String {
 /// What the last frame drew, for hit testing and painting the selection.
 #[derive(Default)]
 struct Frame {
+    rows: Rc<Vec<Row>>,
     /// The box's corner and its scroll offset, as registered.
     origin: Point<Pixels>,
     offset: Point<Pixels>,
@@ -310,7 +336,8 @@ fn end_row(
 }
 
 /// The place nearest to a point in the window, among the rows drawn.
-fn place_at(frame: &Frame, at: Point<Pixels>) -> Option<Place> {
+fn place_at(frame: &Frame, rows: &[Row], at: Point<Pixels>) -> Option<Place> {
+    let skip = |number: usize| rows.get(number).map_or(0, Row::sign_len);
     let (first, bounds, _) = frame.painted.iter().min_by_key(|(row, ..)| *row)?;
     if at.y < bounds.top() {
         return Some((*first, 0));
@@ -321,13 +348,16 @@ fn place_at(frame: &Frame, at: Point<Pixels>) -> Option<Place> {
         .filter(|(_, bounds, _)| at.y < bounds.bottom())
         .min_by_key(|(row, ..)| *row);
     match row {
+        Some((row, bounds, _)) if at.x < bounds.left() && at.y < bounds.top() + LINE => {
+            Some((*row, 0))
+        }
         Some((row, _, layout)) => {
             let byte = layout.index_for_position(at).unwrap_or_else(|near| near);
-            Some((*row, byte))
+            Some((*row, byte + skip(*row)))
         }
         None => {
             let (last, _, layout) = frame.painted.iter().max_by_key(|(row, ..)| *row)?;
-            Some((*last, layout.len()))
+            Some((*last, layout.len() + skip(*last)))
         }
     }
 }
@@ -352,7 +382,7 @@ impl Kept {
         selection.resolve_content_key_with(
             move |point, _| {
                 let frame = drawn.borrow();
-                place_at(&frame, point + frame.origin + frame.offset).map(pack)
+                place_at(&frame, &frame.rows, point + frame.origin + frame.offset).map(pack)
             },
             cx,
         );
@@ -395,6 +425,7 @@ impl Kept {
         };
         {
             let mut frame = self.frame.borrow_mut();
+            frame.rows = self.rows.clone();
             frame.width = px(0.);
             frame.reached = false;
         }
@@ -434,7 +465,7 @@ fn row_element(
 ) -> AnyElement {
     let row = &rows[number];
     let fill = match row.kind {
-        Kind::Text => None,
+        Kind::Text | Kind::Context => None,
         Kind::Header => Some(colors.header),
         Kind::Hunk => Some(colors.hunk),
         Kind::Added => Some(colors.added),
@@ -446,17 +477,23 @@ fn row_element(
         ..Default::default()
     };
     // An empty row keeps its height.
-    let shown = if row.text.is_empty() {
+    let skip = row.sign_len();
+    let shown = if row.text.len() == skip {
         SharedString::from(" ")
-    } else {
+    } else if skip == 0 {
         row.text.clone()
+    } else {
+        SharedString::from(row.text[skip..].to_owned())
     };
     let text = RowText {
         number,
         rows: rows.clone(),
         frame: frame.clone(),
-        styled: StyledText::new(shown)
-            .with_highlights(row.escapes.iter().map(|r| (r.clone(), mark))),
+        styled: StyledText::new(shown).with_highlights(
+            row.escapes
+                .iter()
+                .map(|r| (r.start - skip..r.end - skip, mark)),
+        ),
         selection: colors.selection,
     };
     div()
@@ -466,7 +503,15 @@ fn row_element(
         .gap(tokens::space::S)
         .px(tokens::space::M)
         .when_some(fill, |d, color| d.bg(color))
-        .child(div().flex_1().min_w_0().child(text))
+        // The column is the padding left of the text: see `RowText::paint`.
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pl(SIGN)
+                .debug_selector(move || format!("text-{number}"))
+                .child(text),
+        )
         .when(row.right_to_left, |d| d.child(RightToLeftTag))
         .into_any_element()
 }
@@ -535,7 +580,30 @@ impl Element for RowText {
     ) {
         let layout = self.styled.layout().clone();
         let selected = self.frame.borrow().selected;
-        let range = selected.and_then(|s| within(self.number, &self.rows[self.number], s));
+        let row = &self.rows[self.number];
+        let skip = row.sign_len();
+        let range = selected
+            .and_then(|s| within(self.number, row, s))
+            .map(|r| r.start.saturating_sub(skip)..r.end.saturating_sub(skip));
+        // One mark beside each row on screen that the text takes.
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        let height = layout.line_height();
+        for line in 0..(bounds.size.height / height).round() as usize {
+            let mark = row.mark(line);
+            if mark.is_empty() {
+                continue;
+            }
+            let shaped = window.text_system().shape_line(
+                mark.into(),
+                size,
+                &[style.to_run(mark.len())],
+                None,
+            );
+            let at = point(bounds.left() - SIGN, bounds.top() + height * line as f32);
+            // A mark that cannot be drawn leaves the row's colour.
+            let _ = shaped.paint(at, height, gpui::TextAlign::Left, None, window, cx);
+        }
         if let Some(range) = range.filter(|r| !r.is_empty())
             && let (Some(start), Some(end)) = (
                 layout.position_for_index(range.start),
@@ -566,7 +634,8 @@ impl Element for RowText {
             .push((self.number, bounds, layout));
         // Stacked combining marks must not draw over the rows around this one.
         let own = Bounds::from_corners(
-            point(bounds.left() - tokens::space::M, bounds.top()),
+            // Nothing of the text reaches left, into the column.
+            point(bounds.left(), bounds.top()),
             point(bounds.right() + tokens::space::M, bounds.bottom()),
         );
         window.with_content_mask(Some(ContentMask { bounds: own }), |window| {

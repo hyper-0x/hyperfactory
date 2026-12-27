@@ -78,6 +78,10 @@ impl App {
     /// What a screen that needs the service shows while there is none.
     fn without_service(&self, title: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let header = PageHeader::new(title);
+        #[cfg(test)]
+        if self.as_up {
+            return None;
+        }
         match &self.link {
             Link::Up(_) => None,
             Link::NoProject | Link::Gone(_) => Some(self.without_project(header, cx)),

@@ -370,6 +370,19 @@ pub fn left_out(diff: &str, branch: Option<&str>) -> Option<String> {
     })
 }
 
+/// `left_out`, or that nothing at all is shown of files that were changed.
+pub fn not_shown(detail: &RunDetail, diff: &str) -> Option<String> {
+    let branch = detail.run.branch.as_deref();
+    if diff.trim().is_empty() && !changed_files(detail).is_empty() {
+        return Some(format!(
+            "None of the change is shown, although files were changed. \
+             Read it on branch {} before you approve.",
+            factory_ui::visible_line(branch.unwrap_or("of this run"))
+        ));
+    }
+    left_out(diff, branch)
+}
+
 /// What a tool's card asks for, as it is set.
 pub fn selection(tool: ToolId, draft: Draft, providers: &[ProviderId], model: &str) -> Selection {
     let auth = match tool {

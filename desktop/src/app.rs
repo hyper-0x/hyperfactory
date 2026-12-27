@@ -137,6 +137,9 @@ pub struct App {
     pub paperclip_refused: Option<String>,
     /// Cancel was pressed, and the install has not ended yet.
     pub cancelling: bool,
+    /// A test draws the screens of a service that is not there.
+    #[cfg(test)]
+    pub as_up: bool,
     /// The choice the cards were last set to.
     shown_choice: Option<Selection>,
     pub ask: Option<Ask>,
@@ -296,6 +299,8 @@ impl App {
             paperclip: None,
             paperclip_refused: None,
             cancelling: false,
+            #[cfg(test)]
+            as_up: false,
             shown_choice: None,
             ask: None,
             asked: 0,
@@ -775,11 +780,22 @@ impl App {
         cx.notify();
     }
 
+    /// What the question about approving `sha` is answered from, or nothing:
+    /// without it there is nothing to warn from, so nothing to approve.
+    pub fn loaded(&self, run: &str, sha: &str) -> Option<(&RunDetail, &str)> {
+        let (Some(Ok(_)), Some(Ok((detail, diff)))) = (&self.state, &self.detail) else {
+            return None;
+        };
+        (detail.run.id == run && detail.run.head_sha.as_deref() == Some(sha))
+            .then_some((detail, diff))
+    }
+
     /// The open question's answer can be sent.
     pub fn ready(&self, cx: &gpui::App) -> bool {
         match &self.ask {
             Some(Ask::NewRequest) => !self.title.read(cx).value().trim().is_empty(),
             Some(Ask::Reject(_)) => !self.comment.read(cx).value().trim().is_empty(),
+            Some(Ask::Approve { run, sha }) => self.loaded(run, sha).is_some(),
             Some(_) => true,
             None => false,
         }
