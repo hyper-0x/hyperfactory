@@ -266,3 +266,15 @@ test('a sign-in that CARGO_HOME has moved is hidden from checks, also after the 
   const done = events.map((e) => e.event).find((e) => e.type === 'checks_done')!;
   assert.equal(done.results[0]!.log, 'PLAIN\nOVER\n');
 });
+
+test('Rust homes that variables have moved are used by checks, and their sign-ins hidden, after a real start', { skip: !linux && 'Linux only' }, async (t) => {
+  const root = tempDir(t);
+  put(root, { 'rustup/toolchains/stable': 'TOOLCHAIN\n', 'cargo/registry/crate': 'REGISTRY\n', 'cargo/credentials.toml': 'SECRET-TOKEN\n', 'cargo/config.toml': 'SECRET-CONFIG\n' });
+  const secrets = ['cargo/credentials.toml', 'cargo/config.toml'].map((path) => join(root, path));
+  const read = sh('read', 'cat "$RUSTUP_HOME/toolchains/stable" "$CARGO_HOME/registry/crate"; cat "$@" 2>/dev/null; echo OVER', ...secrets);
+  const config = makeConfig(initRepo(join(root, 'repo')), { checks: [read] });
+  const m = main(t, root, config, { CARGO_HOME: join(root, 'cargo'), RUSTUP_HOME: join(root, 'rustup'), SOME_DROPPED: 'x' });
+  const { events } = await m.judged(await m.create());
+  const done = events.map((e) => e.event).find((e) => e.type === 'checks_done')!;
+  assert.equal(done.results[0]!.log, 'TOOLCHAIN\nREGISTRY\nOVER\n');
+});

@@ -65,8 +65,9 @@ function movedSecrets(): [string, string][] {
   };
   add(CLAUDE_CONFIG_DIR, '');
   add(CODEX_HOME, '');
-  // Linux hides the whole of a moved folder, and cargo's has its programs too.
-  if (process.platform === 'darwin') add(CARGO_HOME, 'credentials.toml', 'credentials');
+  add(CARGO_HOME, 'credentials.toml', 'credentials');
+  // Its settings can hold a token too. Not those of the usual place: a check on macOS runs cargo with them.
+  if (CARGO_HOME && resolve(CARGO_HOME) !== join(homedir(), '.cargo')) add(CARGO_HOME, 'config.toml', 'config');
   // What the list has below the usual place of each.
   const below = (folder: string) => SECRETS.filter((name) => name.startsWith(folder)).map((name) => name.slice(folder.length));
   add(XDG_CONFIG_HOME, ...below('.config/'));
@@ -150,9 +151,11 @@ function secretPlaces(): { all: [string, string][]; paths: string[]; moved: stri
   return { all, paths: all.flatMap(([base, name]) => spelled(base, name.replace(/\/$/, ''))), moved: moved.map(([base]) => base) };
 }
 
+export const rustupHome = () => process.env.RUSTUP_HOME || join(homedir(), '.rustup');
+
 /** Whether a check with these `hidden` folders could start the program at `path`. macOS reads all but what is named. */
 export function checkSees(path: string, hidden: string[]): boolean {
-  return process.platform !== 'linux' || linuxSees(path, hidden, secretPlaces());
+  return process.platform !== 'linux' || linuxSees(path, hidden, secretPlaces(), [join(rustupHome(), 'toolchains')]);
 }
 
 /**

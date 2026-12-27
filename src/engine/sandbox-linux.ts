@@ -212,8 +212,8 @@ function layout({ readable = [], hidden = [], agent = false }: Omit<Places, 'wri
 }
 
 /** Whether a check could start the program at `path`: it, and what it links to, is there for it. */
-export function linuxSees(path: string, hidden: string[], secrets: Secrets): boolean {
-  const { covered, back } = layout({ hidden }, secrets);
+export function linuxSees(path: string, hidden: string[], secrets: Secrets, readable: string[] = []): boolean {
+  const { covered, back } = layout({ hidden, readable }, secrets);
   const seen = (it: string) => !covered(it) || back.some((folder) => within(it, folder));
   return seen(join(real(dirname(path)), basename(path))) && seen(real(path));
 }

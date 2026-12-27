@@ -2,7 +2,7 @@
 // and the test before a build says no to a program that checks cannot see.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, symlinkSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { runCheck } from '../src/engine/check.ts';
@@ -84,6 +84,34 @@ describe('Rust in a check', { skip: !linux && 'Linux only' }, () => {
     }
   });
 
+  test('a settings.toml that cannot be read costs only Rust', { skip: process.getuid!() === 0 && 'root reads all' }, async (t) => {
+    const w = folders(t);
+    put(w.home, { '.rustup/settings.toml': 'x\n' });
+    chmodSync(join(w.home, '.rustup/settings.toml'), 0);
+    environment(t, { HOME: w.home, RUSTUP_HOME: undefined, CARGO_HOME: undefined });
+    assert.deepEqual(await w.check(['/bin/sh', '-c', 'echo ran']), { exitCode: 0, log: 'ran\n' });
+  });
+
+  test('a program of an installed toolchain, named by its whole path, is seen', async (t) => {
+    const w = folders(t);
+    const repo = initRepo(join(w.root, 'repo'));
+    const program = join(w.home, '.rustup/toolchains/stable/bin/tool');
+    script(program, '#!/bin/sh\necho ran\n');
+    environment(t, { HOME: w.home, RUSTUP_HOME: undefined, CARGO_HOME: undefined });
+    assert.equal(await canStart(repo, 'main', program, []), true);
+    assert.equal((await w.check([program])).log, 'ran\n');
+  });
+
+  test('what cargo says about being offline gets a word on what to do', async (t) => {
+    const w = folders(t);
+    put(w.home, { '.cargo/registry/x': 'x' });
+    environment(t, { HOME: w.home, RUSTUP_HOME: undefined, CARGO_HOME: undefined });
+    const said = 'attempting to make an HTTP request, but --offline was specified';
+    const fails = await w.check(['/bin/sh', '-c', `echo "${said}"; exit 101`]);
+    assert.match(fails.log, /--offline was specified\n\nHyperfactory: cargo runs offline .*cargo fetch.*only this run's change adds/);
+    for (const script of [`echo "${said}"`, 'echo other; exit 101']) assert.doesNotMatch((await w.check(['/bin/sh', '-c', script])).log, /Hyperfactory/);
+  });
+
   // With the Rust of this computer and a package from crates.io, so only where GitHub asks for it.
   test('the real cargo builds a project with a dependency', { skip: process.env.FACTORY_RUST !== '1' && 'fetches from crates.io: FACTORY_RUST=1' }, async (t) => {
     const w = folders(t);
@@ -94,5 +122,9 @@ describe('Rust in a check', { skip: !linux && 'Linux only' }, () => {
     execFileSync('cargo', ['fetch'], { cwd: w.copy, stdio: 'inherit' });
     const result = await w.check(['cargo', 'run', '--quiet']);
     assert.deepEqual([result.exitCode, result.log.trim().split('\n').at(-1)], [0, 'built 7'], result.log);
+    // A package that was never fetched: cargo's words, and ours.
+    put(w.copy, { 'Cargo.toml': '[package]\nname = "p"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\nitoa = "1"\nryu = "1"\n' });
+    const missing = await w.check(['cargo', 'build']);
+    assert.match(missing.log, /ryu[^]*Hyperfactory: cargo runs offline/);
   });
 });

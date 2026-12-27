@@ -24,7 +24,7 @@ closeInherited();
 // in a process a check can look at"). So start again, in place, with only these.
 const KEEP = [
   'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR',
-  'CARGO_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'PORT',
+  'CARGO_HOME', 'RUSTUP_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'PORT',
   // Linux: the way to the key store and to a terminal window. Checks and agents are not handed them; programs the
   // service runs for itself (secret-tool, the terminal, its git) have them.
   ...(process.platform === 'linux' ? DESKTOP : []),

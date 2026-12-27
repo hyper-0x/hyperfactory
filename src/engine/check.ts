@@ -3,11 +3,13 @@ import { copyFileSync, existsSync, mkdirSync, realpathSync, symlinkSync } from '
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { inside } from './prepare.ts';
-import { notStarted, sandboxed } from './sandbox.ts';
+import { notStarted, rustupHome, sandboxed } from './sandbox.ts';
 import { newMarker, runStage } from './sweep.ts';
 
 /** All that a check sees of the factory's environment, so no key reaches it. */
 const CHECK_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM'];
+
+const OFFLINE_HINT = '\nHyperfactory: cargo runs offline in a check and has only the packages fetched before. Run "cargo fetch" in the project, then retry. A package that only this run\'s change adds has not been fetched by that: add it to the project yourself, run "cargo fetch", and start a new run.\n';
 
 /**
  * Linux, where a check's home folder is empty: Rust as rustup installs it. Its toolchains and the packages cargo has
@@ -15,7 +17,7 @@ const CHECK_ENV = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL',
  * `credentials.toml` in it holds sign-ins.
  */
 function rustFor(temp: string): { readable: string[]; env: Record<string, string> } {
-  const rustup = process.env.RUSTUP_HOME || join(homedir(), '.rustup');
+  const rustup = rustupHome();
   const cargo = process.env.CARGO_HOME || join(homedir(), '.cargo');
   if (!existsSync(rustup) && !existsSync(cargo)) return { readable: [], env: {} };
   const readable: string[] = [];
@@ -33,7 +35,11 @@ function rustFor(temp: string): { readable: string[]; env: Record<string, string
   };
   put(join(rustup, 'toolchains'), join(env.RUSTUP_HOME, 'toolchains'));
   // A copy: rustup may want to write it, and it names no secret.
-  if (existsSync(join(rustup, 'settings.toml'))) copyFileSync(join(rustup, 'settings.toml'), join(env.RUSTUP_HOME, 'settings.toml'));
+  try {
+    copyFileSync(join(rustup, 'settings.toml'), join(env.RUSTUP_HOME, 'settings.toml'));
+  } catch {
+    // Not there, or not to be read: that costs Rust its default toolchain, and nothing else.
+  }
   for (const name of ['registry', 'git']) put(join(cargo, name), join(env.CARGO_HOME, name));
   return { readable, env };
 }
@@ -59,5 +65,7 @@ export async function runCheck(
   Object.assign(env, rust.env);
   const stageOwn = { marker: newMarker(), folders: [copy, temp] };
   const { exitCode, log } = await runStage(sandboxed(command, { writable: [copy, temp], readable: [git, ...rust.readable], hidden }), { cwd: copy, signal, replaceEnv: env }, stageOwn);
-  return { exitCode: notStarted(exitCode, log) ? null : exitCode, log };
+  // cargo's own words name `--offline`, which the person never gave.
+  const hint = rust.env.CARGO_HOME && exitCode !== 0 && /--offline|offline mode/.test(log) ? OFFLINE_HINT : '';
+  return { exitCode: notStarted(exitCode, log) ? null : exitCode, log: log + hint };
 }
