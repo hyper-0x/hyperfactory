@@ -2,8 +2,10 @@
 //! runs on a background thread.
 
 use std::{
+    cell::Cell,
     collections::HashSet,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -61,6 +63,8 @@ pub enum Ask {
     Reject(String),
     Cancel(String),
     Install(ToolId),
+    InstallPaperclip,
+    RemovePaperclip,
     DeleteKey(ProviderId),
     /// Stop the service while a run is working.
     Switch(Then),
@@ -110,6 +114,8 @@ pub struct App {
     /// Grows with each question, so late answers are dropped.
     pub(crate) looks: u64,
     pub refused: Option<Refusal>,
+    /// The note of a refusal has arrived and is to be scrolled to.
+    pub reveal_refusal: Rc<Cell<bool>>,
     /// The licence notices an app bundle carries.
     pub notices: Vec<(String, String)>,
     pub data: PathBuf,
@@ -260,6 +266,7 @@ impl App {
             looking: false,
             looks: 0,
             refused: None,
+            reveal_refusal: Default::default(),
             notices: resources.as_deref().map(notices).unwrap_or_default(),
             data,
             library,
@@ -597,29 +604,37 @@ impl App {
 
     /// Switches Paperclip on or off.
     pub fn switch_paperclip(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change_paperclip(cx, "Paperclip was not switched", move |client| {
+            if on {
+                client.paperclip_on()
+            } else {
+                client.paperclip_off()
+            }
+        });
+    }
+
+    pub fn change_paperclip(
+        &mut self,
+        cx: &mut Context<Self>,
+        failed: &'static str,
+        work: impl FnOnce(Client) -> Result<PaperclipStatus, Error> + Send + 'static,
+    ) {
+        let asked = self.asked;
         self.busy = true;
+        self.error = None;
         self.failures.forget(&Screen::Connections);
-        self.request(
-            cx,
-            move |client| {
-                if on {
-                    client.paperclip_on()
-                } else {
-                    client.paperclip_off()
-                }
-            },
-            |app, result, cx| {
-                app.busy = false;
-                if let Err(error) = result {
-                    app.failures.put(
-                        Screen::Connections,
-                        format!("Paperclip was not switched: {error}"),
-                    );
-                }
-                // It may have moved on since the reply was made.
-                app.refresh_paperclip(cx);
-            },
-        );
+        self.request(cx, work, move |app, result, cx| {
+            app.busy = false;
+            if app.asked == asked {
+                app.close_question();
+            }
+            if let Err(error) = result {
+                app.failures
+                    .put(Screen::Connections, format!("{failed}: {error}"));
+            }
+            // It may have moved on since the reply was made.
+            app.refresh_paperclip(cx);
+        });
         cx.notify();
     }
 
@@ -738,6 +753,12 @@ impl App {
             }
             Some(Ask::Install(tool)) => {
                 self.change_connections(cx, "Not installed", move |c| c.install(tool))
+            }
+            Some(Ask::InstallPaperclip) => {
+                self.change_paperclip(cx, "Paperclip was not installed", |c| c.paperclip_install())
+            }
+            Some(Ask::RemovePaperclip) => {
+                self.change_paperclip(cx, "Paperclip was not removed", |c| c.paperclip_remove())
             }
             Some(Ask::DeleteKey(provider)) => {
                 self.change_connections(cx, "The key was not deleted", move |c| {

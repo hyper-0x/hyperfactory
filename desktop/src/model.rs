@@ -3,8 +3,9 @@
 
 use chrono::{DateTime, Local, TimeZone};
 use factory_client::{
-    Auth, Billing, CheckResult, PaperclipState, ProviderId, Review, Run, RunDetail, RunEvent,
-    RunState, Selection, Severity, SourceKind, State, StoredEvent, ToolId, ToolUse,
+    Auth, Billing, CheckResult, PaperclipState, PaperclipStatus, ProviderId, Review, Run,
+    RunDetail, RunEvent, RunState, Selection, Severity, SourceKind, State, StoredEvent, ToolId,
+    ToolUse,
 };
 use factory_ui::{Status, brand};
 
@@ -51,7 +52,7 @@ pub fn state_word(state: RunState) -> (Status, &'static str) {
 
 pub fn paperclip_word(state: PaperclipState) -> (Status, &'static str) {
     match state {
-        PaperclipState::Missing => (Status::Idle, "Not installed in this version yet"),
+        PaperclipState::Missing => (Status::Idle, "Not installed"),
         PaperclipState::Off => (Status::Idle, "Switched off"),
         PaperclipState::Starting => (Status::Working, "Starting"),
         PaperclipState::On => (Status::Done, "On"),
@@ -74,6 +75,11 @@ pub fn paperclip_switches(state: PaperclipState) -> &'static [(&'static str, Opt
         PaperclipState::Stopping => &[("Stopping", None)],
         PaperclipState::Missing | PaperclipState::Other => &[],
     }
+}
+
+/// The program can be taken away only while it is installed and off.
+pub fn paperclip_removable(status: &PaperclipStatus) -> bool {
+    status.state == PaperclipState::Off && status.install.is_none()
 }
 
 /// Whether an address is a plain http page of this computer, the only kind the
@@ -710,6 +716,28 @@ mod tests {
         assert_eq!(paperclip_switches(On), [off]);
         assert_eq!(paperclip_switches(Stopping), [("Stopping", None)]);
         assert!(paperclip_switches(Missing).is_empty());
+    }
+
+    #[test]
+    fn paperclip_can_be_removed_only_installed_and_off() {
+        let status = |state: &str, install: serde_json::Value| -> PaperclipStatus {
+            serde_json::from_value(serde_json::json!(
+                { "state": state, "url": null, "version": null, "detail": null, "install": install }
+            ))
+            .unwrap()
+        };
+        let none = serde_json::Value::Null;
+        assert!(paperclip_removable(&status("off", none.clone())));
+        for state in ["on", "starting", "stopping", "failed", "missing"] {
+            assert!(
+                !paperclip_removable(&status(state, none.clone())),
+                "{state}"
+            );
+        }
+        let offered = serde_json::json!(
+            { "version": "1", "folder": "/f", "megabytes": 1, "running": false, "error": null }
+        );
+        assert!(!paperclip_removable(&status("off", offered)));
     }
 
     #[test]

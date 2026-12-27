@@ -103,7 +103,10 @@ impl App {
                 app.looking = false;
                 match result {
                     Ok(reply) => done(app, reply, window, cx),
-                    Err(refused) => app.refused = Some(refused),
+                    Err(refused) => {
+                        app.refused = Some(refused);
+                        app.reveal_refusal.set(true);
+                    }
                 }
                 cx.notify();
             };

@@ -1,6 +1,6 @@
 //! Which tool does the work, and how it signs in.
 
-use factory_client::{Connections, PaperclipState, SignIn, ToolId, ToolStatus};
+use factory_client::{Connections, PaperclipInstall, PaperclipState, SignIn, ToolId, ToolStatus};
 use factory_ui::{
     Button, ButtonKind, Card, ErrorNote, KeyValue, PageHeader, Spinner, Status, StatusBadge, Tabs,
     TextInput, brand, h_flex, theme, tokens, tokens::Type as _, v_flex,
@@ -192,7 +192,9 @@ impl App {
     fn paperclip_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity();
         // Nothing to do with it here: one quiet line.
-        if matches!(&self.paperclip, Some(Ok(s)) if s.state == PaperclipState::Missing) {
+        if matches!(&self.paperclip, Some(Ok(s)) if s.state == PaperclipState::Missing
+            && s.install.is_none())
+        {
             return div()
                 .small()
                 .text_color(theme::colors(cx).muted)
@@ -218,6 +220,9 @@ impl App {
             }
             Some(Ok(status)) => status,
         };
+        if let Some(install) = &status.install {
+            return self.paperclip_install(card, install, cx);
+        }
         let (badge, word) = model::paperclip_word(status.state);
         let mut card = card.child(h_flex().child(StatusBadge::new(badge, word)));
         if let Some(version) = &status.version {
@@ -229,6 +234,7 @@ impl App {
             card = card.child(ErrorNote::new(detail.clone()));
         }
         let switches = model::paperclip_switches(status.state);
+        let removable = model::paperclip_removable(status);
         if switches.is_empty() {
             return card.into_any_element();
         }
@@ -245,6 +251,15 @@ impl App {
             }
             actions = actions.child(switch);
         }
+        if removable {
+            actions = actions.child(
+                Button::new("paperclip-remove", "Remove…")
+                    .kind(ButtonKind::Danger)
+                    .on_click(on(&me, |app, window, cx| {
+                        app.ask(Ask::RemovePaperclip, window, cx)
+                    })),
+            );
+        }
         let url = status.url.clone().filter(|url| model::local_url(url));
         if let Some(url) = url.filter(|_| status.state == PaperclipState::On) {
             actions = actions.child(
@@ -254,6 +269,58 @@ impl App {
             );
         }
         card.child(actions).into_any_element()
+    }
+
+    /// The Paperclip card while Paperclip is not installed.
+    fn paperclip_install(
+        &self,
+        card: Card,
+        install: &PaperclipInstall,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let me = cx.entity();
+        if install.running {
+            return card
+                .child(
+                    h_flex()
+                        .gap(tokens::space::S)
+                        .child(Spinner::new())
+                        .child("Installing. This may take several minutes."),
+                )
+                .child(
+                    h_flex().child(
+                        Button::new("paperclip-cancel", "Cancel")
+                            .busy(self.busy)
+                            .on_click(on(&me, |app, _, cx| {
+                                app.change_paperclip(cx, "The install was not cancelled", |c| {
+                                    c.paperclip_cancel_install()
+                                })
+                            })),
+                    ),
+                )
+                .into_any_element();
+        }
+        let (mut card, label) = match &install.error {
+            Some(error) => (card.child(ErrorNote::new(error.clone())), "Install again…"),
+            None => {
+                let (badge, word) = model::paperclip_word(PaperclipState::Missing);
+                (
+                    card.child(h_flex().child(StatusBadge::new(badge, word))),
+                    "Install…",
+                )
+            }
+        };
+        card = card.child(
+            h_flex().child(
+                Button::new("paperclip-install", label)
+                    .kind(ButtonKind::Primary)
+                    .busy(self.busy)
+                    .on_click(on(&me, |app, window, cx| {
+                        app.ask(Ask::InstallPaperclip, window, cx)
+                    })),
+            ),
+        );
+        card.into_any_element()
     }
 
     fn key_card(&self, all: &Connections, cx: &mut Context<Self>) -> AnyElement {

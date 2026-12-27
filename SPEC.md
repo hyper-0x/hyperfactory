@@ -208,6 +208,8 @@ GET /api/events also sends `data: {"paperclip": true}` when the status changes.
 
 **Words at a run.** New request without an AI tool opens Connections; a run that stopped for that has a button there. Approve says that it makes the branch `factory/<run>` and leaves files and the current branch as they are; a published run shows the branch, Copy name, and git diff and merge; Reject says it starts a new build. With `checkFolders`, a change to a package list (`package.json`, a lock file) is noted at approval: the checks ran with the packages installed now, so they may pass with an old version; it names at most three lists. Where the run's reason ends in "then start a new run", Retry is not the main button. Reject on the last attempt says no attempts are left and the run stops, to be retried. While an approval, rejection or cancellation is being sent, the question stays open. Published commands quote a branch name the shell would misread, and are shown only once the base branch is known.
 
+**Paperclip under Connections.** While not installed: Install, which first says the version, the folder, the disk space and that it comes from npm; while installing: Cancel and no percentage; after a failure: the service's sentence and Install again. Installed and off: Remove, after a question that says the tasks and data stay.
+
 **Keys.** Esc closes every question. Cmd+W (asks as quitting does), Cmd+M, Cmd+H, Cmd+Opt+H, Cmd+comma; a Window menu; smallest window 800x560; the title bar follows a chosen theme.
 
 **`src/project.ts`** is run by the app with the same Node and environment as the service, no shell, 60 s. `FACTORY_APP_DATA` names the app's data. Each prints one JSON line, `{ok:false, why, top?}` for a refusal.

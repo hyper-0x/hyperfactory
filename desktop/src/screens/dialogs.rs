@@ -31,6 +31,12 @@ impl App {
                 "Install",
                 ButtonKind::Primary,
             ),
+            Ask::InstallPaperclip => (
+                "Install Paperclip?".to_owned(),
+                "Install",
+                ButtonKind::Primary,
+            ),
+            Ask::RemovePaperclip => ("Remove Paperclip?".to_owned(), "Remove", ButtonKind::Danger),
             Ask::Switch(_) => (
                 "Switch while a run is working?".to_owned(),
                 "Switch",
@@ -116,6 +122,27 @@ impl App {
                         .child(KeyValue::new("Version", install.version.clone()).mono())
                         .child(KeyValue::new("Folder", install.folder.clone()).mono());
                 }
+            }
+            Ask::InstallPaperclip => {
+                if let Some(Ok(status)) = &self.paperclip
+                    && let Some(install) = &status.install
+                {
+                    dialog = dialog
+                        .child("It is downloaded from npm, over the internet.")
+                        .child(KeyValue::new("Name", "Paperclip"))
+                        .child(KeyValue::new("Version", install.version.clone()).mono())
+                        .child(KeyValue::new("Folder", install.folder.clone()).mono())
+                        .child(KeyValue::new(
+                            "Disk space",
+                            format!("about {:.0} MB", install.megabytes),
+                        ));
+                }
+            }
+            Ask::RemovePaperclip => {
+                dialog = dialog.child(
+                    "The program is deleted from this computer. \
+                     Your Paperclip tasks and data stay.",
+                );
             }
             Ask::Switch(_) | Ask::Quit => {
                 dialog = dialog.child(

@@ -215,6 +215,14 @@ fn paperclip() {
         client.paperclip_off().unwrap_err(),
         Error::Refused("already off".into())
     );
+    let install = client.paperclip_install().unwrap().install.unwrap();
+    assert!(install.running && install.megabytes == 500.0 && install.error.is_none());
+    assert_eq!(
+        client.paperclip_cancel_install().unwrap_err(),
+        Error::Refused("none is running".into())
+    );
+    // A service that says nothing about installing.
+    assert_eq!(client.paperclip_remove().unwrap().install, None);
 }
 
 #[test]

@@ -366,6 +366,22 @@ pub struct PaperclipStatus {
     pub url: Option<String>,
     pub version: Option<String>,
     pub detail: Option<String>,
+    /// None when an installed one is there.
+    #[serde(default)]
+    pub install: Option<PaperclipInstall>,
+}
+
+/// Installing Paperclip from the app.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PaperclipInstall {
+    /// The version that would be installed.
+    pub version: String,
+    pub folder: String,
+    /// Disk space it takes, about.
+    pub megabytes: f64,
+    pub running: bool,
+    /// Why the last one failed.
+    pub error: Option<String>,
 }
 
 /// `HumanAction` in the contract.
