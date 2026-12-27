@@ -301,7 +301,7 @@ if [ "$restricted" = 1 ]; then
   install -d -m 755 "$S/broken"
   printf '#!/bin/sh\nexit 1\n' > "$S/broken/apparmor_parser"
   chmod 755 "$S/broken/apparmor_parser"
-  PATH="$S/broken:$PATH" apt install "$DEB"
+  apt -o DPkg::Path="$S/broken:/usr/sbin:/usr/bin:/sbin:/bin" install "$DEB" # apt gives dpkg a PATH of its own
   grep -q '^hyperfactory: warning: AppArmor did not load' "$S/apt.log" || fail "no warning when AppArmor does not load the profile"
   ! demo refused > "$S/refused.log" 2>&1 || fail "it ran without its profile"
   grep -o "Ubuntu does not let bubblewrap.*start again" "$S/refused.log" || { cat "$S/refused.log" >&2; fail "no sentence saying what to do"; }
