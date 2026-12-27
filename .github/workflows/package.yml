@@ -5,7 +5,6 @@ name: package
 on:
   workflow_dispatch:
   push:
-    branches: [linux-package] # TEMPORARY
     tags: ['v*-beta*']
 
 permissions:
@@ -17,7 +16,6 @@ concurrency:
 
 jobs:
   full-suite:
-    if: false # TEMPORARY
     permissions:
       contents: read
       pull-requests: read # ci.yml's first job asks for it
@@ -47,7 +45,7 @@ jobs:
 
   # Built on Ubuntu 24.04, whose C library is the oldest of the systems the package is for.
   linux:
-    # needs: full-suite # TEMPORARY
+    needs: full-suite
     strategy:
       matrix:
         include:
