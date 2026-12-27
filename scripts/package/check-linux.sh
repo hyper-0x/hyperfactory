@@ -264,6 +264,25 @@ close_app
 stop_bus
 ok "the key is removed"
 
+# Paperclip, installed by the service that the window starts: into the folder all projects share, with the package's
+# own npm and not the one that is first in PATH. It takes gigabytes from the npm registry.
+printf '#!/bin/sh\ntouch /tmp/another-node-was-run\nexit 1\n' > "$S/fake/npm"
+chmod 755 "$S/fake/npm"
+TOOLS=$H/.config/dev.hyperox.hyperfactory/tools
+demo paperclip
+start_bus unlock
+open_app paperclip
+version=$(api paperclip "$TOOLS/paperclip")
+close_app
+stop_bus
+[ -x "$TOOLS/paperclip/node_modules/.bin/paperclipai" ] || fail "Paperclip is not in $TOOLS"
+[ -z "$(pgrep -u checker -af paperclip || true)" ] || fail "Paperclip still runs: $(pgrep -u checker -af paperclip)"
+[ ! -e /tmp/another-node-was-run ] || fail "a Node or npm from PATH was run"
+manifest > "$S/after"
+diff "$S/before" "$S/after" || fail "installed files changed by Paperclip"
+rm -rf "$S/fake/npm" "$TOOLS" "$H/paperclip/data"
+ok "Paperclip $version installed with the package's npm into the shared folder, answered and stopped; installed files unchanged"
+
 if [ "$restricted" = 1 ]; then
   # A caller of our script gets no rights: not by a library loaded into it, not by a program of its own put over
   # the system's bubblewrap. The control is the same program on its own.

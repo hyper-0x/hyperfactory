@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const [url, token, action, ...rest] = process.argv.slice(2);
-setTimeout(() => { console.error(`${action}: took longer than 2 minutes`); process.exit(1); }, 120_000).unref();
+// Installing Paperclip is a download of gigabytes.
+const minutes = action === 'paperclip' ? 20 : 2;
+setTimeout(() => { console.error(`${action}: took longer than ${minutes} minutes`); process.exit(1); }, minutes * 60_000).unref();
 
 async function ask(path, body) {
   const reply = await fetch(`${url}${path}`, {
@@ -56,6 +58,25 @@ const actions = {
     let now = await run(id);
     for (; !['AWAITING_APPROVAL', 'NEEDS_ATTENTION'].includes(now.state); now = await run(id)) await sleep(200);
     console.log(now.state, now.reason ?? '');
+  },
+  // Installed into `folder`, switched on until it answers, and off again.
+  paperclip: async (folder) => {
+    const until = async (done) => {
+      let now;
+      for (now = await api('/api/paperclip'); !done(now); now = await api('/api/paperclip')) await sleep(500);
+      return now;
+    };
+    assert.equal((await api('/api/paperclip')).install?.folder, folder, 'the folder all projects share');
+    await api('/api/paperclip/install', {});
+    const installed = await until((now) => !now.install?.running);
+    assert.deepEqual([installed.state, installed.install?.error ?? null], ['off', null]);
+    await api('/api/paperclip/on', {});
+    const on = await until((now) => now.state !== 'starting');
+    assert.equal(on.state, 'on', on.detail);
+    assert.equal((await (await fetch(`${on.url}/api/health`)).json()).status, 'ok');
+    await api('/api/paperclip/off', {});
+    await until((now) => now.state === 'off');
+    console.log(on.version);
   },
   state: async (id) => console.log((await run(id)).state),
   approve: async (id, sha) => {
