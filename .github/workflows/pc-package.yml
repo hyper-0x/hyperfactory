@@ -1,0 +1,23 @@
+# Temporary: removed once it has run.
+name: pc-package
+
+on:
+  push:
+    branches: [paperclip-window]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          profile: release
+      - run: scripts/package/linux.sh "$RUNNER_TEMP/deb"
+      - run: sudo FACTORY_TEST_THROWAWAY=1 scripts/package/check-linux.sh "$RUNNER_TEMP"/deb/*.deb "$GITHUB_SHA"
