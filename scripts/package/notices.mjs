@@ -107,6 +107,7 @@ const crates = [...linked]
   .map((id) => byId.get(id))
   .sort((a, b) => `${a.name} ${a.version}`.localeCompare(`${b.name} ${b.version}`, 'en'));
 const crateTexts = [];
+const unknown = [];
 for (const crate of crates) {
   const name = `${crate.name} ${crate.version}`;
   const folder = dirname(crate.manifest_path);
@@ -122,10 +123,12 @@ for (const crate of crates) {
     // No text in the crate: the standard text of one of the licences it offers.
     const offered = /\bAND\b/.test(crate.license ?? '') ? [] : (crate.license ?? '').split(/\s+OR\s+|\s*\/\s*|[()]/);
     const id = ['MIT', 'Apache-2.0', 'ISC', 'BSD-3-Clause', 'BSD-2-Clause'].find((l) => offered.includes(l) && standard(l));
-    if (!id) throw new Error(`crate ${name}: neither a licence text nor a known licence (${crate.license})`);
-    crateTexts.push([name, standard(id)]);
+    if (id) crateTexts.push([name, standard(id)]);
+    // CC0 gives the work to the public and asks for no notice: its name above is enough.
+    else if (!offered.includes('CC0-1.0')) unknown.push(`${name} (${crate.license})`);
   }
 }
+if (unknown.length > 0) throw new Error(`crates with neither a licence text nor a known licence: ${unknown.join(', ')}`);
 texts(crateTexts);
 
 writeFileSync(output, `${out.join('\n')}\n`);
