@@ -14,8 +14,6 @@ const PORTS = [80, 443];
 export const MAX_CONNECTIONS = 64;
 const HEADER_LIMIT = 8192;
 const CONNECT_MS = 30_000;
-/** For all streams together, so that one that nobody reads does not stop the others (65535 each). */
-const WINDOW = MAX_CONNECTIONS * 65_535 * 2;
 
 type Family = 'ipv4' | 'ipv6';
 const family = (address: string): Family => (net.isIPv4(address) ? 'ipv4' : 'ipv6');
@@ -122,25 +120,32 @@ const plainConnect = (address: string, port: number) => net.connect({ host: addr
 
 class Refused extends Error {}
 
+/** Rejects when the signal does. */
+function aborted(signal: AbortSignal): Promise<never> {
+  const promise = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  promise.catch(() => {});
+  return promise;
+}
+
 /** A connection to what `authority` names: looked up once, every answer checked, then exactly those addresses. */
-async function reach(authority: string, signal: AbortSignal, way: Required<Way>): Promise<net.Socket> {
+async function reach(authority: string, signal: { late: AbortSignal; gone: AbortSignal }, way: Required<Way>): Promise<net.Socket> {
   const to = target(authority);
   if (typeof to === 'string') throw new Refused(to);
-  const late = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error('not in time')), { once: true }));
-  late.catch(() => {});
-  const addresses = await Promise.race([way.lookup(to.host), late]);
+  const addresses = await Promise.race([way.lookup(to.host), aborted(signal.late)]);
   const why = refusal(addresses, await ownAddresses(addresses));
   if (why) throw new Refused(why);
+  const either = AbortSignal.any([signal.late, signal.gone]);
+  const stopped = aborted(either);
   let last: unknown;
   for (const address of addresses) {
-    signal.throwIfAborted();
+    either.throwIfAborted();
     const socket = way.connect(address, to.port);
     try {
       await Promise.race([
         new Promise<void>((done, fail) => {
           socket.once('connect', done).once('error', fail);
         }),
-        late,
+        stopped,
       ]);
       return socket;
     } catch (error) {
@@ -154,21 +159,17 @@ async function reach(authority: string, signal: AbortSignal, way: Required<Way>)
 /** Serves one sandbox over `link` until that closes; then every connection made for it ends too. */
 export function serveInternet(link: Duplex, way: Way = {}): void {
   const full = { lookup: lookupAll, connect: plainConnect, connectMs: CONNECT_MS, ...way };
-  const sockets = new Set<net.Socket>();
-  /** Lookups and connections under way or open, whether or not their stream is still there. */
+  // Lookups and connections under way or open. A lookup cannot be stopped, so it counts until it has answered,
+  // also when its stream is gone; else streams opened and closed at once would pile them up.
   let open = 0;
   const session = http2.performServerHandshake(link, {
     maxSessionMemory: 32,
     settings: { maxConcurrentStreams: MAX_CONNECTIONS, maxHeaderListSize: HEADER_LIMIT },
   });
-  session.setLocalWindowSize(WINDOW);
-  // Whatever goes wrong with the other end is its own affair.
+  // Whatever goes wrong with the other end is its own affair. When the link closes, so do the session and its
+  // streams, and each stream takes its connection with it.
   session.on('error', () => {});
   link.on('error', () => {});
-  link.once('close', () => {
-    session.destroy();
-    for (const socket of sockets) socket.destroy();
-  });
 
   session.on('stream', (stream, headers) => {
     stream.on('error', () => {});
@@ -182,17 +183,15 @@ export function serveInternet(link: Duplex, way: Way = {}): void {
     open++;
     const gone = new AbortController();
     stream.once('close', () => gone.abort());
-    const signal = AbortSignal.any([gone.signal, AbortSignal.timeout(full.connectMs)]);
+    const signal = { late: AbortSignal.timeout(full.connectMs), gone: gone.signal };
     reach(String(headers[':authority'] ?? ''), signal, full).then(
       (socket) => {
-        sockets.add(socket);
         socket.once('close', () => {
-          sockets.delete(socket);
           open--;
           if (!stream.writableEnded) stream.close(http2.constants.NGHTTP2_CONNECT_ERROR);
         });
         socket.on('error', () => {});
-        if (link.destroyed || stream.destroyed || stream.closed) return socket.destroy();
+        if (stream.destroyed || stream.closed) return socket.destroy();
         stream.once('close', () => socket.destroy());
         stream.respond({ ':status': 200 });
         stream.pipe(socket);

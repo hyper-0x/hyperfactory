@@ -1,6 +1,7 @@
 // The way out of an agent's sandbox (internet.ts, relay.ts). The relay here runs outside any sandbox, so these run everywhere.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import http2 from 'node:http2';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { networkInterfaces } from 'node:os';
@@ -207,5 +208,51 @@ describe('through the relay', () => {
     assert.match((await run_(['/no/such/tool'])).log, /ENOENT/);
     assert.equal((await run_(['/bin/sh', '-c', 'exit 7'])).exitCode, 7);
     assert.equal((await run_(['/bin/sh', '-c', 'kill -TERM $$'])).exitCode, 143);
+  });
+});
+
+// A tool that takes the descriptor speaks to the service itself: the limits must hold there too, not only in the relay.
+describe('the service, spoken to directly', () => {
+  async function direct(t: TestContext, way: Way) {
+    const listening = net.createServer((socket) => serveInternet(socket, way)).listen(0, '127.0.0.1');
+    await once(listening, 'listening');
+    const link = net.connect((listening.address() as AddressInfo).port, '127.0.0.1');
+    const session = http2.connect('http://relay', { createConnection: () => link });
+    session.on('error', () => {});
+    cleanup(t, () => { session.destroy(); link.destroy(); listening.close(); });
+    await once(session, 'remoteSettings');
+    const open = (headers: http2.OutgoingHttpHeaders = { ':method': 'CONNECT', ':authority': 'a.example:443' }) => {
+      const stream = session.request(headers);
+      stream.on('error', () => {});
+      return stream;
+    };
+    const answer = async (stream: http2.ClientHttp2Stream) => (await once(stream, 'response'))[0][':status'];
+    return { session, link, open, answer };
+  }
+
+  test('it names its limits, and takes only CONNECT', async (t) => {
+    const { session, open, answer } = await direct(t, {});
+    assert.deepEqual([session.remoteSettings.maxConcurrentStreams, session.remoteSettings.maxHeaderListSize], [MAX_CONNECTIONS, 8192]);
+    assert.equal(await answer(open({ ':method': 'GET', ':path': '/' })), 405);
+  });
+
+  test('lookups whose stream is gone still count', async (t) => {
+    let lookups = 0;
+    const { open, answer } = await direct(t, { lookup: () => (lookups++, new Promise(() => {})), connectMs: 60_000 });
+    for (let i = 0; i < MAX_CONNECTIONS; i++) open().close();
+    await eventually('all looked up', 10_000, () => lookups === MAX_CONNECTIONS);
+    assert.equal(await answer(open()), 503);
+    assert.equal(lookups, MAX_CONNECTIONS);
+  });
+
+  test('the connections end when the link does', async (t) => {
+    const { way, sockets } = await server(t);
+    const { link, open, answer } = await direct(t, way);
+    assert.equal(await answer(open()), 200);
+    await eventually('connected', 10_000, () => sockets.length === 1);
+    let ended = false;
+    sockets[0]!.on('close', () => (ended = true)).resume();
+    link.destroy();
+    await eventually('ended', 10_000, () => ended);
   });
 });

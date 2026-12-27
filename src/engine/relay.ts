@@ -27,7 +27,6 @@ function proxyEnv(port: number): Record<string, string> {
 const [program = '', ...args] = process.argv.slice(2);
 const link = new net.Socket({ fd: LINK, readable: true, writable: true });
 const session = http2.connect('http://relay', { createConnection: () => link, maxSessionMemory: 32 });
-session.setLocalWindowSize(MAX_CONNECTIONS * 65_535 * 2);
 session.on('error', () => {});
 link.on('error', () => {});
 
