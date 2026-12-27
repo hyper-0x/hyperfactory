@@ -914,3 +914,7 @@ impl RenderOnce for DiffView {
 #[cfg(test)]
 #[path = "code/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "code/drawing.rs"]
+mod drawing;

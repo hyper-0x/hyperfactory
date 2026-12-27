@@ -16,5 +16,10 @@ gpui-base = { path = "../vendor/gpui-kit/crates/base" }
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+# For the test of what a diff paints.
+gpui = { workspace = true, features = ["test-support"] }
+image = { version = "0.25", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_macos = { package = "gpui-pre-macos", version = "=0.3.8", features = ["render-to-image"], optional = true }
