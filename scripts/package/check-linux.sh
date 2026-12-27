@@ -91,7 +91,7 @@ look=$(cd "$LIB/service" && as FACTORY_APP_DATA="$H/app data" "$LIB/node/bin/nod
 ok "the service looks at a project folder"
 
 # The window, on a screen that is not there, drawn by the processor. Tools for that are no part of the package.
-apt install --no-install-recommends xvfb openbox wmctrl imagemagick x11-utils
+apt install --no-install-recommends xvfb openbox xdotool imagemagick x11-utils
 left() { pgrep -u checker -a || true; }
 [ -z "$(left)" ] || fail "processes of the demo run are still running: $(left)"
 export DISPLAY=:99
@@ -105,18 +105,20 @@ install -d -m 700 -o checker "$S/runtime"
 as DISPLAY=$DISPLAY XDG_RUNTIME_DIR="$S/runtime" FACTORY_CONFIG="$H/work/factory.json" FACTORY_DATA="$H/work/data" \
   /usr/bin/hyperfactory > "$S/window.log" 2>&1 &
 APP=$!
-seen() { wmctrl -l 2>/dev/null | grep -q Hyperfactory && pgrep -u checker -f "^$LIB/node/bin/node .*src/main.ts" > /dev/null; }
+window() { xdotool search --onlyvisible --name '^Hyperfactory$' 2>/dev/null | head -1; }
+seen() { [ -n "$(window)" ] && pgrep -u checker -f "^$LIB/node/bin/node .*src/main.ts" > /dev/null; }
 for _ in $(seq 120); do seen && break; kill -0 $APP 2>/dev/null || break; sleep 0.5; done
 seen || {
   import -window root "$S/window.png" || true
-  { cat "$S/window.log" "$S/openbox.log" "$S/xvfb.log"; wmctrl -l || true; xwininfo -root -tree || true; left; } >&2
+  { cat "$S/window.log" "$S/openbox.log" "$S/xvfb.log"; xwininfo -root -tree || true; left; } >&2
   fail "the window did not open with its service"
 }
 sleep 8
 import -window root "$S/window.png"
 [ "$(convert "$S/window.png" -format %k info:)" -gt 16 ] || fail "the screenshot shows nothing"
 ok "the window opened, and started the package's service with the package's Node"
-wmctrl -c Hyperfactory
+# As a person would: the window manager's own key for closing a window.
+xdotool windowactivate --sync "$(window)" key alt+F4
 for _ in $(seq 60); do kill -0 $APP 2>/dev/null || break; sleep 0.5; done
 ! kill -0 $APP 2>/dev/null || fail "the window did not close"
 wait $APP || { cat "$S/window.log" >&2; fail "the window ended with an error"; }
