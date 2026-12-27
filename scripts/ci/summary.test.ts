@@ -69,5 +69,6 @@ test('the Windows workflow runs every part of the trial', () => {
   const list = (file: string, pattern: RegExp) => read(file).match(pattern)![1]!.replaceAll("'", '').split(', ');
   const parts = list('scripts/windows/trial.mjs', /^const PARTS = \[(.*)\];$/m);
   assert.deepEqual(list('.github/workflows/windows.yml', /^        part: \[(.*)\]/m), parts);
+  for (const [, named] of read('.github/workflows/windows.yml').matchAll(/matrix\.part == '([^']*)'/g)) assert.ok(parts.includes(named!), named);
   for (const part of parts) assert.ok(read('scripts/windows/trial.mjs').includes(`if (runs('${part}')) {`), part);
 });
