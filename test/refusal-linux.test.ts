@@ -5,9 +5,11 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { connect, createServer, type AddressInfo } from 'node:net';
+import { homedir, networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { ownAddresses, refusal } from '../src/engine/internet.ts';
 import { makeFactory } from './factory.ts';
 import { cleanup, initRepo, linux, makeConfig, node, put, script, tempDir } from './helpers.ts';
 import { ready } from './tools.ts';
@@ -120,6 +122,20 @@ test('every reason not to start, and the way out of each', { skip: (!linux || !p
     await agentIsNotRun(t, /^The sandbox for Pi did not start, so Pi was not run\. Ubuntu does not let bubblewrap/);
     follow(refusal!);
     assert.equal(await start(t), null, 'the commands it gives are enough');
+  });
+  await t.test('an address that only a route makes ours is refused', async (t) => {
+    const address = '10.9.9.9';
+    const why = async () => refusal([address], await ownAddresses([address]));
+    assert.equal(await why(), null, 'before the route it is an address like any other');
+    root(`ip route add local ${address} dev lo`);
+    cleanup(t, () => { root(`ip route del local ${address} dev lo`); });
+    // It is on no interface, and yet it is this computer: a server here answers there.
+    assert.ok(!Object.values(networkInterfaces()).flat().some((one) => one!.address === address));
+    const server = createServer((socket) => socket.end()).listen(0, '0.0.0.0');
+    await once(server, 'listening');
+    cleanup(t, () => { server.close(); });
+    await once(connect((server.address() as AddressInfo).port, address).resume(), 'end');
+    assert.equal(await why(), 'an address of this computer');
   });
   await t.test('lookups that never answer do not stop a check folder from being prepared', hungLookups);
   await t.test('the Windows Subsystem for Linux', async (t) => {

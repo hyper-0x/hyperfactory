@@ -39,6 +39,9 @@ const RULES: Record<Family, [why: string, list: net.BlockList][]> = {
     ['IPv4 written as IPv6', range('::', 96)],
     ['IPv4 written as IPv6', range('::ffff:0:0', 96)],
     ['IPv4 written as IPv6', range('64:ff9b:1::', 48)],
+    // 6to4 and Teredo carry an IPv4 address inside; refused whole, not read. (ISATAP needs a tunnel on this computer.)
+    ['IPv4 written as IPv6', range('2002::', 16)],
+    ['IPv4 written as IPv6', range('2001::', 32)],
     ['link-local', range('fe80::', 10)],
     // Where one cloud answers with its secrets over IPv6.
     ['link-local', range('fd00:ec2::254', 128)],
@@ -127,14 +130,49 @@ function aborted(signal: AbortSignal): Promise<never> {
   return promise;
 }
 
+// A lookup cannot be stopped, and it runs in one of the threads that every other name the service looks up
+// needs too. So the service, for all its sandboxes together, has at most this many under way; the others wait,
+// and one that is no longer wanted by its turn is never begun.
+const LOOKUPS = 2;
+let looking = 0;
+const waiting: (() => void)[] = [];
+
+async function inTurn(host: string, lookup: Required<Way>['lookup'], unwanted: AbortSignal): Promise<string[]> {
+  unwanted.throwIfAborted();
+  if (looking < LOOKUPS) looking++;
+  else {
+    await new Promise<void>((begin, give) => {
+      const turn = () => {
+        unwanted.removeEventListener('abort', leave);
+        begin();
+      };
+      const leave = () => {
+        waiting.splice(waiting.indexOf(turn), 1);
+        give(unwanted.reason);
+      };
+      unwanted.addEventListener('abort', leave, { once: true });
+      waiting.push(turn);
+    });
+  }
+  const answer = lookup(host);
+  // The place goes to the next one only when this one has answered.
+  const free = () => {
+    const next = waiting.shift();
+    if (next) next();
+    else looking--;
+  };
+  answer.then(free, free);
+  return answer;
+}
+
 /** A connection to what `authority` names: looked up once, every answer checked, then exactly those addresses. */
 async function reach(authority: string, signal: { late: AbortSignal; gone: AbortSignal }, way: Required<Way>): Promise<net.Socket> {
   const to = target(authority);
   if (typeof to === 'string') throw new Refused(to);
-  const addresses = await Promise.race([way.lookup(to.host), aborted(signal.late)]);
+  const either = AbortSignal.any([signal.late, signal.gone]);
+  const addresses = await Promise.race([inTurn(to.host, way.lookup, either), aborted(signal.late)]);
   const why = refusal(addresses, await ownAddresses(addresses));
   if (why) throw new Refused(why);
-  const either = AbortSignal.any([signal.late, signal.gone]);
   const stopped = aborted(either);
   let last: unknown;
   for (const address of addresses) {
@@ -159,8 +197,8 @@ async function reach(authority: string, signal: { late: AbortSignal; gone: Abort
 /** Serves one sandbox over `link` until that closes; then every connection made for it ends too. */
 export function serveInternet(link: Duplex, way: Way = {}): void {
   const full = { lookup: lookupAll, connect: plainConnect, connectMs: CONNECT_MS, ...way };
-  // Lookups and connections under way or open. A lookup cannot be stopped, so it counts until it has answered,
-  // also when its stream is gone; else streams opened and closed at once would pile them up.
+  // Lookups and connections under way or open. A lookup that has begun cannot be stopped, so it counts until it
+  // has answered, also when its stream is gone.
   let open = 0;
   const session = http2.performServerHandshake(link, {
     maxSessionMemory: 32,

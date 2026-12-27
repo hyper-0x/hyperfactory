@@ -28,12 +28,14 @@ describe('the rule', () => {
       ['192.168.7.5', 'an address of this computer'], ['10.1.2.3', 'an address of this computer'], ['2001:db8:0::7', 'an address of this computer'],
       ['::ffff:127.0.0.1', 'IPv4 written as IPv6'], ['::ffff:7f00:1', 'IPv4 written as IPv6'], ['::ffff:192.168.7.5', 'IPv4 written as IPv6'],
       [`::ffff:${PUBLIC}`, 'IPv4 written as IPv6'], ['::7f00:1', 'IPv4 written as IPv6'], ['64:ff9b:1::7f00:1', 'IPv4 written as IPv6'],
+      ['2002:7f00:1::', 'IPv4 written as IPv6'], ['2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'IPv4 written as IPv6'],
+      ['2001::1', 'IPv4 written as IPv6'], ['2001:0:ffff:ffff:ffff:ffff:ffff:ffff', 'IPv4 written as IPv6'],
       ['64:ff9b::127.0.0.1', 'loopback, written as IPv6'], ['64:ff9b::a9fe:a9fe', 'link-local, written as IPv6'], ['64:ff9b::c0a8:705', 'an address of this computer, written as IPv6'],
       ['64:ff9b::', 'the unspecified address, written as IPv6'], ['64:ff9b::1', 'the unspecified address, written as IPv6'],
       ['fe80::1%eth0', 'not a plain address'], ['127.1', 'not a plain address'], ['', 'not a plain address'],
     ];
     for (const [address, why] of refused) assert.equal(refusal([address], own), why, address);
-    for (const address of [PUBLIC, '192.168.7.6', '10.1.2.4', '172.16.0.1', '2606:4700::1111', 'fd12::1', `64:ff9b::${PUBLIC}`]) assert.equal(refusal([address], own), null, address);
+    for (const address of [PUBLIC, '192.168.7.6', '10.1.2.4', '172.16.0.1', '2606:4700::1111', '2001:4860::8888', '2001:1::1', '2003::1', 'fd12::1', `64:ff9b::${PUBLIC}`]) assert.equal(refusal([address], own), null, address);
     assert.equal(refusal([], own), 'the name has no address');
     assert.equal(refusal([PUBLIC, '127.0.0.1'], own), 'loopback', 'every address is checked');
   });
@@ -158,8 +160,11 @@ describe('through the relay', () => {
     const never: Way = { lookup: async () => [PUBLIC], connect: () => new net.Socket(), connectMs: 300 };
     const late = await behind(`console.log(JSON.stringify(await echo('a.example:443')))`, never);
     assert.equal(late.said(), '502 the connection could not be made');
-    const lost = await behind(`console.log(JSON.stringify(await echo('a.example:443')))`, { lookup: () => new Promise(() => {}), connectMs: 300 });
+    let answer = (_: string[]) => {};
+    const lost = await behind(`console.log(JSON.stringify(await echo('a.example:443')))`, { lookup: () => new Promise((done) => (answer = done)), connectMs: 300 });
     assert.equal(lost.said(), '502 the connection could not be made');
+    // It has its place among the service's lookups until it answers.
+    answer([]);
   });
 
   test('what nobody reads stays small, and does not stop the others', async (t) => {
@@ -243,13 +248,56 @@ describe('the service, spoken to directly', () => {
     assert.equal(await answer(open({ ':method': 'GET', ':path': '/' })), 405);
   });
 
-  test('lookups whose stream is gone still count', async (t) => {
-    let lookups = 0;
-    const { open, answer } = await direct(t, { lookup: () => (lookups++, new Promise(() => {})), connectMs: 60_000 });
-    for (let i = 0; i < MAX_CONNECTIONS; i++) open().close();
-    await eventually('all looked up', 10_000, () => lookups === MAX_CONNECTIONS);
+  /** A lookup that answers when the test says so; what is still unanswered at the end is answered then. */
+  function held(t: TestContext) {
+    const asked: string[] = [];
+    const answers: (() => void)[] = [];
+    const lookup = (host: string) => (asked.push(host), new Promise<string[]>((done) => answers.push(() => done(['127.0.0.1']))));
+    const release = () => answers.splice(0).forEach((answer) => answer());
+    cleanup(t, async () => {
+      for (let i = 0; i < 100; i++, await new Promise(setImmediate)) release();
+    });
+    return { asked, lookup, release };
+  }
+
+  test('a lookup that has begun counts until it has answered, also when its stream is gone', async (t) => {
+    const { asked, lookup } = held(t);
+    const { open, answer } = await direct(t, { lookup, connectMs: 60_000 });
+    for (let i = 0; i < 2; i++) open().close();
+    await eventually('looked up', 10_000, () => asked.length === 2);
+    for (let i = 2; i < MAX_CONNECTIONS; i++) open();
     assert.equal(await answer(open()), 503);
-    assert.equal(lookups, MAX_CONNECTIONS);
+  });
+
+  test('two lookups at a time for all sandboxes together; one that nobody waits for is never begun', async (t) => {
+    const { asked, lookup, release } = held(t);
+    const one = await direct(t, { lookup, connectMs: 60_000 });
+    const other = await direct(t, { lookup, connectMs: 60_000 });
+    const names = (sandbox: typeof one, name: string) => sandbox.open({ ':method': 'CONNECT', ':authority': `${name}:443` });
+    const first = [names(one, 'a'), names(one, 'b')];
+    await eventually('two begun', 10_000, () => asked.length === 2);
+    const gone = names(one, 'gone');
+    const last = names(other, 'c');
+    const answered = other.answer(last);
+    await new Promise((done) => setTimeout(done, 300));
+    assert.deepEqual(asked, ['a', 'b'], 'the others wait, in the second sandbox too');
+    // A stream that goes keeps its place among those that run, not among those that wait.
+    first[0]!.close();
+    gone.close();
+    await new Promise((done) => setTimeout(done, 300));
+    assert.deepEqual(asked, ['a', 'b']);
+    release();
+    await eventually('the next one', 10_000, () => asked.length === 3);
+    release();
+    assert.deepEqual([asked, await answered], [['a', 'b', 'c'], 403]);
+  });
+
+  test('a lookup that waits gives up in its time', async (t) => {
+    const { asked, lookup } = held(t);
+    const sandbox = await direct(t, { lookup, connectMs: 500 });
+    const streams = [sandbox.open(), sandbox.open(), sandbox.open()];
+    assert.deepEqual(await Promise.all(streams.map(sandbox.answer)), [502, 502, 502]);
+    assert.equal(asked.length, 2);
   });
 
   test('the connections end when the link does', async (t) => {
