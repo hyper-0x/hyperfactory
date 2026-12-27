@@ -2,8 +2,9 @@
  * Runs inside an agent's Linux sandbox: an HTTP proxy on the sandbox's own 127.0.0.1, then the tool,
  * `node relay.ts <port> <program> [arguments]`. Each CONNECT goes as an HTTP/2 stream over descriptor 5 to the
  * service (internet.ts), which alone decides what may be reached. So the relay has nothing to protect: a
- * tool that kills it only loses its own network (and this stage), and one that takes the descriptor or
- * imitates the relay can ask the service for no more than the relay can. It imports only Node's own
+ * tool that kills it only loses its own network (and this stage). One that takes the descriptor (with
+ * pidfd_getfd, which our filter leaves open, where Yama is off) or imitates the relay can ask the service
+ * for no more than the relay can. It imports only Node's own
  * modules, because it is the one file of ours that the sandbox shows.
  */
 import { spawn } from 'node:child_process';

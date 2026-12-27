@@ -6,7 +6,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readdirSync } from 'node:fs';
 import { connect, createServer, type AddressInfo } from 'node:net';
-import { homedir, networkInterfaces } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { ownAddresses, refusal } from '../src/engine/internet.ts';
@@ -47,7 +47,8 @@ async function agentIsNotRun(t: TestContext, says: RegExp): Promise<void> {
 }
 
 // A real name server that reads nothing, so the system's own lookup hangs in Node's threads as it would in the service.
-// In a process of its own, which is killed: it could not end while those lookups hang.
+// In a process of its own, which is killed: it could not end while those lookups hang. The name server is changed for
+// that process only, in a mount namespace of its own: the computer, and what reports this test, keep theirs.
 async function hungLookups(t: TestContext): Promise<void> {
   const dir = tempDir(t);
   const source = (name: string) => JSON.stringify(join(import.meta.dirname, '../src', name));
@@ -81,11 +82,9 @@ async function hungLookups(t: TestContext): Promise<void> {
   const server = spawn('sudo', ['/usr/bin/python3', '-c', "import socket,sys; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(('127.0.0.2', 53)); print('up', flush=True); sys.stdin.read()"], { stdio: ['pipe', 'pipe', 'inherit'] });
   cleanup(t, async () => { server.stdin.end(); await once(server, 'close'); });
   await once(server.stdout, 'data');
-  for (const name of ['resolv.conf', 'nsswitch.conf']) {
-    root(`mount --bind "$1" /etc/${name}`, join(dir, name));
-    cleanup(t, () => { root(`umount /etc/${name}`); });
-  }
-  const service = spawn(node, [join(dir, 'service.ts')], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const own = 'mount --bind "$1/resolv.conf" /etc/resolv.conf && mount --bind "$1/nsswitch.conf" /etc/nsswitch.conf && shift && exec "$@"';
+  const me = ['/usr/bin/setpriv', `--reuid=${process.getuid!()}`, `--regid=${process.getgid!()}`, '--init-groups', '/usr/bin/env', `HOME=${homedir()}`, `PATH=${process.env['PATH']}`, `TMPDIR=${tmpdir()}`];
+  const service = spawn('sudo', ['/usr/bin/unshare', '--mount', '/bin/sh', '-c', own, 'sh', dir, ...me, node, join(dir, 'service.ts')], { stdio: ['ignore', 'pipe', 'inherit'] });
   let out = '';
   service.stdout.on('data', (d) => { out += d; });
   await once(service, 'close');
@@ -123,22 +122,40 @@ test('every reason not to start, and the way out of each', { skip: (!linux || !p
     follow(refusal!);
     assert.equal(await start(t), null, 'the commands it gives are enough');
   });
-  await t.test('an address that only a route makes ours is refused', async (t) => {
-    const address = '10.9.9.9';
-    const why = async () => refusal([address], await ownAddresses([address]));
-    assert.equal(await why(), null, 'before the route it is an address like any other');
-    root(`ip route add local ${address} dev lo`);
-    cleanup(t, () => { root(`ip route del local ${address} dev lo`); });
-    // It is on no interface, and yet it is this computer: a server here answers there.
-    assert.ok(!Object.values(networkInterfaces()).flat().some((one) => one!.address === address));
-    // Both ends are dropped at once: nothing may still be saying goodbye when the route goes.
-    const server = createServer((socket) => socket.destroy()).listen(0, '0.0.0.0');
-    await once(server, 'listening');
-    cleanup(t, () => { server.close(); });
-    const client = connect((server.address() as AddressInfo).port, address);
-    await once(client, 'connect');
-    client.destroy();
-    assert.equal(await why(), 'an address of this computer');
+  await t.test('an address of ours that no interface list shows is refused, whatever ip_nonlocal_bind says', async (t) => {
+    const why = async (address: string) => refusal([address], await ownAddresses([address]));
+    const listens = (on: string) => ['4', '6'].forEach((v) => root(`sysctl -q -w net.ipv${v}.ip_nonlocal_bind=${on}`));
+    for (const v of ['4', '6']) {
+      const before = root(`cat /proc/sys/net/ipv${v}/ip_nonlocal_bind`).trim();
+      cleanup(t, () => { root(`sysctl -q -w net.ipv${v}.ip_nonlocal_bind=${before}`); });
+    }
+    const routed = ['10.9.9.9', 'fd00:9::9'], bridged = '10.9.8.7', otherSource = '10.9.9.10';
+    for (const address of [...routed, bridged, otherSource]) assert.equal(await why(address), null, `${address} is an address like any other`);
+    for (const address of routed) {
+      root(`ip route add local ${address} dev lo`);
+      cleanup(t, () => { root(`ip route del local ${address} dev lo`); });
+    }
+    // A bridge with nothing on it: it has no link.
+    root(`ip link add fkbr0 type bridge; ip addr add ${bridged}/24 dev fkbr0; ip link set fkbr0 up`);
+    cleanup(t, () => { root('ip link del fkbr0'); });
+    root(`ip route add local ${otherSource} dev lo src 127.0.0.1`);
+    cleanup(t, () => { root(`ip route del local ${otherSource} dev lo`); });
+    for (const address of [...routed, bridged, otherSource]) {
+      // It is this computer: a server here answers there. Both ends are dropped before anything is taken away.
+      const server = createServer((socket) => socket.destroy()).listen(0, address.includes(':') ? '::' : '0.0.0.0');
+      await once(server, 'listening');
+      const client = connect((server.address() as AddressInfo).port, address);
+      await once(client, 'connect');
+      client.destroy();
+      server.close();
+    }
+    for (const setting of ['0', '1']) {
+      listens(setting);
+      for (const address of [...routed, bridged]) assert.equal(await why(address), 'an address of this computer', `${address}, ip_nonlocal_bind=${setting}`);
+    }
+    // Where the route names another source, only listening tells; it tells nothing while anything may be listened on.
+    listens('0');
+    assert.equal(await why(otherSource), 'an address of this computer');
   });
   await t.test('lookups that never answer do not stop a check folder from being prepared', hungLookups);
   await t.test('the Windows Subsystem for Linux', async (t) => {

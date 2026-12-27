@@ -88,17 +88,37 @@ function bindable(address: string): Promise<boolean> {
   }).finally(() => socket.close());
 }
 
+/** The address the system would send from to reach this one; nothing is sent. Null where it has no way there. */
+function source(address: string): Promise<string | null> {
+  const socket = createSocket(net.isIPv4(address) ? 'udp4' : 'udp6');
+  return new Promise<string | null>((done) => {
+    socket.once('error', () => done(null));
+    // Its callback is told of a failure too.
+    socket.connect(9, address, (error?: Error) => done(error ? null : socket.address().address));
+  }).finally(() => socket.close());
+}
+
+async function ours(address: string): Promise<boolean> {
+  // An address of this computer is reached from itself, whatever ip_nonlocal_bind says.
+  const from = await source(address);
+  if (from !== null && net.isIP(from)) {
+    const same = new net.BlockList();
+    same.addAddress(from.split('%')[0]!, family(from));
+    if (same.check(address, family(address))) return true;
+  }
+  // A route can name another source (`ip route add local ... src ...`); then only listening tells. Where the
+  // system lets us listen anywhere (ip_nonlocal_bind), this says nothing.
+  const nowhere = net.isIPv4(address) ? '192.0.2.1' : '2001:db8::1';
+  return (await bindable(address)) && !(await bindable(nowhere));
+}
+
 /**
  * Every address of this computer, read anew. The list of interfaces leaves out those without a link (a
  * bridge with nothing on it), so the system is asked about each address too.
  */
 export async function ownAddresses(addresses: string[]): Promise<string[]> {
   const listed = Object.values(networkInterfaces()).flatMap((all) => all ?? []).map((one) => one.address);
-  const found = await Promise.all(addresses.filter((a) => net.isIP(a)).map(async (address) => {
-    // Where the system lets us listen anywhere (ip_nonlocal_bind), this says nothing.
-    const nowhere = net.isIPv4(address) ? '192.0.2.1' : '2001:db8::1';
-    return (await bindable(address)) && !(await bindable(nowhere)) ? [address] : [];
-  }));
+  const found = await Promise.all(addresses.filter((a) => net.isIP(a)).map(async (address) => ((await ours(address)) ? [address] : [])));
   return [...listed, ...found.flat()];
 }
 
@@ -130,47 +150,13 @@ function aborted(signal: AbortSignal): Promise<never> {
   return promise;
 }
 
-// A lookup cannot be stopped, and it runs in one of the threads that every other name the service looks up
-// needs too. So the service, for all its sandboxes together, has at most this many under way; the others wait,
-// and one that is no longer wanted by its turn is never begun.
-const LOOKUPS = 2;
-let looking = 0;
-const waiting: (() => void)[] = [];
-
-async function inTurn(host: string, lookup: Required<Way>['lookup'], unwanted: AbortSignal): Promise<string[]> {
-  unwanted.throwIfAborted();
-  if (looking < LOOKUPS) looking++;
-  else {
-    await new Promise<void>((begin, give) => {
-      const turn = () => {
-        unwanted.removeEventListener('abort', leave);
-        begin();
-      };
-      const leave = () => {
-        waiting.splice(waiting.indexOf(turn), 1);
-        give(unwanted.reason);
-      };
-      unwanted.addEventListener('abort', leave, { once: true });
-      waiting.push(turn);
-    });
-  }
-  const answer = lookup(host);
-  // The place goes to the next one only when this one has answered.
-  const free = () => {
-    const next = waiting.shift();
-    if (next) next();
-    else looking--;
-  };
-  answer.then(free, free);
-  return answer;
-}
-
 /** A connection to what `authority` names: looked up once, every answer checked, then exactly those addresses. */
 async function reach(authority: string, signal: { late: AbortSignal; gone: AbortSignal }, way: Required<Way>): Promise<net.Socket> {
   const to = target(authority);
   if (typeof to === 'string') throw new Refused(to);
   const either = AbortSignal.any([signal.late, signal.gone]);
-  const addresses = await Promise.race([inTurn(to.host, way.lookup, either), aborted(signal.late)]);
+  // getaddrinfo cannot be stopped; libuv keeps half of Node's threads free of such slow work, so no limit of ours.
+  const addresses = await Promise.race([way.lookup(to.host), aborted(signal.late)]);
   const why = refusal(addresses, await ownAddresses(addresses));
   if (why) throw new Refused(why);
   const stopped = aborted(either);
@@ -197,8 +183,8 @@ async function reach(authority: string, signal: { late: AbortSignal; gone: Abort
 /** Serves one sandbox over `link` until that closes; then every connection made for it ends too. */
 export function serveInternet(link: Duplex, way: Way = {}): void {
   const full = { lookup: lookupAll, connect: plainConnect, connectMs: CONNECT_MS, ...way };
-  // Lookups and connections under way or open. A lookup that has begun cannot be stopped, so it counts until it
-  // has answered, also when its stream is gone.
+  // Lookups and connections under way or open. A lookup cannot be stopped, so it counts until it has answered,
+  // also when its stream is gone; else streams opened and closed at once would pile them up.
   let open = 0;
   const session = http2.performServerHandshake(link, {
     maxSessionMemory: 32,

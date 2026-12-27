@@ -160,11 +160,8 @@ describe('through the relay', () => {
     const never: Way = { lookup: async () => [PUBLIC], connect: () => new net.Socket(), connectMs: 300 };
     const late = await behind(`console.log(JSON.stringify(await echo('a.example:443')))`, never);
     assert.equal(late.said(), '502 the connection could not be made');
-    let answer = (_: string[]) => {};
-    const lost = await behind(`console.log(JSON.stringify(await echo('a.example:443')))`, { lookup: () => new Promise((done) => (answer = done)), connectMs: 300 });
+    const lost = await behind(`console.log(JSON.stringify(await echo('a.example:443')))`, { lookup: () => new Promise(() => {}), connectMs: 300 });
     assert.equal(lost.said(), '502 the connection could not be made');
-    // It has its place among the service's lookups until it answers.
-    answer([]);
   });
 
   test('what nobody reads stays small, and does not stop the others', async (t) => {
@@ -248,56 +245,13 @@ describe('the service, spoken to directly', () => {
     assert.equal(await answer(open({ ':method': 'GET', ':path': '/' })), 405);
   });
 
-  /** A lookup that answers when the test says so; what is still unanswered at the end is answered then. */
-  function held(t: TestContext) {
-    const asked: string[] = [];
-    const answers: (() => void)[] = [];
-    const lookup = (host: string) => (asked.push(host), new Promise<string[]>((done) => answers.push(() => done(['127.0.0.1']))));
-    const release = () => answers.splice(0).forEach((answer) => answer());
-    cleanup(t, async () => {
-      for (let i = 0; i < 100; i++, await new Promise(setImmediate)) release();
-    });
-    return { asked, lookup, release };
-  }
-
-  test('a lookup that has begun counts until it has answered, also when its stream is gone', async (t) => {
-    const { asked, lookup } = held(t);
-    const { open, answer } = await direct(t, { lookup, connectMs: 60_000 });
-    for (let i = 0; i < 2; i++) open().close();
-    await eventually('looked up', 10_000, () => asked.length === 2);
-    for (let i = 2; i < MAX_CONNECTIONS; i++) open();
+  test('lookups whose stream is gone still count', async (t) => {
+    let lookups = 0;
+    const { open, answer } = await direct(t, { lookup: () => (lookups++, new Promise(() => {})), connectMs: 60_000 });
+    for (let i = 0; i < MAX_CONNECTIONS; i++) open().close();
+    await eventually('all looked up', 10_000, () => lookups === MAX_CONNECTIONS);
     assert.equal(await answer(open()), 503);
-  });
-
-  test('two lookups at a time for all sandboxes together; one that nobody waits for is never begun', async (t) => {
-    const { asked, lookup, release } = held(t);
-    const one = await direct(t, { lookup, connectMs: 60_000 });
-    const other = await direct(t, { lookup, connectMs: 60_000 });
-    const names = (sandbox: typeof one, name: string) => sandbox.open({ ':method': 'CONNECT', ':authority': `${name}:443` });
-    const first = [names(one, 'a'), names(one, 'b')];
-    await eventually('two begun', 10_000, () => asked.length === 2);
-    const gone = names(one, 'gone');
-    const last = names(other, 'c');
-    const answered = other.answer(last);
-    await new Promise((done) => setTimeout(done, 300));
-    assert.deepEqual(asked, ['a', 'b'], 'the others wait, in the second sandbox too');
-    // A stream that goes keeps its place among those that run, not among those that wait.
-    first[0]!.close();
-    gone.close();
-    await new Promise((done) => setTimeout(done, 300));
-    assert.deepEqual(asked, ['a', 'b']);
-    release();
-    await eventually('the next one', 10_000, () => asked.length === 3);
-    release();
-    assert.deepEqual([asked, await answered], [['a', 'b', 'c'], 403]);
-  });
-
-  test('a lookup that waits gives up in its time', async (t) => {
-    const { asked, lookup } = held(t);
-    const sandbox = await direct(t, { lookup, connectMs: 500 });
-    const streams = [sandbox.open(), sandbox.open(), sandbox.open()];
-    assert.deepEqual(await Promise.all(streams.map(sandbox.answer)), [502, 502, 502]);
-    assert.equal(asked.length, 2);
+    assert.equal(lookups, MAX_CONNECTIONS);
   });
 
   test('the connections end when the link does', async (t) => {
