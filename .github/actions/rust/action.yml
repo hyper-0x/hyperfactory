@@ -4,6 +4,9 @@ inputs:
   profile:
     description: debug or release; each has its own cache
     required: true
+  cache:
+    description: "'false' takes nothing from a cache and leaves nothing in one, for what is handed out"
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -25,6 +28,7 @@ runs:
         rustup default 1.95.0
         echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
     - id: cache
+      if: inputs.cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |

@@ -65,3 +65,10 @@ test('every job of a workflow is in its summary, with the job\'s own condition',
     }
   }
 });
+test('what is handed out is built without a cache', () => {
+  assert.match(read('.github/actions/rust/action.yml'), /- id: cache\n      if: inputs\.cache == 'true'\n      uses: actions\/cache@/);
+  const workflow = read('.github/workflows/package.yml');
+  const uses = workflow.match(/uses: \.\/\.github\/actions\/rust$/gm)!;
+  assert.equal(workflow.match(/^          cache: 'false'$/gm)?.length, uses.length);
+  assert.doesNotMatch(workflow, /actions\/cache|cache: npm/);
+});
