@@ -395,7 +395,12 @@ describe('installing Paperclip', { concurrency: 4 }, () => {
     await eventually('npm runs', WAIT, () => existsSync(slow.seen));
     const running = a.inTools();
     assert.equal((await b.install()).state, 'off');
-    assert.deepEqual(a.inTools(), [...running, 'paperclip'].sort(), "b deleted a's running install");
+    const aIsThere = () => assert.ok(running.every((name) => a.inTools().includes(name)), "b deleted a's running install");
+    aIsThere();
+    // b deletes its own temporary folder after it has answered.
+    const left = [...running, 'paperclip'].sort().join();
+    await eventually("a's folder and the program are left", WAIT, () => a.inTools().join() === left);
+    aIsThere();
     assert.equal(a.paperclip.status().state, 'off');
     await a.app('/api/paperclip/install/cancel');
     await eventually("a's folder is gone", WAIT, () => a.inTools().join() === 'paperclip');
