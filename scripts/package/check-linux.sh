@@ -19,6 +19,7 @@ cd "$S" # the ordinary user cannot be in root's folder
 . /etc/os-release
 echo "check-linux: on $PRETTY_NAME, kernel $(uname -r), $(dpkg --print-architecture)"
 restricted=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo none)
+# In pipes, nothing that stops reading early (head, grep -q): the writer would die of it and fail the pipe.
 profiles() { cut -d' ' -f1 /sys/kernel/security/apparmor/profiles 2>/dev/null | sort; }
 ! command -v node > /dev/null || echo "check-linux: note: this system has a Node in PATH already"
 
@@ -36,7 +37,7 @@ for program in "$LIB/hyperfactory" "$LIB/node/bin/node"; do
   ! ldd "$program" | grep 'not found' || fail "$program lacks libraries"
 done
 if [ "$restricted" = 1 ]; then
-  [ -f /etc/apparmor.d/hyperfactory-bwrap ] && profiles | grep -qx bwrap || fail "Ubuntu's profile for bubblewrap is not switched on"
+  [ -f /etc/apparmor.d/hyperfactory-bwrap ] && profiles | grep -x bwrap > /dev/null || fail "Ubuntu's profile for bubblewrap is not switched on"
   ok "Ubuntu restricts user namespaces here; its profile for bubblewrap is loaded"
 else
   [ ! -e /etc/apparmor.d/hyperfactory-bwrap ] || fail "a profile was added where nothing restricts user namespaces"
@@ -46,9 +47,9 @@ fi
 # Libraries the window names and loads while it runs: each one that is here must come with the package's dependencies.
 closure=$(apt-cache depends --recurse --installed --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances hyperfactory | grep -oE '^[a-z0-9][a-z0-9.+-]+' | sort -u)
 for so in $(grep -aoE 'lib[A-Za-z0-9_+-]+\.so\.[0-9]+' "$LIB/hyperfactory" | sort -u); do
-  path=$(ldconfig -p | awk -v so="$so" '$1 == so {print $NF; exit}')
+  path=$(ldconfig -p | awk -v so="$so" '$1 == so && !found {found = $NF} END {print found}')
   if [ -z "$path" ]; then echo "check-linux: loaded if there: $so is not installed"; continue; fi
-  owner=$({ dpkg -S "$(readlink -f "$path")" 2>/dev/null || dpkg -S "*/$so"; } | head -1 | cut -d: -f1)
+  owner=$({ dpkg -S "$(readlink -f "$path")" 2>/dev/null || dpkg -S "*/$so"; } | sed -n '1s/:.*//p')
   if grep -qx "$owner" <<< "$closure"; then echo "check-linux: loaded if there: $so from $owner, a dependency"
   else fail "the window loads $so from $owner, which is not among the dependencies"; fi
 done
@@ -105,7 +106,7 @@ install -d -m 700 -o checker "$S/runtime"
 as DISPLAY=$DISPLAY XDG_RUNTIME_DIR="$S/runtime" FACTORY_CONFIG="$H/work/factory.json" FACTORY_DATA="$H/work/data" \
   /usr/bin/hyperfactory > "$S/window.log" 2>&1 &
 APP=$!
-window() { xdotool search --onlyvisible --name '^Hyperfactory$' 2>/dev/null | head -1; }
+window() { xdotool search --onlyvisible --name '^Hyperfactory$' 2>/dev/null | sed -n 1p; }
 seen() { [ -n "$(window)" ] && pgrep -u checker -f "^$LIB/node/bin/node .*src/main.ts" > /dev/null; }
 for _ in $(seq 120); do seen && break; kill -0 $APP 2>/dev/null || break; sleep 0.5; done
 seen || {
@@ -132,7 +133,7 @@ ok "installed files unchanged by running"
 
 apt install --reinstall "$DEB"
 demo again
-[ "$restricted" != 1 ] || profiles | grep -qx bwrap || fail "the profile is gone after installing over itself"
+[ "$restricted" != 1 ] || profiles | grep -x bwrap > /dev/null || fail "the profile is gone after installing over itself"
 ok "installed over itself; a demo run still works"
 
 files=$(dpkg -L hyperfactory)
@@ -151,7 +152,7 @@ for f in $files; do
   if [ -e "$f" ] && ! dpkg -S "$f" > /dev/null 2>&1 && [[ $f == *hyperfactory* ]]; then fail "left after removal: $f"; fi
 done
 [ ! -e /etc/apparmor.d/hyperfactory-bwrap ] && [ ! -e "$LIB" ] || fail "left after removal"
-[ "$restricted" != 1 ] || ! profiles | grep -qx bwrap || fail "the profile is still loaded after removal"
+[ "$restricted" != 1 ] || ! profiles | grep -x bwrap > /dev/null || fail "the profile is still loaded after removal"
 userfiles > "$S/user-after"
 diff "$S/user-before" "$S/user-after" || fail "the user's data changed at removal"
 [ -s "$S/user-after" ] || fail "no user data to compare"
