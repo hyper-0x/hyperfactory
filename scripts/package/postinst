@@ -1,0 +1,16 @@
+#!/bin/sh
+# Only where Ubuntu forbids programs to make user namespaces, which the sandbox for checks (bubblewrap) needs.
+# It switches on the profile Ubuntu itself ships for this, unchanged and only for /usr/bin/bwrap. postrm undoes it.
+set -e                                                  # stop at the first failure
+theirs=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict  # Ubuntu's profile, from apparmor-profiles
+usual=/etc/apparmor.d/bwrap-userns-restrict             # where an administrator, or Ubuntu later, puts it
+ours=/etc/apparmor.d/hyperfactory-bwrap                 # the one file written here: a line that includes theirs
+
+if [ "$1" = configure ] &&                              # installing or upgrading
+  [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] &&  # a system that has the restriction
+  [ -e "$theirs" ] && [ ! -e "$usual" ]; then           # and has the profile, not already switched on
+  echo "include \"$theirs\"" > "$ours"                  # read at every boot, and follows Ubuntu's updates
+  if [ -d /sys/kernel/security/apparmor ] && command -v apparmor_parser > /dev/null; then  # AppArmor is running
+    apparmor_parser -r "$ours"                          # load it now, without a reboot
+  fi
+fi

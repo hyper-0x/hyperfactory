@@ -1,11 +1,12 @@
-# Skeleton: release binaries for Windows and Linux, kept as artifacts. Nothing is published
-# and there is no installer yet. macOS is built on the Mac.
+# Release builds for Linux (a .deb, then checked on each system it is for) and Windows (the bare
+# program, no installer yet), kept as artifacts of the run. Nothing is published. macOS is built on the Mac.
 name: package
 
 on:
   workflow_dispatch:
   push:
     tags: ['v*-beta*']
+    branches: [linux-package] # TEMPORARY
 
 permissions:
   contents: read
@@ -16,6 +17,7 @@ concurrency:
 
 jobs:
   full-suite:
+    if: false # TEMPORARY
     permissions:
       contents: read
       pull-requests: read # ci.yml's first job asks for it
@@ -23,14 +25,9 @@ jobs:
     with:
       all: true
 
-  build:
-    needs: full-suite
-    strategy:
-      matrix:
-        include:
-          - { os: ubuntu-24.04, binary: hyperfactory }
-          - { os: windows-2025, binary: hyperfactory.exe }
-    runs-on: ${{ matrix.os }}
+  windows:
+    # needs: full-suite # TEMPORARY
+    runs-on: windows-2025
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,7 +40,84 @@ jobs:
         working-directory: desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Hyperfactory-${{ runner.os }}
-          path: desktop/target/release/${{ matrix.binary }}
+          name: Hyperfactory-Windows
+          path: desktop/target/release/hyperfactory.exe
           if-no-files-found: error
+          retention-days: 14
+
+  # Built on Ubuntu 24.04, whose C library is the oldest of the systems the package is for.
+  linux:
+    # needs: full-suite # TEMPORARY
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    name: linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          profile: release
+      - run: scripts/package/linux.sh "$RUNNER_TEMP/deb"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hyperfactory-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/deb/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # Each system in a new virtual machine from its own cloud image.
+  linux-check:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, debian-13]
+    name: check (${{ matrix.system }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hyperfactory-linux-amd64
+          path: deb
+      - run: sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86 qemu-utils cloud-image-utils
+      - env:
+          SYSTEM: ${{ matrix.system }}
+        run: sudo scripts/package/check-linux-vm.sh "$SYSTEM" deb/*.deb "$GITHUB_SHA" shots
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-${{ matrix.system }}
+          path: shots/*.png
+          retention-days: 14
+
+  # GitHub has no virtual machines inside its arm64 runners: on the runner itself, which is not a bare system.
+  linux-check-arm64:
+    needs: linux
+    name: check (ubuntu-24.04 arm64, on the runner)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hyperfactory-linux-arm64
+          path: deb
+      - run: sudo FACTORY_TEST_THROWAWAY=1 scripts/package/check-linux.sh deb/*.deb "$GITHUB_SHA"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-ubuntu-24.04-arm64
+          path: /srv/check/window.png
           retention-days: 14

@@ -27,3 +27,12 @@ Every entry names the file here, where it came from, its licence and what we cha
 |---|---|---|---|
 | Contents/Resources/node | Node.js, official macOS arm64 build from nodejs.org | MIT, and the licences of its parts (Resources/node/LICENSE) | Only `bin/node`, npm and LICENSE kept; unchanged, with its maker's signature |
 | Contents/Resources/node/lib/node_modules/npm | npm, as it comes with that build | Artistic-2.0, and the licences of the packages it brings | Unchanged |
+
+## In the Linux package, not copied into this repository
+
+`scripts/package/linux.sh` puts the same two into the `.deb`, under `/usr/lib/hyperfactory`, with the notices in `licenses/THIRD-PARTY-NOTICES.txt` there. The AppArmor profile it switches on for bubblewrap on Ubuntu is Ubuntu's own file from the package `apparmor-profiles`; it is not copied.
+
+| In the package | From | Licence | What we changed |
+|---|---|---|---|
+| node | Node.js, official Linux x64 and arm64 builds from nodejs.org | MIT, and the licences of its parts (node/LICENSE) | Only `bin/node`, npm and LICENSE kept; unchanged |
+| node/lib/node_modules/npm | npm, as it comes with that build | Artistic-2.0, and the licences of the packages it brings | Unchanged |

@@ -73,12 +73,17 @@ pub struct Options {
     pub node: Option<PathBuf>,
 }
 
-/// `X.app/Contents/Resources`, when the program lies in `X.app/Contents/MacOS/`.
+/// Where an installed app keeps its service, Node and licences:
+/// `X.app/Contents/Resources`, when the program lies in `X.app/Contents/MacOS/`;
+/// on Linux the program's own folder, when that is the package's `lib/hyperfactory`.
 pub fn bundle_resources(program: &Path) -> Option<PathBuf> {
     let programs = program.parent()?;
     let contents = programs.parent()?;
     let app = contents.parent()?;
     let is = |path: &Path, name: &str| path.file_name().is_some_and(|n| n == name);
+    if cfg!(target_os = "linux") && is(programs, "hyperfactory") && is(contents, "lib") {
+        return Some(programs.to_path_buf());
+    }
     let bundle = is(programs, "MacOS")
         && is(contents, "Contents")
         && app.extension().is_some_and(|e| e == "app");
@@ -530,6 +535,12 @@ mod tests {
         let inside = Path::new("/Applications/My Apps/H.app/Contents/MacOS/hyperfactory");
         let resources = PathBuf::from("/Applications/My Apps/H.app/Contents/Resources");
         assert_eq!(bundle_resources(inside), Some(resources.clone()));
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                bundle_resources(Path::new("/usr/lib/hyperfactory/hyperfactory")),
+                Some(PathBuf::from("/usr/lib/hyperfactory")),
+            );
+        }
         let options = Options::for_program(inside);
         assert_eq!(options.service_dir, resources.join("service"));
         assert_eq!(options.node, Some(resources.join("node/bin/node")));

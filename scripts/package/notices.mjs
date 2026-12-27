@@ -1,11 +1,11 @@
 // Writes every notice that has to go along with the app into one file.
-//   node notices.mjs <repository> <node folder> <rust sysroot> <output file>
+//   node notices.mjs <repository> <node folder> <rust sysroot> <output file> [rust target; default the Mac's]
 // Fails on a part that has neither a licence text nor a known licence.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
-const [repo, node, sysroot, output] = process.argv.slice(2);
+const [repo, node, sysroot, output, target = 'aarch64-apple-darwin'] = process.argv.slice(2);
 const read = (file) => readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim();
 const NAMED = /^(licen[cs]e|notice|copying|copyright|unlicense|ofl)([-._].*)?$/i;
 /** Licence files below a folder, test material left out. */
@@ -40,7 +40,7 @@ const own = [
 ];
 texts(own.map((f) => [f, read(join(repo, f))]));
 
-section('Node.js (the program in Resources/node, with the parts built into it)');
+section('Node.js (the program that comes with this application, with the parts built into it)');
 out.push(read(join(node, 'LICENSE')));
 
 section('npm and the packages it brings');
@@ -87,7 +87,7 @@ section('Rust crates built into the program');
 const meta = JSON.parse(
   execFileSync(
     'cargo',
-    ['metadata', '--format-version=1', '--locked', '--offline', '--filter-platform=aarch64-apple-darwin', `--manifest-path=${join(repo, 'desktop/Cargo.toml')}`],
+    ['metadata', '--format-version=1', '--locked', '--offline', `--filter-platform=${target}`, `--manifest-path=${join(repo, 'desktop/Cargo.toml')}`],
     { maxBuffer: 1 << 28 },
   ),
 );
