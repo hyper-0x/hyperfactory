@@ -1,7 +1,6 @@
 // The whole of the Windows beta on a throwaway GitHub machine: set-up from nothing, a run, the escape acts,
 // kills in the middle, a low disk, a system of the same name, clean removal. Never on a person's computer.
 //   node scripts/windows/trial.mjs <folder with the program built with test-runs> <folder with the released one>
-// TRIAL_PART picks one part, so that the parts can run side by side, each on its own machine; without it, all of it.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -15,11 +14,6 @@ const local = process.env.LOCALAPPDATA;
 const WSL = 'C:\\Program Files\\WSL\\wsl.exe';
 const env = { ...process.env, WSL_UTF8: '1' };
 delete env.PSModulePath;
-// Cut once, after the full disk: up to there the machine has been through what it has in the whole trial.
-const PARTS = ['to-full-disk', 'after-full-disk'];
-const only = process.env.TRIAL_PART || undefined;
-if (only && !PARTS.includes(only)) throw new Error(`no part named ${only}`);
-const runs = (part) => !only || only === part;
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 const note = (what) => console.log(`     ${what}`);
@@ -46,7 +40,6 @@ const hf = (args, { folder = app, ...options } = {}) => sh(join(folder, 'hyperfa
 const show = (done) => console.log(done.out.trim().split('\n').map((line) => `     | ${line}`).join('\n'));
 const data = join(local, 'Hyperfactory', 'linux');
 const size = (path) => `${Math.round(statSync(path).size / 1048576)} MB`;
-const control = 'hf-control';
 
 function project(name, test) {
   const folder = join(temp, name);
@@ -98,7 +91,6 @@ const wslconfig = join(process.env.USERPROFILE, '.wslconfig');
 const before = { wslconfig: existsSync(wslconfig), systems: systems() };
 note(`systems registered before: ${before.systems || 'none'}`);
 
-if (runs('to-full-disk')) {
 title('Asked before anything is changed');
 const asked = hf(['setup']);
 show(asked);
@@ -140,6 +132,7 @@ show(asRoot);
 check(asRoot.code === 1 && asRoot.out.includes('does not run as root'), 'started as root in our system, the service does not run');
 
 title('Escape acts, in our sandbox in our system, and without it in an ordinary system beside');
+const control = 'hf-control';
 must(WSL, ['--import', control, join(temp, 'control'), join(app, 'files', 'debian.wsl'), '--version', '2']);
 const toLinux = (path) => `/mnt/${path[0].toLowerCase()}${path.slice(2).replaceAll('\\', '/')}`;
 const nodeFile = toLinux(join(app, 'files', 'node.tar.xz'));
@@ -287,15 +280,6 @@ check(after.code === 0, 'with the space freed, our system starts again as it was
 demo('a run after that', onIt);
 check(hf(['remove'], onIt).code === 0 && !registered('hyperfactory'), 'removed after it');
 
-} // to-full-disk
-
-if (runs('after-full-disk')) {
-// What this part needs of the one before it: WSL and our system, the other system beside it, and a project.
-if (only) {
-  setUp('set up for this part', '--agree');
-  must(WSL, ['--import', control, join(temp, 'control'), join(app, 'files', 'debian.wsl'), '--version', '2']);
-  project('project', "require('node:test')('one', () => {});\n");
-}
 title('Our system, renamed by the person');
 setUp('set up');
 const rename = (from, to) => powershell(`Get-ChildItem HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss | Where-Object { $_.GetValue('DistributionName') -eq '${from}' } | ForEach-Object { Set-ItemProperty $_.PSPath DistributionName '${to}' }`);
@@ -352,7 +336,6 @@ console.log(tests.out.split('\n').filter((line) => /^\s*(not ok|# (tests|pass|fa
 if (tests.code !== 0) console.log(tests.out.slice(-12000));
 check(tests.code === 0, `our tests pass inside our system (${tests.ms} ms)`);
 check(hf(['remove']).code === 0 && !registered('hyperfactory'), 'removed at the end');
-} // after-full-disk
 
 console.log(failed ? `\n${failed} FAILED` : '\nall passed');
 process.exit(failed ? 1 : 0);

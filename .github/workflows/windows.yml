@@ -13,13 +13,8 @@ concurrency:
   group: windows-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 jobs:
-  # The trial in two halves, each on a machine of its own. The first is the job as it was, up to the full disk.
   whole:
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [to-full-disk, after-full-disk] # scripts/windows/trial.mjs; summary.test.ts holds the two together
-    name: windows-2025 (${{ matrix.part }})
+    name: windows-2025
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -43,11 +38,8 @@ jobs:
           cargo build --locked --manifest-path desktop/Cargo.toml -p hyperfactory-wsl --features test-runs
           ./scripts/windows/files.ps1 desktop/target/debug/hyperfactory-wsl.exe dist/app x64
       - name: What a bundle that unpacks to much costs
-        if: matrix.part == 'to-full-disk' # once, and before the trial, as it was
         run: cargo test --locked --manifest-path desktop/Cargo.toml -p hyperfactory-wsl --test bomb -- --ignored --nocapture
       - run: node scripts/windows/trial.mjs dist/app dist/release
-        env:
-          TRIAL_PART: ${{ matrix.part }}
   arm:
     name: windows-11-arm
     runs-on: windows-11-arm
