@@ -101,7 +101,7 @@ export const transition: Transition = (run, event, config, now) => {
       if (sha !== run.headSha || sha !== run.checkedSha || sha !== run.reviewedSha) {
         return refuse('The approved commit is not the checked and reviewed one');
       }
-      return to(run, now, { state: 'PUBLISHING', approvedSha: sha });
+      return to(run, now, { state: 'PUBLISHING', approvedSha: sha, written: false });
     }
 
     case 'reject':
@@ -109,6 +109,10 @@ export const transition: Transition = (run, event, config, now) => {
       if (!isHuman) return needsHuman();
       if (event.comment.trim() === '') return refuse('A rejection needs a comment');
       return rebuild(run, now, config, { feedback: event.comment });
+
+    case 'writing':
+      if (run.state !== 'PUBLISHING') return wrongState();
+      return to(run, now, { written: true });
 
     case 'published':
       // Also from NEEDS_ATTENTION: the branch was seen in the project after publishing had failed or was interrupted.
@@ -131,7 +135,8 @@ export const transition: Transition = (run, event, config, now) => {
       if (!isHuman) return needsHuman();
       // The branch may be in the project already: a run is never both published and cancelled.
       if (run.state === 'PUBLISHING') return refuse('This run is being published and cannot be cancelled now: wait until that has ended');
-      return to(run, now, { state: 'CANCELLED' });
+      // The one reason that stays on a run that does not need attention.
+      return { ok: true, run: { ...run, state: 'CANCELLED', reason: event.unchecked ?? null, updatedAt: now } };
 
     default:
       return refuse('Unknown event');

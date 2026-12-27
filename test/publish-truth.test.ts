@@ -3,20 +3,23 @@
 // PATH stops, delays, fails or swaps folders at the steps of publishing.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Run, RunEvent, Store } from '../src/contract.ts';
+import { transition } from '../src/core/machine.ts';
 import { createEngine } from '../src/engine/engine.ts';
 import { demoWorker } from '../src/engine/demo-worker.ts';
 import { openStore } from '../src/store/store.ts';
 import { makeFactory, type Factory } from './factory.ts';
-import { cleanup, eventually, git, human, initRepo, makeWorker, put, tempDir, tree } from './helpers.ts';
+import { cleanup, eventually, git, human, initRepo, makeWorker, ownGit, put, system, tempDir, tree } from './helpers.ts';
 import { serve } from './serve.ts';
 
 const POINTS = ['before-pack-objects', 'after-index-pack', 'before-update-ref', 'after-update-ref'] as const;
 type Point = (typeof POINTS)[number];
+const OTHERS = ['before-index-pack', 'before-rev-parse', 'before-merge-base'] as const;
+type Other = (typeof OTHERS)[number];
 
 /** A `git` that does what a test says before or after a step of publishing. */
 function gate(t: TestContext) {
@@ -27,7 +30,7 @@ function gate(t: TestContext) {
   const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
   writeFileSync(join(bin, 'git'), `#!/bin/sh
 w=
-for a; do case "$a" in pack-objects|index-pack|update-ref) w=$a;; esac; done
+for a; do case "$a" in pack-objects|index-pack|update-ref|rev-parse|merge-base) w=$a;; esac; done
 [ -n "$w" ] && [ -f '${at}'/before-"$w" ] && . '${at}'/before-"$w"
 '${real}' "$@"; code=$?
 [ -n "$w" ] && [ -f '${at}'/after-"$w" ] && . '${at}'/after-"$w"
@@ -37,8 +40,8 @@ exit $code
   const path = process.env.PATH;
   process.env.PATH = bin + delimiter + path;
   cleanup(t, () => { process.env.PATH = path; });
-  const set = (point: Point | 'before-index-pack', script: string) => writeFileSync(join(at, point), script);
-  const clear = () => { for (const point of [...POINTS, 'before-index-pack']) rmSync(join(at, point), { force: true }); rmSync(join(at, 'hold'), { force: true }); rmSync(join(at, 'at'), { force: true }); };
+  const set = (point: Point | Other, script: string) => writeFileSync(join(at, point), script);
+  const clear = () => { for (const point of [...POINTS, ...OTHERS]) rmSync(join(at, point), { force: true }); rmSync(join(at, 'hold'), { force: true }); rmSync(join(at, 'at'), { force: true }); };
   return {
     set, clear,
     /** Publishing stops there until `release`. */
@@ -242,8 +245,6 @@ describe('the project\'s folder moved while a run waits for approval', () => {
         await f.engine.idle();
         assert.equal(f.get(run.id).state, 'NEEDS_ATTENTION');
         assert.match(f.get(run.id).reason!, PUT_BACK);
-        const refused = await cancel(f, run.id);
-        assert.ok(!refused.ok && PUT_BACK.test(refused.reason), JSON.stringify(refused));
       }
       assert.deepEqual(everything(f.repo), before, 'nothing is written there');
       assert.equal(inProject(orig, run.id), '');
@@ -304,6 +305,226 @@ describe('the project\'s folder moved while a run waits for approval', () => {
   test('a run from before the folder was noted is published where its base commit is', async (t) => {
     const { f, run } = await waiting(t, watched((event) => (event.type === 'start' ? { ...event, project: undefined } : event)));
     assert.equal(f.get(run.id).project, undefined);
+    await approve(f, run);
+    await f.engine.idle();
+    agrees(f, run.id);
+    assert.equal(f.get(run.id).state, 'DONE');
+  });
+});
+
+/** A run that needs attention, whose branch is in the project although that could not be saved. */
+async function unsaved(t: TestContext, repo?: string, root?: string) {
+  let full = false;
+  const f = makeFactory(t, { repo, root, store: watched((event) => { if (full && (event.type === 'published' || event.type === 'failed')) throw new Error('disk full'); }) });
+  const run = await f.go();
+  full = true;
+  await approve(f, run);
+  await f.engine.idle();
+  full = false;
+  // As the next start would mark it, if it could not look.
+  assert.ok(f.store.apply(run.id, { type: 'failed', actor: system, attempt: 1, reason: 'interrupted' }, transition, f.config, new Date().toISOString()).ok);
+  return { f, run, branch: join(f.repo, '.git/refs/heads/factory', run.id) };
+}
+
+/** Takes the right to read `path`, and returns how to give it back. */
+function closed(t: TestContext, path: string) {
+  const mode = statSync(path).mode;
+  chmodSync(path, 0);
+  cleanup(t, () => { if (existsSync(path)) chmodSync(path, mode); });
+  return () => chmodSync(path, mode);
+}
+
+/** The first git with tables for branch names. */
+const tables = /git version (\d+)\.(\d+)/.exec(execFileSync('git', ['version'], { encoding: 'utf8' }))!.slice(1).map(Number);
+const reftable = tables[0]! > 2 || tables[1]! >= 45;
+
+describe('git cannot say whether the branch is there', () => {
+  type Broken = (t: TestContext, x: Awaited<ReturnType<typeof unsaved>>, g: ReturnType<typeof gate>) => () => void;
+  const ahead = (repo: string, id: string) => {
+    git(repo, 'checkout', '-q', `factory/${id}`);
+    put(repo, { 'more.txt': 'x' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'more');
+    git(repo, 'checkout', '-q', 'main');
+  };
+  const broken: Record<string, Broken> = {
+    'the branch file cannot be read': (t, x) => closed(t, x.branch),
+    'the folder of the branch cannot be read': (t, x) => closed(t, dirname(x.branch)),
+    'the packed branches cannot be read': (t, x) => { git(x.f.repo, 'pack-refs', '--all'); return closed(t, join(x.f.repo, '.git/packed-refs')); },
+    'the git folder cannot be read': (t, x) => closed(t, join(x.f.repo, '.git')),
+    'rev-parse is killed, as after a time limit': (_t, _x, g) => { g.set('before-rev-parse', 'case "$*" in *refs/heads/factory/*) kill -9 $$;; esac\n'); return g.clear; },
+    'merge-base fails': (_t, x, g) => { ahead(x.f.repo, x.run.id); g.set('before-merge-base', 'exit 128\n'); return g.clear; },
+  };
+  for (const [what, breaks] of Object.entries(broken)) test(`${what}: not cancelled`, async (t) => {
+    const g = gate(t);
+    const x = await unsaved(t);
+    const mend = breaks(t, x, g);
+    const refused = await cancel(x.f, x.run.id);
+    mend();
+    assert.ok(!refused.ok && /^Not cancelled, because/.test(refused.reason), JSON.stringify(refused));
+    assert.equal(x.f.get(x.run.id).state, 'NEEDS_ATTENTION');
+    const now = await cancel(x.f, x.run.id);
+    assert.ok(!now.ok && /was published/.test(now.reason), JSON.stringify(now));
+    assert.equal(x.f.get(x.run.id).state, 'DONE');
+  });
+
+  test('branches kept in tables that cannot be read: not cancelled', { skip: !reftable && 'git before 2.45' }, async (t) => {
+    const repo = join(tempDir(t), 'repo');
+    mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main', '--ref-format=reftable');
+    git(repo, 'config', 'user.name', 'User');
+    git(repo, 'config', 'user.email', 'user@example.com');
+    put(repo, { 'README.md': 'x' });
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'first');
+    const x = await unsaved(t, repo);
+    const mend = closed(t, join(repo, '.git/reftable'));
+    const refused = await cancel(x.f, x.run.id);
+    mend();
+    assert.ok(!refused.ok && /^Not cancelled, because/.test(refused.reason), JSON.stringify(refused));
+    assert.equal(x.f.get(x.run.id).state, 'NEEDS_ATTENTION');
+  });
+});
+
+/** An approved run whose publishing was begun and failed, so that only the project can say what came of it. */
+async function begun(t: TestContext, store?: Store) {
+  const g = gate(t);
+  const f = makeFactory(t, { store });
+  const run = await f.go();
+  g.set('before-update-ref', 'exit 1\n');
+  await approve(f, run);
+  await f.engine.idle();
+  g.clear();
+  assert.equal(f.get(run.id).state, 'NEEDS_ATTENTION');
+  assert.equal(f.get(run.id).written, true);
+  return { f, run };
+}
+
+describe('cancel of an approved run whose folder is gone', () => {
+  for (const [what, place] of Object.entries(IN_ITS_PLACE)) test(`${what} in its place: cancelled, and said that it could not be checked`, async (t) => {
+    const { f, run } = await begun(t);
+    renameSync(f.repo, `${f.repo}.orig`);
+    place(f.repo, `${f.repo}.orig`);
+    assert.ok((await cancel(f, run.id)).ok);
+    assert.equal(f.get(run.id).state, 'CANCELLED');
+    assert.ok(f.get(run.id).reason!.includes(`could not be checked whether the change had reached the project at ${f.repo}`), f.get(run.id).reason!);
+  });
+
+  test('the right folder with no branch: plainly cancelled', async (t) => {
+    const { f, run } = await begun(t);
+    assert.ok((await cancel(f, run.id)).ok);
+    assert.deepEqual([f.get(run.id).state, f.get(run.id).reason], ['CANCELLED', null]);
+  });
+
+  test('gone before anything was written: plainly cancelled', async (t) => {
+    const { f, run, orig } = await waiting(t);
+    renameSync(f.repo, orig);
+    await approve(f, run);
+    await f.engine.idle();
+    assert.equal(f.get(run.id).written, false);
+    assert.ok((await cancel(f, run.id)).ok);
+    assert.deepEqual([f.get(run.id).state, f.get(run.id).reason], ['CANCELLED', null]);
+  });
+});
+
+test('no run starts while git cannot say which git folder the project has', async (t) => {
+  const g = gate(t);
+  const f = makeFactory(t);
+  await f.engine.start();
+  g.set('before-rev-parse', 'case "$*" in *--git-common-dir*) exit 128;; esac\n');
+  const run = f.engine.createRun({ title: 'x', description: '' });
+  await f.engine.idle();
+  assert.equal(f.get(run.id).state, 'QUEUED');
+  assert.match(f.engine.waiting()!, /git cannot say which git folder the project has/);
+  g.clear();
+  f.engine.createRun({ title: 'y', description: '' });
+  await f.engine.idle();
+  assert.equal(f.get(run.id).state, 'AWAITING_APPROVAL');
+  assert.ok(f.get(run.id).project);
+});
+
+test('a linked worktree whose main folder moved, with another where it was: nothing goes into that one', async (t) => {
+  const root = tempDir(t);
+  const [main, moved, project] = [initRepo(join(root, 'main')), join(root, 'main-moved'), join(root, 'linked')];
+  git(main, 'worktree', 'add', '-q', '-b', 'work', project);
+  const f = makeFactory(t, { root, repo: project });
+  const run = await f.go();
+  renameSync(main, moved);
+  git(moved, 'worktree', 'repair', project);
+  git(root, 'clone', '-q', '--no-hardlinks', moved, main);
+  const before = tree(join(main, '.git/objects'));
+  await approve(f, run);
+  await f.engine.idle();
+  assert.deepEqual(tree(join(main, '.git/objects')), before);
+  assert.equal(f.get(run.id).state, 'DONE', f.get(run.id).reason ?? '');
+  agrees(f, run.id);
+});
+
+/** Somebody's branch of the run's name, one commit ahead of what was approved, which the project is given first. */
+function aheadBranch(f: Factory, run: Run) {
+  git(f.repo, 'fetch', '-q', ownGit(f.dataDir), run.headSha!);
+  const own = git(f.repo, 'commit-tree', '-p', run.headSha!, '-m', 'mine', `${run.headSha}^{tree}`);
+  git(f.repo, 'branch', `factory/${run.id}`, own);
+  return own;
+}
+
+describe('a branch of the run\'s name that is ahead of the approved commit', () => {
+  test('made before we wrote: nothing is published, and the sentence says what to do', async (t) => {
+    const f = makeFactory(t);
+    const run = await f.go();
+    const own = aheadBranch(f, run);
+    await approve(f, run);
+    await f.engine.idle();
+    assert.equal(f.get(run.id).state, 'NEEDS_ATTENTION');
+    assert.equal(f.get(run.id).written, false);
+    assert.match(f.get(run.id).reason!, new RegExp(`already has a branch factory/${run.id} that is not the approved commit.*rename or delete that branch, then press Retry`));
+    await restart(t, f);
+    assert.equal(f.get(run.id).state, 'NEEDS_ATTENTION');
+    assert.equal(inProject(f.repo, run.id), own);
+    git(f.repo, 'branch', '-m', `factory/${run.id}`, 'kept');
+    await f.engine.act(run.id, { type: 'retry' }, human);
+    await f.engine.idle();
+    agrees(f, run.id);
+    assert.equal(f.get(run.id).state, 'DONE');
+  });
+
+  test('made before we wrote: cancel is plain, and the branch stays', async (t) => {
+    const f = makeFactory(t);
+    const run = await f.go();
+    const own = aheadBranch(f, run);
+    await approve(f, run);
+    await f.engine.idle();
+    assert.ok((await cancel(f, run.id)).ok);
+    assert.deepEqual([f.get(run.id).state, f.get(run.id).reason], ['CANCELLED', null]);
+    assert.equal(inProject(f.repo, run.id), own);
+  });
+
+  for (const [point, state] of [['after-index-pack', 'NEEDS_ATTENTION'], ['before-update-ref', 'DONE']] as const) {
+    test(`made while the service was gone ${point}: ${state === 'DONE' ? 'published' : 'not published'}`, async (t) => {
+      const g = gate(t);
+      const f = makeFactory(t);
+      const run = await f.go();
+      g.hold(point);
+      await approve(f, run);
+      await g.reached();
+      await f.engine.stop();
+      g.clear();
+      aheadBranch(f, run);
+      await restart(t, f);
+      assert.equal(f.get(run.id).state, state, f.get(run.id).reason ?? '');
+      if (state !== 'DONE') return;
+      // The record names what was approved, not where the branch has got to.
+      const published = f.store.events(run.id).map((e) => e.event).find((e) => e.type === 'published')!;
+      assert.equal(published.sha, run.headSha);
+      assert.equal(f.get(run.id).approvedSha, run.headSha);
+    });
+  }
+
+  test('exactly the approved commit, made by someone else, is accepted', async (t) => {
+    const f = makeFactory(t);
+    const run = await f.go();
+    git(f.repo, 'fetch', '-q', ownGit(f.dataDir), run.headSha!);
+    git(f.repo, 'branch', `factory/${run.id}`, run.headSha!);
     await approve(f, run);
     await f.engine.idle();
     agrees(f, run.id);

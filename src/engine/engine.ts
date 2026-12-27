@@ -8,7 +8,7 @@ import type { Actor, CheckResult, Engine, FactoryConfig, HumanAction, PinnedWork
 import { runCheck } from './check.ts';
 import { createGate } from './gate.ts';
 import { canStart, checkFolder, copyCheckFolders, unseen } from './prepare.ts';
-import { addCopy, assertSameProject, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, hasPublished, headSha as readHead, ignored, openRepo, projectMark, publish, removeCopy, removeRunFolder, revParse, takeBase, takeIn } from './git.ts';
+import { addCopy, assertSameProject, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, hasPublished, headSha as readHead, ignored, openRepo, projectMark, publish, removeCopy, removeRunFolder, revParse, sameProject, takeBase, takeIn } from './git.ts';
 import type { Repo } from './git.ts';
 import { LOG_LIMIT } from './process.ts';
 
@@ -87,14 +87,25 @@ export function createEngine(options: {
   }
 
   /**
-   * The project's ref decides whether a run with an approved commit was published, and the run is then saved as
-   * that. Throws where the project cannot be asked.
+   * The project's ref decides whether an approved run was published, and a run it was is saved as that. Until
+   * `writing` was noted we have made no branch: only one at exactly the approved commit counts, and where the
+   * project cannot be asked there is nothing to doubt. After it, 'unknown' when the folder is not there or is
+   * another one, and it throws where git fails in the right folder.
    */
-  async function published(run: Run): Promise<boolean> {
-    const { approvedSha: sha, branch } = run;
-    if (!sha || !branch) return false;
-    await assertSameProject(config.repoPath, run.project);
-    return (await hasPublished(config.repoPath, branch, sha)) && apply(run.id, { type: 'published', actor: SYSTEM, sha, ref: `refs/heads/${branch}` }).ok;
+  async function lookUp(runId: string): Promise<'published' | 'absent' | 'unknown'> {
+    const run = store.getRun(runId);
+    if (!run?.approvedSha || !run.branch) return 'absent';
+    // Older runs have no note.
+    const begun = run.written !== false;
+    const sha = run.approvedSha;
+    try {
+      if (!(await sameProject(config.repoPath, run.project))) return begun ? 'unknown' : 'absent';
+      if (!(await hasPublished(config.repoPath, run.branch, sha, begun))) return 'absent';
+    } catch (error) {
+      if (begun) throw error;
+      return 'absent';
+    }
+    return apply(runId, { type: 'published', actor: SYSTEM, sha, ref: `refs/heads/${run.branch}` }).ok ? 'published' : 'absent';
   }
 
   /** At the end of a run: whatever its stages could not delete. */
@@ -146,15 +157,20 @@ export function createEngine(options: {
       if (unready) return wait(`Queued runs wait: ${unready}`, Math.min(retryMs, 2000));
       queue = new AbortController();
       const wanted = AbortSignal.any([halt.signal, queue.signal]);
-      const project = await projectMark(config.repoPath);
+      let project: string | null = null;
       // A fetch that fails is made again by the run's first stage, which then says why.
       let baseSha: string;
       try {
+        // Without it a run could not be told from one of a copy, so none starts.
+        project = await projectMark(config.repoPath);
+        if (!project) throw new Error('the git folder of the project cannot be told apart');
         baseSha = await takeBase(await ownRepo(), config.baseBranch, wanted).catch(() =>
           revParse(config.repoPath, `refs/heads/${config.baseBranch}`),
         );
       } catch (error) {
-        const what = existsSync(config.repoPath) ? `the base branch "${config.baseBranch}" of the project cannot be read` : 'the folder of the project is not there';
+        const what = !existsSync(config.repoPath) ? 'the folder of the project is not there'
+          : !project ? 'git cannot say which git folder the project has'
+          : `the base branch "${config.baseBranch}" of the project cannot be read`;
         const why = `Queued runs wait, because ${what}; the factory tries again by itself.`;
         // Said once, not at every try.
         if (why !== unread) console.error('factory engine:', error);
@@ -228,7 +244,7 @@ export function createEngine(options: {
       const leave = kind && (await enter(kind, signal));
       // Waiting does not count in the stage's time.
       timer = setTimeout(() => controller.abort('timeout'), config.stageTimeoutMs);
-      const abandoned = () => new Promise<never>((_, reject) => {
+      const abandoned = new Promise<never>((_, reject) => {
         signal.addEventListener(
           'abort',
           () => void sleep(ABORT_GRACE_MS, undefined, { signal: done.signal }).then(() => reject(new Error('stage did not stop')), () => {}),
@@ -236,9 +252,7 @@ export function createEngine(options: {
         );
       });
       // Given back when the stage has really ended, also one that was abandoned: its agent may still be running.
-      const work = stage(run, pinned, signal).finally(() => leave?.());
-      // Publishing is never abandoned: nothing is said about it while its git may still be writing.
-      event = await (run.state === 'PUBLISHING' ? work : Promise.race([work, abandoned()]));
+      event = await Promise.race([stage(run, pinned, signal).finally(() => leave?.()), abandoned]);
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     } finally {
@@ -250,7 +264,7 @@ export function createEngine(options: {
     if (signal.aborted) failure = `${run.state.toLowerCase()} timed out after ${config.stageTimeoutMs} ms`;
     if (failure !== undefined || !event) {
       // git may have made the branch before it failed or was stopped.
-      if (run.state === 'PUBLISHING' && (await published(run).catch(() => false))) return true;
+      if (run.state === 'PUBLISHING' && (await lookUp(run.id).catch(() => undefined)) === 'published') return true;
       event = { type: 'failed', actor: SYSTEM, attempt: run.attempt, reason: failure ?? 'stage gave no result' };
     }
     try {
@@ -314,7 +328,11 @@ export function createEngine(options: {
     if (state === 'PUBLISHING') {
       const sha = run.approvedSha;
       if (!sha) throw new Error('run has no approved commit');
-      await publish(repo, { branch, baseSha, sha, project: run.project }, signal);
+      const writing = () => {
+        const saved = apply(run.id, { type: 'writing', actor: SYSTEM });
+        if (!saved.ok) throw new Error(saved.reason);
+      };
+      await publish(repo, { branch, baseSha, sha, project: run.project, writing }, signal);
       return { type: 'published', actor: SYSTEM, sha, ref: `refs/heads/${branch}` };
     }
 
@@ -399,7 +417,7 @@ export function createEngine(options: {
       if (running) return;
       for (const run of store.listRuns()) {
         // Publishing may have reached the project without that being saved.
-        if ((run.state === 'PUBLISHING' || run.state === 'NEEDS_ATTENTION') && (await published(run).catch(() => false))) continue;
+        if ((run.state === 'PUBLISHING' || run.state === 'NEEDS_ATTENTION') && (await lookUp(run.id).catch(() => undefined)) === 'published') continue;
         if (!ACTIVE_STATES.includes(run.state)) continue;
         apply(run.id, { type: 'failed', actor: SYSTEM, attempt: run.attempt, reason: 'interrupted by a restart' });
       }
@@ -436,17 +454,24 @@ export function createEngine(options: {
       const before = store.getRun(runId);
       if (!before) return { ok: false, reason: 'no such run' };
       if (closed && action.type !== 'cancel') return { ok: false, reason: closed };
+      let unchecked: string | undefined;
       if (action.type === 'cancel' && actor.kind === 'human' && before.state === 'NEEDS_ATTENTION' && before.approvedSha) {
+        let found;
         try {
-          if (await published(before)) {
-            await cleanup(store.getRun(runId)!);
-            return { ok: false, reason: 'This run was published: the project has its branch, so it is not cancelled' };
-          }
+          found = await lookUp(runId);
         } catch (error) {
           return { ok: false, reason: `Not cancelled, because the project cannot be asked whether it has the branch: ${error instanceof Error ? error.message : error}` };
         }
+        if (found === 'published') {
+          await cleanup(store.getRun(runId)!);
+          return { ok: false, reason: 'This run was published: the project has its branch, so it is not cancelled' };
+        }
+        if (found === 'unknown') {
+          unchecked = `Cancelled. It could not be checked whether the change had reached the project at ${config.repoPath}: ` +
+            `that folder is not there, or is not the one this run started from. If it did, the branch ${before.branch} is there.`;
+        }
       }
-      const result = apply(runId, { ...action, actor });
+      const result = apply(runId, { ...action, actor, ...(unchecked ? { unchecked } : {}) });
       if (!result.ok) return result;
       const job = jobs.get(runId);
       if (action.type === 'cancel') job?.abort.abort('cancel');

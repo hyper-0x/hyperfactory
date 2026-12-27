@@ -74,6 +74,8 @@ function headline(event: RunEvent): string {
       return 'Approved';
     case 'reject':
       return 'Sent back';
+    case 'writing':
+      return 'Making the branch';
     case 'published':
       return 'Published';
     case 'failed':

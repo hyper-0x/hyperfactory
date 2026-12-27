@@ -31,6 +31,7 @@ const good = {
   review_done: { type: 'review_done', actor: system, attempt: 5, sha: 'head', review: { summary: 's', findings: [] }, use: null },
   approve: { type: 'approve', actor: human, sha: 'head' },
   reject: { type: 'reject', actor: human, comment: 'do better' },
+  writing: { type: 'writing', actor: system },
   published: { type: 'published', actor: system, sha: 'head', ref: 'refs/heads/factory/r1' },
   failed: { type: 'failed', actor: system, attempt: 5, reason: 'crashed' },
   retry: { type: 'retry', actor: human },
@@ -79,7 +80,7 @@ const table: Record<RunState, Partial<Record<Type, RunState>>> = {
   CHECKING: { checks_done: 'REVIEWING', failed: 'NEEDS_ATTENTION', cancel: 'CANCELLED' },
   REVIEWING: { review_done: 'AWAITING_APPROVAL', failed: 'NEEDS_ATTENTION', cancel: 'CANCELLED' },
   AWAITING_APPROVAL: { approve: 'PUBLISHING', reject: 'BUILDING', cancel: 'CANCELLED' },
-  PUBLISHING: { published: 'DONE', failed: 'NEEDS_ATTENTION' },
+  PUBLISHING: { writing: 'PUBLISHING', published: 'DONE', failed: 'NEEDS_ATTENTION' },
   DONE: {},
   NEEDS_ATTENTION: { retry: 'QUEUED', cancel: 'CANCELLED' },
   CANCELLED: {},
@@ -169,7 +170,7 @@ describe('REVIEWING', () => {
 
 describe('AWAITING_APPROVAL', () => {
   const run = runIn('AWAITING_APPROVAL');
-  test('approve', () => gives(run, good.approve, { state: 'PUBLISHING', approvedSha: 'head' }));
+  test('approve', () => gives(run, good.approve, { state: 'PUBLISHING', approvedSha: 'head', written: false }));
   test('approve needs all four to be the same', () => {
     refused(run, { ...good.approve, sha: 'other' });
     refused(run, { ...good.approve, sha: '' });
@@ -193,6 +194,13 @@ describe('failed, retry, cancel', () => {
   for (const state of ['BUILDING', 'CHECKING', 'REVIEWING', 'PUBLISHING'] as const) {
     test(`failed in ${state}`, () => gives(runIn(state), good.failed, { state: 'NEEDS_ATTENTION', reason: 'crashed' }));
   }
+  test('approval notes that nothing is written yet, and writing that it is', () => {
+    assert.equal(apply(runIn('AWAITING_APPROVAL'), good.approve).written, false);
+    gives(runIn('PUBLISHING', { written: false }), good.writing, { written: true });
+  });
+  test('what could not be checked stays on a cancelled run', () => {
+    gives(runIn('NEEDS_ATTENTION'), { ...good.cancel, unchecked: 'not looked' }, { state: 'CANCELLED', reason: 'not looked' });
+  });
   test('an approved run that needs attention is published once its branch was seen', () => {
     gives(runIn('NEEDS_ATTENTION', { approvedSha: 'head' }), good.published, { state: 'DONE', reason: null });
     refused(runIn('NEEDS_ATTENTION', { approvedSha: 'other' }), good.published);

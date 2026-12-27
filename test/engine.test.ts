@@ -40,7 +40,7 @@ describe('the normal way', () => {
     assert.equal(branchHead(f.repo, run.id), done.approvedSha);
     assert.equal(existsSync(run.worktreePath!), false);
     assert.equal(git(f.repo, 'worktree', 'list', '--porcelain').match(/^worktree /gm)?.length, 1);
-    assert.deepEqual(types(f.store.events(run.id)), ['start', 'worker_exit', 'checks_done', 'review_done', 'approve', 'published']);
+    assert.deepEqual(types(f.store.events(run.id)), ['start', 'worker_exit', 'checks_done', 'review_done', 'approve', 'writing', 'published']);
     const published = f.store.events(run.id).at(-1)!.event as Extract<RunEvent, { type: 'published' }>;
     assert.deepEqual([published.ref, published.sha], [`refs/heads/factory/${run.id}`, done.approvedSha]);
     assert.deepEqual(userState(f.repo), before);
