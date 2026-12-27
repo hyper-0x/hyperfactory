@@ -117,7 +117,8 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-      - run: sudo apt-get update -q && sudo apt-get install -y -q bubblewrap at cron
+      - run: sudo apt-get update -q && sudo apt-get install -y -q bubblewrap at cron libsecret-tools gnome-keyring
+      - run: bash probe.sh
       # Ubuntu 23.10 and later let bubblewrap work only with this profile of theirs.
       - if: matrix.os != 'ubuntu-22.04'
         run: |
