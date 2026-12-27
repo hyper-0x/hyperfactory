@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, parse } from 'node:path';
 import { MARKER } from '../../engine/sweep.ts';
 import { jsonLines, number, object, string } from './adapter.ts';
 import type { ToolAdapter } from './adapter.ts';
@@ -39,11 +39,11 @@ export const codex: ToolAdapter = {
 
   prepare({ mode, model, key, stateDir, home, marker, program }) {
     // Codex follows a link to these and replaces the file behind it, so a refreshed sign-in reaches the user's own.
-    // It makes both locks, one beside the real auth.json. Without one of them it renews the sign-in, cannot save
+    // It makes both locks, one beside the real auth.json, with its extension replaced. Without one of them it renews the sign-in, cannot save
     // it, and drops the new one: the user may then be signed out for good.
     const codexHome = real(process.env.CODEX_HOME || join(home, '.codex'));
     const signIn = real(join(codexHome, 'auth.json'));
-    const signInFiles = Object.entries({ 'auth.json': signIn, 'auth.lock': real(join(codexHome, 'auth.lock')), 'auth.json.lock': `${signIn}.lock` })
+    const signInFiles = Object.entries({ 'auth.json': signIn, 'auth.lock': real(join(codexHome, 'auth.lock')), 'auth.json.lock': join(dirname(signIn), `${parse(signIn).name}.json.lock`) })
       .map(([name, file]) => ({ at: `codex/${name}`, file }));
     return {
       command: [

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import type { ProviderId } from '../src/contract.ts';
@@ -185,4 +186,12 @@ describe('reading what a tool printed', () => {
     assert.equal(codex.status!.read(null, '', '').signIn, 'unknown');
     for (const tool of [opencode, pi]) assert.ok(tool.note);
   });
+});
+
+test('codex: the second lock is beside the real sign-in file, under the name codex gives it', (t) => {
+  const home = realpathSync(tempDir(t));
+  put(home, { 'kept/codex-auth': '', '.codex/config.toml': '' });
+  symlinkSync(join(home, 'kept/codex-auth'), join(home, '.codex/auth.json'));
+  const { signInFiles } = codex.prepare({ mode: 'build', model: null, provider: null, key: null, stateDir: '/s', home, worktree: '/w', marker: 'm', program: 'codex', port: null });
+  assert.deepEqual(signInFiles.map(({ file }) => file.slice(home.length)), ['/kept/codex-auth', '/.codex/auth.lock', '/kept/codex-auth.json.lock']);
 });
