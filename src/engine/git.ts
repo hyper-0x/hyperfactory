@@ -689,8 +689,9 @@ export async function publish(
     input: `${sha}\n^${baseSha}\n`,
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
-  if (moved.exitCode !== 0) throw new Error(`could not copy the commit into the project: ${moved.log.trim()}`);
+  // A folder swapped meanwhile is why, more likely than what git says of it.
   await same();
+  if (moved.exitCode !== 0) throw new Error(`could not copy the commit into the project: ${moved.log.trim()}`);
   if ((await tip(repo.project, [], ref, signal)) === sha) return;
   // The empty old value: only if there is no such branch.
   const made = await exec(repo.project, ['update-ref', '--no-deref', ref, sha, ''], signal);
