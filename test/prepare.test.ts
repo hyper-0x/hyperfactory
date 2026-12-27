@@ -1,7 +1,7 @@
 // What a check needs besides the commit: the project's ignored folders, its program, and an AI tool.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createConnections } from '../src/connections/connections.ts';
@@ -9,7 +9,7 @@ import { parseConfig } from '../src/core/guards.ts';
 import { deleteFolder } from '../src/engine/git.ts';
 import { canStart, findCheckFolders } from '../src/engine/prepare.ts';
 import { makeFactory } from './factory.ts';
-import { eventually, git, human, initRepo, js, mac, makeConfig, makeWorker, node, ownGit, put, script, sh, tempDir, tree } from './helpers.ts';
+import { eventually, git, human, initRepo, js, linux, mac, makeConfig, makeWorker, node, ownGit, put, script, sh, tempDir, tree } from './helpers.ts';
 import { serve } from './serve.ts';
 
 /** A project with installed packages, as npm leaves a workspace: files, a tool and a link to its own package. */
@@ -228,6 +228,20 @@ test('checks cannot read or start anything of the project, by its path or throug
     sh('link', '! cat node_modules/absolute/index.js && ! node -e "require(\'absolute\')" && cat node_modules/own/index.js'),
   ];
   await passes(t, repo, checks, withFolders);
+});
+
+test('odd things in a check folder do no harm', { skip: !linux && 'Linux only' }, async (t) => {
+  const repo = project(t);
+  const before = readFileSync(join(repo, 'README.md'), 'utf8');
+  linkSync(join(repo, 'README.md'), join(repo, 'node_modules/hard'));
+  script(join(repo, 'node_modules/setuid'), '#!/bin/sh\n');
+  chmodSync(join(repo, 'node_modules/setuid'), 0o4755);
+  put(repo, { 'node_modules/locked/x': 'x' });
+  chmodSync(join(repo, 'node_modules/locked'), 0o500);
+  execFileSync('python3', ['-c', 'import socket; socket.socket(socket.AF_UNIX).bind("s")'], { cwd: join(repo, 'node_modules') });
+  const { f, run } = await passes(t, repo, [sh('x', 'echo CHANGED >> node_modules/hard && test -S node_modules/s && test -f node_modules/locked/x')], withFolders);
+  assert.equal(readFileSync(join(repo, 'README.md'), 'utf8'), before);
+  assert.deepEqual(readdirSync(join(f.dataDir, 'worktrees', run.id)), []);
 });
 
 test('nor of the main checkout whose git folder a linked worktree shares', async (t) => {

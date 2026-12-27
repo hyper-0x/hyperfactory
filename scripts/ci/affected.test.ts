@@ -43,5 +43,5 @@ test('the real tree: imports and spawned files are followed, and the lists are c
   assert.ok(real['test/guards.test.ts']!.includes('src/core/guards.ts'));
   for (const file of [...MAC_ONLY, ...SANDBOX]) assert.ok(file in real, `${file} is listed but gone`);
   assert.deepEqual(SANDBOX.filter((file) => MAC_ONLY.includes(file)), [], 'in one list only');
-  for (const file of SANDBOX.filter((name) => !name.includes('refusal'))) assert.ok(affected(['src/engine/sandbox-linux.ts'], real).tests.includes(file), `${file} runs when the Linux sandbox changes`);
+  for (const file of SANDBOX) assert.ok(affected(['src/engine/sandbox-linux.ts'], real).tests.includes(file), `${file} runs when the Linux sandbox changes`);
 });
