@@ -18,6 +18,7 @@ fn options(mode: &str) -> Options {
         service_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake"),
         config: dir.join("config.json"),
         data_dir: dir,
+        tools_dir: PathBuf::new(),
         node: None,
     }
 }
@@ -269,6 +270,7 @@ fn claude_variables_reach_the_service_by_name_only() {
         let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "claude_variables_reach_the_service_by_name_only"])
             .env("FACTORY_TEST_CHILD", "1")
+            .env("FACTORY_TOOLS", "/the-persons-own")
             .envs(CLAUDE_NAMES.map(|name| (name, "SECRET-VALUE")))
             // The three ways of saying off.
             .env("ANTHROPIC_PROFILE", "")
@@ -299,6 +301,20 @@ fn claude_variables_reach_the_service_by_name_only() {
         "{env}"
     );
     assert!(!env.contains("SECRET-VALUE"));
+    assert!(!env.contains("FACTORY_TOOLS"), "{env}");
+
+    // The app's own choice is handed on.
+    let options = Options {
+        tools_dir: "/the/app/tools".into(),
+        ..options
+    };
+    let service = Service::start(options.clone()).unwrap();
+    let env = std::fs::read_to_string(options.data_dir.join("env.json")).unwrap();
+    drop(service);
+    assert!(
+        env.contains("\"FACTORY_TOOLS\":\"/the/app/tools\""),
+        "{env}"
+    );
     for name in CLAUDE_NAMES {
         assert!(!env.contains(&format!("\"{name}\":")), "{name} got through");
     }

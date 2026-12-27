@@ -140,8 +140,8 @@ impl App {
             }
             Ask::RemovePaperclip => {
                 dialog = dialog.child(
-                    "The program is deleted from this computer. \
-                     Your Paperclip tasks and data stay.",
+                    "Paperclip is removed for all your projects. \
+                     Their Paperclip tasks and data stay.",
                 );
             }
             Ask::Switch(_) | Ask::Quit => {

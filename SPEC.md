@@ -208,7 +208,7 @@ GET /api/events also sends `data: {"paperclip": true}` when the status changes.
 
 **Words at a run.** New request without an AI tool opens Connections; a run that stopped for that has a button there. Approve says that it makes the branch `factory/<run>` and leaves files and the current branch as they are; a published run shows the branch, Copy name, and git diff and merge; Reject says it starts a new build. With `checkFolders`, a change to a package list (`package.json`, a lock file) is noted at approval: the checks ran with the packages installed now, so they may pass with an old version; it names at most three lists. Where the run's reason ends in "then start a new run", Retry is not the main button. Reject on the last attempt says no attempts are left and the run stops, to be retried. While an approval, rejection or cancellation is being sent, the question stays open. Published commands quote a branch name the shell would misread, and are shown only once the base branch is known.
 
-**Paperclip under Connections.** While not installed: Install, which first says the version, the folder, the disk space and that it comes from npm; while installing: Cancel and no percentage; after a failure: the service's sentence and Install again. Installed and off: Remove, after a question that says the tasks and data stay.
+**Paperclip under Connections.** While not installed: Install, which first says the version, the folder, the disk space and that it comes from npm; while installing: Cancel and no percentage; after a failure: the service's sentence and Install again. Installed and off: Remove, after a question that says it is removed for all projects and their tasks and data stay.
 
 **Keys.** Esc closes every question. Cmd+W (asks as quitting does), Cmd+M, Cmd+H, Cmd+Opt+H, Cmd+comma; a Window menu; smallest window 800x560; the title bar follows a chosen theme.
 
@@ -218,6 +218,8 @@ GET /api/events also sends `data: {"paperclip": true}` when the status changes.
 - git runs as the engine runs it (`src/engine/git.ts`); a git that fails or takes too long is said as such. Both refuse what a start would refuse (`checkProject`, with the data folder the project gets), in the same sentences, before anything is saved.
 
 **Places.** A program in `X.app/Contents/MacOS/` uses `Contents/Resources/service` and `Contents/Resources/node/bin/node`, whatever the environment says (there `FACTORY_CONFIG` without `FACTORY_DATA` is refused: nothing is written inside the app), and shows the files in `Contents/Resources/licenses` as its licences.
+
+**Installed programs.** The app starts a project's service with `FACTORY_TOOLS` = `<app data>/tools`, one folder for all projects. With `FACTORY_CONFIG` it sets none. One in the person's own environment is not handed on.
 
 **PATH** of the service: the app's own with `/opt/homebrew/bin` and `/usr/local/bin` put before `/usr/bin` (a newer git from Homebrew is then the one used), then `~/.local/bin`, `~/.cargo/bin`, then the folder of the Node it uses. No login shell.
 
