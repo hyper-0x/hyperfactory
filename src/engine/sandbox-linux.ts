@@ -5,7 +5,8 @@
 import { execFileSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { SIGN_FD } from './process.ts';
 
 export const BWRAP = '/usr/bin/bwrap';
 // The Linux package's own way to it: its AppArmor profile is attached to this path (scripts/package/apparmor).
@@ -26,7 +27,7 @@ const MACHINES: Record<string, Machine> = {
 };
 /** CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET. */
 const NEW_NAMESPACE = 0x7e020000;
-const [AF_UNIX, AF_INET, AF_INET6, AF_NETLINK, SOCK_STREAM] = [1, 2, 10, 16, 1];
+const [AF_UNIX, AF_INET, AF_INET6, AF_NETLINK, SOCK_STREAM, SOCK_SEQPACKET] = [1, 2, 10, 16, 1, 5];
 const [EPERM, ENOSYS] = [1, 38];
 const RLIMIT_CORE = 4;
 
@@ -84,12 +85,15 @@ export function filter(arch: string = process.arch): Buffer {
   code.push([0x15, AF_INET, 3, 0], [0x15, AF_INET6, 2, 0], [0x15, AF_NETLINK, 1, 0]);
   refuse();
   allow();
-  // A pair of datagram sockets could still send to a socket file. Node uses a stream pair for its children.
-  unless(machine.socketpair, 7);
+  // A pair of datagram sockets could still send to a socket file. Stream and seqpacket pairs cannot: they are
+  // connected, the kernel ignores an address on what they send and lets them connect nowhere else. Node uses a
+  // stream pair for its children; Rust's standard library, and so cargo, a seqpacket pair.
+  unless(machine.socketpair, 8);
   load(first);
-  unless(AF_UNIX, 4);
+  unless(AF_UNIX, 5);
   load(second);
   code.push([0x54, 0xf]); // the kind without its flags
+  code.push([0x15, SOCK_SEQPACKET, 1, 0]);
   unless(SOCK_STREAM, 1);
   allow();
   refuse();
@@ -107,7 +111,7 @@ export function filter(arch: string = process.arch): Buffer {
 
 // ---- What is hidden, and what is put back.
 
-const within = (path: string, folder: string) => `${path}${sep}`.startsWith(folder === sep ? sep : `${folder}${sep}`);
+export const within = (path: string, folder: string) => `${path}${sep}`.startsWith(folder === sep ? sep : `${folder}${sep}`);
 
 function real(path: string): string {
   try {
@@ -118,13 +122,21 @@ function real(path: string): string {
 }
 
 /** False also where it cannot be looked at: a closed folder on the way, a server that is gone. */
-function isFolder(path: string): boolean {
+export function isFolder(path: string): boolean {
   try {
     return statSync(path).isDirectory();
   } catch {
     return false;
   }
 }
+
+const SYSTEM = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/opt', '/dev', '/etc'];
+/**
+ * Whether hiding `folder` would take what checks need: it is, holds or lies in a folder of the system, or is or
+ * holds a home folder or the Nix store. A folder in that store is one package, or one person's files.
+ */
+export const neededByChecks = (folder: string) =>
+  SYSTEM.some((system) => within(folder, system) || within(system, folder)) || [...homes(), '/nix/store'].some((kept) => within(kept, folder));
 
 /** The user's home folder, by the environment and by the system's own list. */
 function homes(): string[] {
@@ -143,6 +155,8 @@ export const mounted = (): Mount[] => readFileSync('/proc/self/mountinfo', 'utf8
   const [, , device = '', root = '', at = ''] = fields;
   return { device, root, at, type: fields[fields.indexOf('-', 6) + 1] ?? '' };
 });
+
+export const isMounted = (path: string) => mounted().some((mount) => mount.at === path);
 
 /** Other places where the same folder, or a part of it, is mounted. */
 function elsewhere(home: string, mounts: Mount[]): string[] {
@@ -170,7 +184,8 @@ export interface Places { writable: string[]; readable?: string[]; shown?: { fro
 /** Where sign-ins are: `paths` in the home folder or moved, `moved` the folders outside it that hold them. */
 export interface Secrets { paths: string[]; moved: string[] }
 
-function view({ writable, readable = [], shown = [], hidden = [], agent = false }: Places, secrets: Secrets): string[] {
+/** What is covered, what is put back on top of that, and which covered places are mounted by being touched. */
+function layout({ readable = [], hidden = [], agent = false }: Omit<Places, 'writable' | 'shown'>, secrets: Secrets) {
   const own = homes();
   if (own.includes(sep)) throw new Error('the home folder of this user is /, which cannot be kept from checks');
   const mounts = mounted();
@@ -201,6 +216,18 @@ function view({ writable, readable = [], shown = [], hidden = [], agent = false 
   const extra = agent ? [] : programs.filter((folder) => covered(folder) && safe(folder) && safe(real(folder)) && isFolder(folder));
   // Our own node, for the self-test: it may come with the desktop app.
   const back = outermost([...extra, ...[process.execPath, ...readable].map(real).filter(covered)]);
+  return { places, covered, back, automatic };
+}
+
+/** Whether a check could start the program at `path`: it, and what it links to, is there for it. */
+export function linuxSees(path: string, hidden: string[], secrets: Secrets, readable: string[] = []): boolean {
+  const { covered, back } = layout({ hidden, readable }, secrets);
+  const seen = (it: string) => !covered(it) || back.some((folder) => within(it, folder));
+  return seen(join(real(dirname(path)), basename(path))) && seen(real(path));
+}
+
+function view({ writable, shown = [], ...rest }: Places, secrets: Secrets): string[] {
+  const { places, back, automatic } = layout(rest, secrets);
 
   const empty = (path: string) => automatic.includes(path) || isFolder(path);
   const bind = (how: string) => (path: string) => [how, path, path];
@@ -239,7 +266,8 @@ const PRLIMIT = '/usr/bin/prlimit';
 const CRASHES = [PRLIMIT, '--core=1:1'];
 /** Then it cannot be made 1. No crash file is written; for crash programs see linuxCannot. */
 const crashesOff = () => /^Max core file size +\S+ +0 /m.test(readFileSync('/proc/self/limits', 'utf8'));
-const FIRST = `${NICE} -n 0 "$@"; exit $?`;
+// Before the command it says that the sandbox is made (sweep.ts), and the command does not get the way to say it.
+const FIRST = `{ printf . >&${SIGN_FD}; } 2>/dev/null; exec ${SIGN_FD}>&-; ${NICE} -n 0 "$@"; exit $?`;
 
 export function linuxSandbox(command: string[], places: Places, secrets: Secrets): string[] {
   version ??= bwrapVersion();

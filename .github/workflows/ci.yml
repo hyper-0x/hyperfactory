@@ -25,6 +25,9 @@ concurrency:
 
 env:
   NODE_VERSION: 26.6.0
+  # The real tools' own packages take whatever is newest, so npm is shown only what was published before this day.
+  # A new tool version needs a later day here, at least a week old.
+  TOOLS_BEFORE: '2026-12-20'
 
 jobs:
   decide:
@@ -98,11 +101,24 @@ jobs:
         env:
           TESTS: ${{ needs.decide.outputs.linux_tests }}
         run: node --test $TESTS
+      # The sign-ins and keys of the real tools' tests are invented; still, the maker's hosts lead nowhere here.
+      - if: contains(needs.decide.outputs.linux_tests, 'codex-real') || contains(needs.decide.outputs.linux_tests, 'real-tools')
+        run: printf '127.0.0.1 %s\n' chatgpt.com ab.chatgpt.com auth.openai.com api.openai.com | sudo tee -a /etc/hosts
       # What the real codex does with a sign-in, against a pretend server.
       - if: contains(needs.decide.outputs.linux_tests, 'codex-real')
         run: |
-          npm install --prefix "$RUNNER_TEMP/codex" --ignore-scripts --no-audit --no-fund @openai/codex@0.179.0
+          npm install --prefix "$RUNNER_TEMP/codex" --ignore-scripts --no-audit --no-fund --before="$TOOLS_BEFORE" @openai/codex@0.179.0
           FACTORY_CODEX="$RUNNER_TEMP/codex/node_modules/.bin/codex" node --test test/codex-real.test.ts
+      # A real tool runs a command and changes a file, in our sandbox, against a pretend model.
+      - if: contains(needs.decide.outputs.linux_tests, 'real-tools')
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bubblewrap apparmor-profiles ripgrep
+          sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          for tool in codex:@openai/codex@0.179.0 opencode:@opencode/cli@2.6.4 pi:@earendil-works/pi-coding-agent@1.10.0; do
+            npm install --prefix "$RUNNER_TEMP/data/tools/${tool%%:*}" --ignore-scripts --no-audit --no-fund --before="$TOOLS_BEFORE" "${tool#*:}"
+          done
+          FACTORY_TOOLS="$RUNNER_TEMP/data" node --test test/real-tools.test.ts
 
   # The tests that run checks, in the Linux sandbox, and those of the key store.
   sandbox:
@@ -135,16 +151,26 @@ jobs:
       - env:
           TESTS: ${{ needs.decide.outputs.sandbox_tests }}
         run: node --test $TESTS
+      # The Rust that the runner comes with, in its home folder, as a person has it.
+      - if: contains(needs.decide.outputs.sandbox_tests, 'rust-linux')
+        env:
+          FACTORY_RUST: 1
+        run: node --test --test-name-pattern='real cargo' test/rust-linux.test.ts
       # Alone, because they change the user's crontab and look at the crashes of the whole system.
       - if: contains(needs.decide.outputs.sandbox_tests, 'attacks-linux')
         env:
           FACTORY_TEST_THROWAWAY: 1
         run: node --test --test-name-pattern='crontab|crash' test/attacks-linux.test.ts
+      # Alone too: it mounts and takes away a folder over and over.
+      - if: contains(needs.decide.outputs.sandbox_tests, 'mounts-linux')
+        env:
+          FACTORY_TEST_THROWAWAY: 1
+        run: node --test --test-name-pattern='comes and goes' test/mounts-linux.test.ts
 
   # Codex's sign-in on macOS: the lock, the sandbox, and what the real codex does.
   codex-mac:
     needs: decide
-    if: contains(needs.decide.outputs.linux_tests, 'codex-real')
+    if: contains(needs.decide.outputs.linux_tests, 'codex-real') || contains(needs.decide.outputs.linux_tests, 'real-tools')
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -155,11 +181,16 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-      - run: npm install --prefix "$RUNNER_TEMP/codex" --ignore-scripts --no-audit --no-fund @openai/codex@0.179.0
+      - run: npm install --prefix "$RUNNER_TEMP/codex" --ignore-scripts --no-audit --no-fund --before="$TOOLS_BEFORE" @openai/codex@0.179.0
       # The sign-ins are invented; still, the maker's hosts lead nowhere here.
       - run: printf '127.0.0.1 %s\n' chatgpt.com ab.chatgpt.com auth.openai.com api.openai.com | sudo tee -a /etc/hosts
       - run: node --test test/codex-renewal.test.ts test/codex-sign-in.test.ts
       - run: FACTORY_CODEX="$RUNNER_TEMP/codex/node_modules/.bin/codex" node --test test/codex-real.test.ts
+      - run: |
+          for tool in codex:@openai/codex@0.179.0 pi:@earendil-works/pi-coding-agent@1.10.0; do
+            npm install --prefix "$RUNNER_TEMP/data/tools/${tool%%:*}" --ignore-scripts --no-audit --no-fund --before="$TOOLS_BEFORE" "${tool#*:}"
+          done
+          FACTORY_TOOLS="$RUNNER_TEMP/data" node --test test/real-tools.test.ts
 
   # Ubuntu 24.04 as it comes: the service must refuse to start, and say how to put it right.
   sandbox-refusal:

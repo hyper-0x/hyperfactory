@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { sandboxed } from '../src/engine/sandbox.ts';
-import { filter } from '../src/engine/sandbox-linux.ts';
+import { filter, neededByChecks } from '../src/engine/sandbox-linux.ts';
 import { selfTest } from '../src/engine/self-test.ts';
 import { makeFactory } from './factory.ts';
 import { atWork, cleanup, descendants, eventually, git, initRepo, js, linux, makeConfig, marker, node, put, script, sh, tempDir, withMarker } from './helpers.ts';
@@ -70,7 +70,7 @@ print('up', flush=True); time.sleep(100)`, stream, datagram, abstract], { stdio:
         assert.notEqual(free[name], errno, `${name}: outside the sandbox the kernel answers something else`);
       }
     }
-    for (const name of ['stream-file', 'datagram-file', 'stream-abstract', 'pair-datagram', 'pair-seqpacket', 'io_uring', 'keyctl', 'add_key', 'unshare-user', 'unshare-net', 'clone-user', 'open_tree', 'ptrace']) assert.equal(free[name], 0, `${name} works outside`);
+    for (const name of ['stream-file', 'datagram-file', 'stream-abstract', 'pair-datagram', 'io_uring', 'keyctl', 'add_key', 'unshare-user', 'unshare-net', 'clone-user', 'open_tree', 'ptrace']) assert.equal(free[name], 0, `${name} works outside`);
     assert.ok(Object.keys(kept).length >= (process.arch === 'x64' ? 26 : 23), JSON.stringify(kept));
   });
 });
@@ -134,6 +134,42 @@ describe('the home folder', only, () => {
     cleanup(t, () => { process.execPath = before; });
     process.execPath = join(store, 'node/bin/node');
     assert.throws(() => inside(work, ['true']), /^Error: a sign-in file leads to .*store\/npmrc, and the programs that checks need are in .*store too/);
+  });
+
+  // Hiding what such a link leads to would leave a check without its programs, or nothing would start.
+  for (const to of ['/', '/usr', '/usr/bin', '/etc', 'the home folder', 'a folder that holds the home folder']) test(`a sign-in folder linked to ${to} is left as it is`, (t) => {
+    const root = realpathSync(tempDir(t));
+    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
+    put(home, { 'bin/own-tool': '#!/bin/sh\necho TOOL\n' });
+    chmodSync(join(home, 'bin/own-tool'), 0o755);
+    symlinkSync(to === 'the home folder' ? home : to.startsWith('a folder') ? root : to, join(home, '.ssh'));
+    setEnv(t, { HOME: home, PATH: `${join(home, 'bin')}:${process.env.PATH}` });
+    assert.equal(inside(work, ['/bin/sh', '-c', 'test -s /etc/passwd && own-tool']).stdout, 'TOOL\n');
+  });
+
+  // No runner has all of these, or has them apart from /usr.
+  test('the folders that a link may not take', () => {
+    for (const path of ['/lib/x', '/lib64', '/lib32', '/libx32', '/opt/x', '/sbin', '/nix', '/nix/store']) assert.ok(neededByChecks(path), path);
+    for (const path of ['/srv/keys', '/nix/store/abc-home-files', '/nix/var']) assert.equal(neededByChecks(path), false, path);
+  });
+
+  // It plants files in the system, so only on a machine that is thrown away.
+  test('a sign-in file linked into the system is hidden there, and a folder of the Nix store', { skip: !process.env.CI && 'only on a runner' }, (t) => {
+    const root = tempDir(t);
+    const [home, work] = [folder(join(root, 'home')), folder(join(root, 'work'))];
+    const name = `factory-test-${process.pid}`;
+    const [opt, store] = [`/opt/${name}`, `/nix/store/${name}`];
+    const made = existsSync('/nix') ? store : '/nix';
+    cleanup(t, () => execFileSync('sudo', ['-n', 'rm', '-rf', opt, made]));
+    execFileSync('sudo', ['-n', 'mkdir', '-p', opt, `${store}/ssh`]);
+    const files = [`${opt}/npmrc`, `${store}/netrc`, `${store}/ssh/id`];
+    execFileSync('sudo', ['-n', 'tee', ...files], { input: 'FAKE\n' });
+    symlinkSync(files[0]!, join(home, '.npmrc'));
+    symlinkSync(files[1]!, join(home, '.netrc'));
+    symlinkSync(`${store}/ssh`, join(home, '.ssh'));
+    setEnv(t, { HOME: home });
+    assert.equal(execFileSync('cat', files, { encoding: 'utf8' }), 'FAKE\n'.repeat(3));
+    assert.equal(inside(work, ['/bin/sh', '-c', 'cat "$@" "$HOME/.npmrc" "$HOME/.netrc" "$HOME/.ssh/id"; echo OVER', 'sh', ...files]).stdout, 'OVER\n');
   });
 
   test('the limit on crash files cannot be changed, up or down; other limits can', (t) => {

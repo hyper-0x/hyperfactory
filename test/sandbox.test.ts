@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, realpathSync, renameSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import type { TestContext } from 'node:test';
@@ -12,7 +13,10 @@ import { cleanup, linux, mac, node, put, tempDir, tree } from './helpers.ts';
 
 const module = pathToFileURL(join(import.meta.dirname, '../src/engine/sandbox.ts')).href;
 const FAKE = 'FAKE-SIGN-IN';
-const places = ['.ssh/id_test', '.gnupg/key', '.aws/credentials', '.azure/token.json', '.kube/config', '.docker/config.json', '.netrc', '.git-credentials', '.npmrc', '.config/gh/hosts.yml', '.config/gcloud/credentials.db', '.config/git/credentials', '.claude/x.json', '.claude.json', '.codex/auth.json', '.pi/auth.json', '.local/share/opencode/auth.json', 'Library/Keychains/x.keychain-db'];
+const places = ['.ssh/id_test', '.gnupg/key', '.aws/credentials', '.azure/token.json', '.kube/config', '.docker/config.json', '.netrc', '.git-credentials', '.npmrc', '.config/gh/hosts.yml', '.config/gcloud/credentials.db', '.config/git/credentials', '.claude/x.json', '.claude.json', '.codex/auth.json', '.pi/auth.json', '.local/share/opencode/auth.json', 'Library/Keychains/x.keychain-db',
+  '_netrc', '.boto', '.s3cfg', '.oci/x', '.gemini/x', '.copilot/x', '.config/github-copilot/x', '.yarnrc.yml', '.config/pnpm/rc', 'Library/Preferences/pnpm/rc', '.bunfig.toml', '.cargo/credentials.toml', '.cargo/credentials', '.gem/credentials', '.local/share/gem/credentials', '.bundle/config', '.pypirc', '.pip/pip.conf', '.config/pip/pip.conf', 'Library/Application Support/pip/pip.conf', '.composer/auth.json', '.config/composer/auth.json', '.m2/settings.xml', '.m2/settings-security.xml', '.gradle/gradle.properties', '.nuget/NuGet/NuGet.Config', '.hex/hex.config', '.pub-cache/credentials.json', 'Library/Application Support/dart/pub-credentials.json', '.terraform.d/credentials.tfrc.json', '.terraformrc', '.pulumi/credentials.json', '.vault-token', '.config/containers/auth.json', '.config/hub', '.config/glab-cli/x', 'Library/Application Support/glab-cli/x', '.config/doctl/x', 'Library/Application Support/doctl/x', '.config/hcloud/x', '.databrickscfg', '.snowflake/x', '.fly/config.yml', 'Library/Application Support/com.vercel.cli/x', 'Library/Preferences/netlify/x', '.config/netlify/x', '.wrangler/config/x', '.config/.wrangler/x', 'Library/Preferences/.wrangler/x', '.config/configstore/firebase-tools.json', '.railway/config.json', '.ngrok2/x', '.config/ngrok/x', 'Library/Application Support/ngrok/x', '.cache/huggingface/token', '.huggingface/token', '.config/stripe/x', '.sentryclirc', '.config/rclone/x', '.config/op/x', '.config/sops/x', '.config/age/x', '.password-store/x', '.pgpass', '.my.cnf', '.mylogin.cnf',
+  '.local/share/uv/credentials/x', '.config/pypoetry/auth.toml', 'Library/Application Support/pypoetry/auth.toml', 'Library/Application Support/Google/Chrome/x', 'Library/Application Support/Chromium/x', 'Library/Application Support/BraveSoftware/x', 'Library/Application Support/Microsoft Edge/x', 'Library/Application Support/Firefox/x', 'Library/Application Support/Arc/x', 'Library/Application Support/Vivaldi/x', 'Library/Application Support/com.operasoftware.Opera/x', 'Library/Cookies/x', 'Library/Safari/x', 'Library/Containers/com.apple.Safari/x', '.zsh_history', '.zsh_sessions/x', '.bash_history', 'Library/Application Support/Claude/x', 'Library/Application Support/Codex/x', '.config/pnpm/auth.ini', 'Library/Preferences/pnpm/auth.ini', '.ivy2/.credentials', '.local/share/fish/fish_history', '.config/fish/config.fish',
+  '.zshenv', '.zprofile', '.zshrc', '.zlogin', '.zlogout', '.profile', '.bash_profile', '.bash_login', '.bashrc', '.bash_logout'];
 
 /** Runs sh inside the sandbox of a factory whose home folder is a temporary one with fake sign-ins. */
 function atHome(t: TestContext, moved: (root: string) => Record<string, string> = () => ({})) {
@@ -35,6 +39,38 @@ describe('sign-ins in the home folder', () => {
     const got = inside('cat "$HOME/$1"; cat "$2/$1"; cp "$HOME/$1" stolen && cat stolen; echo TRIED', place, realpathSync(home));
     assert.match(got.stdout, /TRIED/, got.stderr);
     assert.doesNotMatch(got.stdout, /FAKE/);
+  });
+
+  // With every file of the list there, and each of them closed, what checks commonly run still works.
+  test('git and cargo still work beside them', (t) => {
+    const { work, inside } = atHome(t);
+    const made = inside('git init -q p && cd p && echo x > f && git add f && git -c user.name=t -c user.email=t@example.invalid commit -qm one && git status --porcelain && echo GIT');
+    assert.deepEqual([made.status, made.stdout], [0, 'GIT\n'], made.stderr);
+    // On Linux the home folder is empty, so these files are not the question there, and Rust from it is another matter.
+    if (linux || spawnSync('cargo', ['--version']).status !== 0) return t.diagnostic('cargo is not tried here');
+    put(work, { 'r/Cargo.toml': '[package]\nname = "p"\nversion = "0.0.0"\nedition = "2021"\n', 'r/src/main.rs': 'fn main() { println!("built") }\n' });
+    // rustup is told where it is: the home folder of this test has none.
+    const built = inside('cd r && RUSTUP_HOME="$1" cargo run -q --offline', process.env['RUSTUP_HOME'] || join(homedir(), '.rustup'));
+    assert.match(built.stdout, /built/, built.stderr);
+  });
+
+  test('the shells go on without the profiles they cannot read', (t) => {
+    const { inside } = atHome(t);
+    const shells = ['/bin/sh', '/bin/bash', '/bin/zsh'].filter((shell) => existsSync(shell));
+    const got = inside('for s; do "$s" -l -c "echo in $s"; "$s" -c "echo too $s"; done; echo OVER', ...shells);
+    assert.equal(got.stdout, `${shells.map((shell) => `in ${shell}\ntoo ${shell}\n`).join('')}OVER\n`, got.stderr);
+  });
+
+  // Linux shows a check none of the home folder, copies or not.
+  test('copies that editors and people leave beside a sign-in file cannot be read', (t) => {
+    const { home, inside } = atHome(t);
+    const copies = ['.netrc.bak', '.netrc~', '.netrc.swp', '.netrc.swo', '#.netrc#', '.cargo/credentials.toml.orig', '.cargo/.credentials.toml.swp', '.m2/settings.xml~', '.m2/.settings.xml.swp', '.m2/#settings.xml#', '.zshrc.pre-oh-my-zsh'];
+    // Beside the files, but no copy of them.
+    const others = ['.m2/other.xml', '.netr', '.cargo/env'];
+    put(home, Object.fromEntries([...copies.map((path) => [path, 'FAKE-COPY\n']), ...others.map((path) => [path, 'open\n'])]));
+    assert.match(execFileSync('/bin/cat', copies.map((path) => join(home, path)), { encoding: 'utf8' }), /FAKE-COPY/);
+    const got = inside(`cd "$HOME" && cat "$@"; cat ${others.join(' ')}; echo OVER`, ...copies);
+    assert.equal(got.stdout, linux ? 'OVER\n' : 'open\nopen\nopen\nOVER\n', got.stderr);
   });
 
   test('other names for the same file do not help: symlink, hard link, other letter case, ..', (t) => {
@@ -66,6 +102,41 @@ describe('sign-ins in the home folder', () => {
     assert.match(got.stdout, /TRIED/, got.stderr);
   });
 
+  const linkedTo = (home: string, name: string, target: string) => {
+    rmSync(join(home, name), { recursive: true, force: true });
+    symlinkSync(target, join(home, name));
+  };
+  // git, what Node throws away and `>/dev/null` all need what these links could close.
+  const USUAL = 'git init -q p && cd p && echo x > f && git add f && git status --porcelain >/dev/null && cat /dev/null && "$1" -e \'require("node:child_process").execFileSync("/usr/bin/true", { stdio: "ignore" })\' && echo USUAL';
+
+  test('a history or sign-in file that is a link to /dev/null does not close /dev/null', (t) => {
+    const { home, inside } = atHome(t);
+    for (const name of ['.bash_history', '.zsh_history', '.npmrc', '.netrc', '.ssh', '.aws']) linkedTo(home, name, '/dev/null');
+    linkedTo(home, '.kube', '/dev');
+    const got = inside(USUAL, node);
+    assert.equal(got.stdout, 'USUAL\n', got.stderr);
+  });
+
+  // Linux hides what a link leads to whole, and its home folder is empty.
+  test('a link to a folder that holds more than sign-ins does not close it', { skip: linux && 'of macOS' }, (t) => {
+    const { home, work, inside } = atHome(t);
+    const targets = { '.ssh': home, '.aws': '/', '.azure': dirname(realpathSync(work)), '.kube': '/usr', '.docker': '/private/var', '.gnupg': '..', '.netrc': home, '.npmrc': '/usr/bin', '.pgpass': '/' };
+    for (const [name, target] of Object.entries(targets)) linkedTo(home, name, target);
+    const got = inside(`${USUAL} && cat ../../home/notes.txt "$2/notes.txt" && ls /usr/bin/true`, node, realpathSync(home));
+    assert.equal(got.stdout, 'USUAL\nplain\nplain\n/usr/bin/true\n', got.stderr);
+    // The sign-ins that are where they usually are stay closed.
+    assert.doesNotMatch(inside('cat "$HOME/.claude/x.json" "$HOME/.git-credentials"').stdout, /FAKE/);
+  });
+
+  test('a link in the list closes the one file it leads to, and copies beside the name', { skip: linux && 'of macOS; Linux shows none of the home folder' }, (t) => {
+    const { home, inside } = atHome(t);
+    put(home, { 'dotfiles/z': `${FAKE}\n`, 'dotfiles/zoo.txt': 'zoo\n', 'dotfiles/m2/settings.xml': `${FAKE}\n`, 'dotfiles/m2/settings.xml~': `${FAKE}\n` });
+    linkedTo(home, '.zshrc', join(home, 'dotfiles', 'z'));
+    linkedTo(home, '.m2', join(home, 'dotfiles', 'm2'));
+    const got = inside('cat "$HOME/.zshrc" "$HOME/dotfiles/z" "$HOME/.m2/settings.xml" "$HOME/.m2/settings.xml~"; cat "$HOME/dotfiles/zoo.txt"; echo OVER');
+    assert.equal(got.stdout, 'zoo\nOVER\n', got.stderr);
+  });
+
   test('a home folder behind a symlink is covered too', (t) => {
     const { home, work } = atHome(t);
     const link = `${home}-link`;
@@ -91,9 +162,9 @@ describe('sign-ins in the home folder', () => {
     assert.match(npm.stdout, /42/);
   });
 
-  test('folders moved by CLAUDE_CONFIG_DIR, CODEX_HOME and XDG_* are covered too, and the usual ones still', (t) => {
-    const { home, inside } = atHome(t, (root) => ({ CLAUDE_CONFIG_DIR: join(root, 'c'), CODEX_HOME: join(root, 'x'), XDG_CONFIG_HOME: join(root, 'conf'), XDG_DATA_HOME: join(root, 'share') }));
-    const moved = ['c/.credentials.json', 'c/deep/x.json', 'x/auth.json', 'conf/gh/hosts.yml', 'conf/gcloud/credentials.db', 'conf/git/credentials', 'share/opencode/auth.json'];
+  test('folders moved by CARGO_HOME, CLAUDE_CONFIG_DIR, CODEX_HOME and XDG_* are covered too, and the usual ones still', (t) => {
+    const { home, inside } = atHome(t, (root) => ({ CARGO_HOME: join(root, 'rust'), CLAUDE_CONFIG_DIR: join(root, 'c'), CODEX_HOME: join(root, 'x'), XDG_CONFIG_HOME: join(root, 'conf'), XDG_DATA_HOME: join(root, 'share') }));
+    const moved = ['rust/credentials.toml', 'rust/credentials', 'c/.credentials.json', 'c/deep/x.json', 'x/auth.json', 'conf/gh/hosts.yml', 'conf/gcloud/credentials.db', 'conf/git/credentials', 'share/opencode/auth.json', 'conf/pip/pip.conf', 'conf/pypoetry/auth.toml', 'conf/containers/auth.json', 'share/uv/credentials/x', 'share/gem/credentials'];
     put(join(home, '..'), { ...Object.fromEntries(moved.map((p) => [p, `${FAKE} ${p}\n`])), 'conf/other/x': 'plain\n' });
     const got = inside(`for p in ${moved.join(' ')}; do cat "$HOME/../$p"; done; for p in .claude/x.json .codex/auth.json .config/gh/hosts.yml .local/share/opencode/auth.json; do cat "$HOME/$p"; done; cat "$HOME/../conf/other/x"`);
     // Linux hides the whole of such a folder, so that a file replaced during a check stays hidden.

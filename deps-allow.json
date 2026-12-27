@@ -17,5 +17,7 @@
     "ssh2": "Compiles an optional speed-up for SSH. Scripts are off; SSH works without it."
   },
   "young": {},
-  "advisories": {}
+  "advisories": {
+    "RUSTSEC-2026-0724": "Medium (CVSS 5.5, local, availability only). zbus, in the Linux window only: a program of the same computer can cut the window off from the desktop's message bus; nothing is read or changed. Fixed in 6.9.0 only, which the window's parts (accesskit_unix, atspi) do not accept yet. Look again with each update of gpui, and before a release."
+  }
 }

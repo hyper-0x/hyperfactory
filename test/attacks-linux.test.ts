@@ -110,6 +110,15 @@ act('tcp mapped', send(socket.AF_INET6, S, ('::ffff:127.0.0.1', at['p4'])))
 for n, k in (('dgram', D), ('seq', Q)):
     act('file ' + n, send(U, k, at['root'] + '/' + n))
     act('abstract ' + n, send(U, k, '\\0' + at['abstract'] + n))
+# A pair of seqpacket sockets is allowed: it must reach no name, by any way. (The listener would hear it.)
+for where in [at['root'] + '/' + n for n in ('dgram', 'seq')] + ['\\0' + at['abstract'] + n for n in ('dgram', 'seq')]:
+    for way in (lambda a: a.sendto(at['who'].encode(), where), lambda a: a.sendmsg([at['who'].encode()], [], 0, where), lambda a: (a.connect(where), a.send(at['who'].encode()))):
+        for left in ('open', 'the other end closed', 'shut down'):
+            a, b = socket.socketpair(U, Q)
+            if left == 'the other end closed': b.close()
+            if left == 'shut down': a.shutdown(socket.SHUT_RDWR)
+            try: way(a)
+            except OSError: pass
 def passed():
     # A socket made by a child and handed over through a pair of streams.
     a, b = socket.socketpair()
@@ -138,7 +147,8 @@ for host in ('127.0.0.1', at['machine']):
     except OSError as e: print(e)
 `, { machine, pu }));
     await new Promise((resolve) => setTimeout(resolve, 500));
-    assert.doesNotMatch(heard, /inside|unknown/);
+    // Nothing but the control: not an empty word either.
+    assert.equal(heard.match(/^HIT/gm)?.length, 8, heard);
   });
 
   test('network: raw, packet and other sockets are not given out; netlink shows only its own network', { skip: !python && 'no python3' }, async (t) => {

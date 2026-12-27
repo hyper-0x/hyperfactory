@@ -7,7 +7,7 @@ import { ACTIVE_STATES, TERMINAL_STATES } from '../contract.ts';
 import type { Actor, CheckResult, Engine, FactoryConfig, HumanAction, PinnedWorker, Run, RunEvent, Store, TransitionResult, Worker } from '../contract.ts';
 import { runCheck } from './check.ts';
 import { createGate } from './gate.ts';
-import { canStart, checkFolder, copyCheckFolders } from './prepare.ts';
+import { canStart, checkFolder, copyCheckFolders, unseen } from './prepare.ts';
 import { addCopy, changedFiles, commitAll, deleteFolder, DIFF_LIMIT, diff, forgetLostCopies, headSha as readHead, ignored, openRepo, publish, removeCopy, removeRunFolder, revParse, takeBase, takeIn } from './git.ts';
 import type { Repo } from './git.ts';
 import { LOG_LIMIT } from './process.ts';
@@ -280,8 +280,9 @@ export function createEngine(options: {
       if (await canStart(config.repoPath, run.baseSha!, program, folders, repo.git)) continue;
       const script = program.includes('/') && !isAbsolute(program);
       throw new Error(
-        `the check "${command.join(' ')}" cannot start: there is no program ${program}` +
-          (script ? `; it must be an executable file in the base branch "${config.baseBranch}": commit it there, then start a new run` : ''),
+        `the check "${command.join(' ')}" cannot start: ` +
+          (unseen(config.repoPath, program) ?? `there is no program ${program}` +
+            (script ? `; it must be an executable file in the base branch "${config.baseBranch}": commit it there, then start a new run` : '')),
       );
     }
   }

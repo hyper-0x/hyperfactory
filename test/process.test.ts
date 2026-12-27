@@ -106,12 +106,15 @@ describe('on Linux', { skip: !linux }, () => {
     const seconds = `60.${process.pid}`;
     cleanup(t, () => { spawnSync('sudo', ['pkill', '-f', `sleep ${seconds}`]); });
     const result = run(['/bin/sh', '-c', `setsid sudo sleep ${seconds} > /dev/null 2>&1 & wait`], { cwd: '/', signal: abort.signal });
-    await eventually('it runs', 10_000, () => withMarker(`sleep ${seconds}`).length > 1);
+    // The one that cannot be stopped is the sleep as root. Not the shell that names it, nor a copy of the shell or
+    // setsid and sudo on the way there: those can still be stopped, and then nothing is left.
+    const there = () => spawnSync('pgrep', ['-u', 'root', '-f', `^sleep ${seconds.replace('.', '\\.')}$`]).status === 0;
+    await eventually('it runs', 10_000, there);
     const begun = performance.now();
     abort.abort();
     await result;
     assert.ok(performance.now() - begun < 10_000);
-    assert.ok(withMarker(`sleep ${seconds}`).length > 0, 'it was still there');
+    assert.ok(there(), 'it was still there');
   });
 });
 
@@ -161,4 +164,16 @@ describe('SIGKILL of the factory', () => {
     const claude = script(join(tempDir(t), `claude-${word}`), '#!/bin/sh\ntrap "" TERM\nwhile :; do /bin/sleep 1; done\n');
     await killed(t, startFactory(t, { config: {}, claude }), word, 2);
   });
+});
+
+test('a process that got away with the sign\'s descriptor does not hold up the end', async (t) => {
+  const holder = `const c = require('node:child_process').spawn('sleep', ['60'], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ignore', 'ignore', 'ignore', 6] }); c.unref(); console.log(c.pid);`;
+  const before = performance.now();
+  const result = await run([process.execPath, '-e', holder], { cwd: tempDir(t), sign: true, keepStdout: true });
+  const took = performance.now() - before;
+  const pid = Number(result.stdout);
+  assert.ok(pid > 1, result.log);
+  cleanup(t, () => { try { process.kill(pid, 'SIGKILL'); } catch {} });
+  assert.doesNotThrow(() => process.kill(pid, 0), 'it still holds it');
+  assert.ok(took < 30_000, `${took} ms`);
 });

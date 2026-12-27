@@ -49,7 +49,6 @@ int main(int count, char **words) {
   TRY("datagram-file", to_socket(SOCK_DGRAM, words[2], 0));
   TRY("stream-abstract", to_socket(SOCK_STREAM, words[3], 1));
   TRY("pair-datagram", socketpair(AF_UNIX, SOCK_DGRAM, 0, pair));
-  TRY("pair-seqpacket", socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair));
   TRY("vsock", socket(AF_VSOCK, SOCK_STREAM, 0));
   TRY("io_uring", syscall(425, 1, ring));
   TRY("keyctl", syscall(SYS_keyctl, 0, -3, 1));
@@ -73,6 +72,7 @@ int main(int count, char **words) {
 #endif
   // What must stay.
   TRY("may-pair-stream", socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair));
+  TRY("may-pair-seqpacket", socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair));
   TRY("may-inet", socket(AF_INET, SOCK_STREAM, 0));
   TRY("may-inet6", socket(AF_INET6, SOCK_DGRAM, 0));
   TRY("may-netlink", socket(AF_NETLINK, SOCK_RAW, 0));
