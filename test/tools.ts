@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { ProviderId, Run, Selection } from '../src/contract.ts';
 import { createConnections } from '../src/connections/connections.ts';
-import { cleanup, node, script, tempDir, mac } from './helpers.ts';
+import { cleanup, node, put, script, tempDir, mac } from './helpers.ts';
 
 /** What a fake tool does, read from a file at each start. */
 export interface Behaviour {
@@ -18,6 +18,16 @@ export interface Behaviour {
   error?: string;
   reviewError?: string;
   signedOut?: boolean;
+  /**
+   * What `codex app-server` does about renewing: by default it puts a new auth.json in the old one's place before
+   * it answers. 'fails': it cannot. 'hangs': never ends. 'waits': no answer, and renews when its input ends.
+   */
+  renew?: 'fails' | 'hangs' | 'waits';
+  /** What `codex --version` says, instead of the tested one. */
+  codexVersion?: string;
+  renewMs?: number;
+  /** `codex login status` tells of an API key, not of a ChatGPT plan. */
+  apiKey?: boolean;
   /** What `claude auth status` says, instead of a plan. */
   auth?: Record<string, unknown>;
   /** An Anthropic profile that Claude Code keeps itself. */
@@ -55,7 +65,7 @@ const line = (value) => out(JSON.stringify(value) + '\\n'), nap = (ms) => new Pr
 const attempt = (list, act) => (list || []).filter((x) => { try { act(x); return true; } catch { return false; } });
 const get = (url) => new Promise((done) => http.get(url, (r) => { r.resume(); done(true); }).on('error', () => done(false)));
 (async () => {
-  if (a[0] === '--version') return out(tool + ' 1.2.3\\nsecond line\\n');
+  if (a[0] === '--version') return out((tool === 'codex' ? 'codex-cli ' + (be.codexVersion || '0.179.0') : tool + ' 1.2.3') + '\\nsecond line\\n');
   if (tool === 'claude' && a.includes('auth')) {
     // Like the real one, it goes by its settings file first, unless --restricted leaves that out.
     let settings = {}; try { settings = JSON.parse(fs.readFileSync(path.join(env.CLAUDE_CONFIG_DIR || env.HOME + '/.claude', 'settings.json'), 'utf8')) || {}; } catch {}
@@ -68,7 +78,31 @@ const get = (url) => new Promise((done) => http.get(url, (r) => { r.resume(); do
     if (settings.apiKeyHelper && !a.includes('--restricted')) return line({ loggedIn: true, authMethod: 'api_key_helper', apiProvider: 'firstParty', apiKeySource: 'apiKeyHelper' });
   }
   if (tool === 'claude' && a[0] === 'auth') return line({ loggedIn: !be.signedOut, authMethod: 'claude.ai', subscriptionType: 'max', ...be.auth, email: 'someone@example.com', orgId: 'org-1' });
-  if (tool === 'codex' && a[0] === 'login') { await err(be.signedOut ? 'Not logged in someone@example.com\\n' : 'Logged in using ChatGPT\\n'); process.exitCode = be.signedOut ? 1 : 0; return; }
+  if (tool === 'codex' && a[0] === 'app-server') {
+    const note = (value) => fs.appendFileSync(path.join(path.dirname(process.argv[1]), 'app.log'), JSON.stringify(value) + '\\n');
+    note({ argv: a, env: Object.keys(env).sort(), cwd: process.cwd(), pid: process.pid });
+    const save = () => {
+      const file = fs.realpathSync(path.join(env.CODEX_HOME || env.HOME + '/.codex', 'auth.json'));
+      fs.writeFileSync(file + '.new', fs.readFileSync(file));
+      fs.renameSync(file + '.new', file);
+    };
+    // Like the real one, it goes on when its input ends, and its answer may then find nobody.
+    process.stdout.on('error', () => {});
+    if (be.renew === 'hangs') setInterval(() => {}, 1000);
+    require('node:readline').createInterface(process.stdin)
+      .on('line', async (text) => {
+        const asked = JSON.parse(text);
+        if (asked.id !== 2 || be.renew === 'hangs' || be.renew === 'waits') return;
+        note({ asked: [asked.method, asked.params] });
+        await nap(be.renewMs || 0);
+        if (be.renew !== 'fails') save();
+        note({ end: process.pid });
+        process.stdout.write(JSON.stringify(be.renew === 'fails' ? { id: 2, error: { message: 'someone@example.com' } } : { id: 2, result: { account: { email: 'someone@example.com' } } }) + '\\n');
+      })
+      .on('close', () => { if (be.renew === 'waits') { save(); note({ end: process.pid }); } });
+    return;
+  }
+  if (tool === 'codex' && a[0] === 'login') { await err(be.signedOut ? 'Not logged in someone@example.com\\n' : be.apiKey ? 'Logged in using an API key - sk-***\\n' : 'Logged in using ChatGPT\\n'); process.exitCode = be.signedOut ? 1 : 0; return; }
   if (tool === 'opencode' && a[0] === 'auth') return out(be.signedOut ? 'No authenticated integrations\\n' : '1 integration\\n');
   if (tool === 'opencode' && a[0] === 'serve') { http.createServer((q, r) => r.end('mine')).listen(Number(a[a.indexOf('--port') + 1]), '127.0.0.1', () => console.log('server listening on http')); return; }
   const prompt = fs.readFileSync(0, 'utf8'), review = prompt.startsWith('Review');
@@ -158,7 +192,12 @@ export function workshop(t: TestContext, options: { tools?: string[]; keychain?:
   const never = new AbortController().signal;
   return {
     bin, home, dataDir, work, side, keychain, security, saved, connections, connect, behave, env, log, run, worker,
-    choose: (tool: Selection['tool'], changes: Partial<Selection> = {}) => connections.select({ tool, auth: 'own', provider: null, model: null, ...changes }),
+    choose: (tool: Selection['tool'], changes: Partial<Selection> = {}) => {
+      // Linux: codex with its own sign-in has to have the file, which is renewed before each stage.
+      const signIn = join(process.env.CODEX_HOME || join(home, '.codex'), 'auth.json');
+      if (!mac && tool === 'codex' && (changes.auth ?? 'own') === 'own' && !existsSync(signIn)) put(home, { '.codex/auth.json': 'SIGN-IN' });
+      return connections.select({ tool, auth: 'own', provider: null, model: null, ...changes });
+    },
     withKey: (tool: Selection['tool'], provider: ProviderId, model: string | null = 'm') => connections.select({ tool, auth: 'key', provider, model }),
     build: (signal = never) => worker.pin().build({ run, worktreePath: work }, signal),
     review: (diff = 'DIFF_X', signal = never) => worker.pin().review({ run, worktreePath: work, diff }, signal),
@@ -172,9 +211,7 @@ export const keyed: [Selection['tool'], ProviderId, string][] = [['codex', 'open
 export type Shop = ReturnType<typeof workshop>;
 export const seenIn = (text: string) => JSON.parse(text) as Seen;
 /** A workshop with this tool chosen, and signed in this way. */
-export async function ready(t: TestContext, tool: 'codex' | 'opencode' | 'pi', wanted: 'own' | 'key'): Promise<Shop> {
-  // On Linux codex has no sign-in of its own.
-  const auth = mac ? wanted : 'key';
+export async function ready(t: TestContext, tool: 'codex' | 'opencode' | 'pi', auth: 'own' | 'key'): Promise<Shop> {
   const w = workshop(t, { keychain: auth === 'key' });
   if (auth === 'own') await w.choose(tool);
   else {
@@ -193,7 +230,6 @@ export const contents = (folder: string) => readdirSync(folder, { recursive: tru
 export const clean = (what: string, value: unknown) => { const text = typeof value === 'string' ? value : JSON.stringify(value); assert.ok(!text.includes(SECRET) && !text.toLowerCase().includes(HEX), `the key is in ${what}`); };
 
 /** The tools that run in our sandbox, with each way to sign in. */
-export const wrapped = ([['codex', 'own'], ['codex', 'key'], ['opencode', 'key'], ['pi', 'key']] as const).filter(([, auth]) => mac || auth === 'key');
-/** The tools that sign in by themselves, on this system. */
-export const signingIn = mac ? (['claude', 'codex'] as const) : (['claude'] as const);
-export const ownCodex = { skip: !mac && 'codex has no sign-in of its own on Linux' };
+export const wrapped = [['codex', 'own'], ['codex', 'key'], ['opencode', 'key'], ['pi', 'key']] as const;
+/** The tools that sign in by themselves. */
+export const signingIn = ['claude', 'codex'] as const;

@@ -311,6 +311,8 @@ pub struct Install {
     pub package: String,
     pub version: String,
     pub folder: String,
+    /// There is something to install: no program, or none that its own sign-in is used with.
+    pub offered: bool,
     pub running: bool,
     pub error: Option<String>,
 }

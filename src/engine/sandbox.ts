@@ -113,11 +113,12 @@ function above(path: string): string[] {
  * that is rewritten in place of itself).
  * Nothing in a `hidden` folder can be read or started but what `writable` and `readable` name. Each must be there.
  * An agent on Linux has its way out only when whoever runs the command serves it (`link: serveInternet`); there
- * `loopbackPort` needs no opening, and no `replaceable` file is possible yet.
+ * `loopbackPort` needs no opening, and no `replaceable` file is possible; instead each `shown` file `from` is
+ * read, and only read, at `at`, a file that is there in a writable folder.
  */
 export function sandboxed(
   command: string[],
-  options: { writable: string[]; network?: 'internet'; loopbackPort?: number; readable?: string[]; replaceable?: string[]; closed?: string[]; hidden?: string[] },
+  options: { writable: string[]; network?: 'internet'; loopbackPort?: number; readable?: string[]; replaceable?: string[]; shown?: { from: string; at: string }[]; closed?: string[]; hidden?: string[] },
 ): string[] {
   const moved = movedSecrets();
   // Both spellings: a secret folder may itself be a link to somewhere else.
@@ -130,6 +131,7 @@ export function sandboxed(
     return linuxSandbox([process.execPath, RELAY, String(PROXY_PORT), ...command], {
       writable: options.writable,
       readable: [...(options.readable ?? []), RELAY],
+      shown: options.shown,
       hidden: [...(options.closed ?? []), ...(options.hidden ?? [])],
       agent: true,
     }, places);

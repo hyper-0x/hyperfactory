@@ -99,6 +99,20 @@ async function behind(code: string, way: Way, signal?: AbortSignal) {
 }
 
 describe('through the relay', () => {
+  test('a host that is closed to this stage, in any spelling; the others are not', async (t) => {
+    const { connected, way } = await server(t);
+    const result = await behind(`
+      const to = ['auth.openai.com:443', 'AUTH.OpenAI.com:443', 'auth.openai.com.:443', 'auth.openai.com:80', 'openai.com:443', 'x.auth.openai.com:443'];
+      const said = [];
+      for (const authority of to) said.push(await echo(authority));
+      console.log(JSON.stringify(said));
+    `, { ...way, refused: ['auth.openai.com'] });
+    assert.equal(result.exitCode, 0, result.log);
+    const no = '403 refused by Hyperfactory: closed to this agent';
+    assert.deepEqual(result.said(), [no, no, no, no, 'hello', 'hello']);
+    assert.equal(connected.length, 2);
+  });
+
   test('a connection goes to the checked address, and the variables send the tool there', async (t) => {
     const { connected, way } = await server(t);
     const names: string[] = [];
