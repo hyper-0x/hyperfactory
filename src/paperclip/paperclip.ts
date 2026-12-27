@@ -18,7 +18,9 @@ import { createTasks, type Link } from './tasks.ts';
 
 const START_MS = 120_000;
 /** Ports the system does not hand out by itself: those start at 32768 on Linux, 49152 on macOS. */
-const PORTS = [20_000, 32_000] as const;
+const PORTS = [20_000, 26_000] as const;
+/** Held this far above a port while Paperclip has yet to listen on it: it tells another start that the port is spoken for. */
+const CLAIM = 6_000;
 /** How much of its output is shown when it stops by itself. */
 const LAST_LINES = 20;
 const UNREADABLE = 'The file paperclip.json in the data folder cannot be read.';
@@ -158,6 +160,7 @@ export function createPaperclip(options: {
     const current: NonNullable<typeof session> = { abort, secret: randomBytes(32).toString('hex') };
     session = current;
     set('starting');
+    const claims: Server[] = [];
     const fail = (why: string) => {
       if (abort.signal.aborted) return; // switched off, stopping, or failed already
       abort.abort();
@@ -177,7 +180,8 @@ export function createPaperclip(options: {
         renameSync(folder, `${folder}-unfinished-${new Date().toISOString().replace(/[:.]/g, '-')}`);
       }
       mkdirSync(join(folder, 'home'), { recursive: true });
-      const [port, databasePort] = await twoFreePorts();
+      const port = await freePort(claims);
+      const databasePort = await freePort(claims);
       abort.signal.throwIfAborted();
       if (!setDatabasePort(folder, databasePort)) return fail(UNREADABLE_SETTINGS);
       // Its whole environment: it never sees the user's sign-ins or keys.
@@ -223,6 +227,7 @@ export function createPaperclip(options: {
     } finally {
       release?.();
       clearTimeout(timer);
+      for (const claim of claims) claim.close(); // by now Paperclip listens on the ports, or never will
     }
   }
 
@@ -323,31 +328,34 @@ export function createPaperclip(options: {
 }
 
 /**
- * Two ports that are free now and stay so until Paperclip listens, a moment later: the system gives
- * neither to another program or connection. Paperclip does not fail on a taken port, it moves to
- * another one, and we would ask at the old one. Both are held until both are known.
+ * A free port that stays ours until Paperclip listens on it, a moment later: the system gives it to
+ * no program or connection by itself, and no other start takes it while `claims` are open. Paperclip
+ * does not fail on a taken port, it moves to another one, and we would ask at the old one.
  */
-async function twoFreePorts(): Promise<[number, number]> {
+async function freePort(claims: Server[]): Promise<number> {
   const listen = (port: number, host?: string) => new Promise<Server | null>((done) => {
     const server = createServer();
     server.once('error', () => done(null));
     server.listen(port, host, () => done(server));
   });
   const close = (server: Server) => new Promise((done) => server.close(done));
-  const held: Server[] = [];
-  const ports: number[] = [];
-  for (let tries = 0; ports.length < 2; tries++) {
-    if (tries === 100) throw new Error('found no free port for Paperclip');
+  for (let tries = 0; tries < 100; tries++) {
     const port = randomInt(...PORTS);
+    const claim = await listen(port + CLAIM, '127.0.0.1');
+    if (!claim) continue;
     // It moves also when the port is taken on another address, so all of them are asked first.
-    const everywhere = await listen(port);
-    if (!everywhere) continue;
-    await close(everywhere);
-    const server = await listen(port, '127.0.0.1');
-    if (!server) continue;
-    held.push(server);
-    ports.push(port);
+    let free = false;
+    for (const host of [undefined, '127.0.0.1']) {
+      const server = await listen(port, host);
+      free = server !== null;
+      if (!server) break;
+      await close(server);
+    }
+    if (free) {
+      claims.push(claim);
+      return port;
+    }
+    await close(claim);
   }
-  await Promise.all(held.map(close));
-  return ports as [number, number];
+  throw new Error('found no free port for Paperclip');
 }
