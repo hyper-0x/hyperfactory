@@ -114,6 +114,17 @@ describe('codex with its own sign-in, in a version we have not tried', () => {
     assert.equal((await w.build()).use!.version, 'codex-cli 0.180.0');
   });
 
+  test('a version that takes too long once is asked again; one that never says it is named so', async (t) => {
+    const w = workshop(t);
+    await w.choose('codex');
+    // Slower than the limit the first time only.
+    script(join(w.bin, 'codex'), '#!/bin/sh\nif [ ! -e "$0.slow" ]; then : > "$0.slow"; exec sleep 30; fi\necho codex-cli 0.179.0\n');
+    assert.equal((await status(w, 'codex')).version, 'codex-cli 0.179.0');
+    script(join(w.bin, 'codex'), '#!/bin/sh\nexit 1\n');
+    assert.match((await status(w, 'codex')).detail!, /Codex did not say its version\./);
+    assert.match(JSON.stringify(await w.build()), /did not say its version, so it was not run/);
+  });
+
   test('their own tested version: nothing to install', async (t) => {
     const w = workshop(t);
     const codex = await status(w, 'codex');

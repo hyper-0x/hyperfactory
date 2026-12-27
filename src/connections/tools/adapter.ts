@@ -25,9 +25,7 @@ export interface Invocation {
   env: Record<string, string>;
   /** Written below `stateDir` before the start. */
   files: Record<string, string>;
-  /** Files of the tool's own sign-in: linked at `at` below `stateDir`, the only thing of the user's it gets. */
-  signInFiles: { at: string; file: string }[];
-  /** Linux: files of the user's shown at `at` below `stateDir`, to be read and nothing else. */
+  /** The tool's own sign-in file, shown at `at` below `stateDir` to be read: the only thing of the user's it gets. */
   shown?: { at: string; file: string }[];
   /** Linux: hosts this stage cannot connect to. */
   refused?: string[];
