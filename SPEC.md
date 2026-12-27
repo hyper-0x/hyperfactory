@@ -186,6 +186,8 @@ Paperclip runs unmodified as a second program on this computer. **It may only as
 - One at a time per service. Refused when less than 6 GB is free, in words that say so. 20 minutes at most. The user can cancel. npm ends when the service stops, also when the service is killed. A failure shows the last lines of npm's output.
 - **Removing** deletes the program folder, only while Paperclip is off, and never `<dataDir>/paperclip` (the user's data) or `paperclip.json`. A `<tools>/paperclip` that is a link loses the link only. Refused while Paperclip runs from that folder for any project. The folder is renamed to a leftover's name in one step, the answer comes at once, and the files are deleted afterwards; cut short, the next install finishes it. An install may start meanwhile; the room for it is what is free at that moment, and a refusal says when the old one is still being deleted.
 
+One package is moved off its publisher's pin in `package.json` (`overrides`): `@vercel/cli-config` 0.3.0 asks for zod 4.1.11, which has a known high report (GHSA-mrhx-c7xc-m3w5), and gets the 4.6.7 the rest of the tree has. Drop this when a Paperclip we pin no longer brings in a `@vercel/cli-config` that asks for a reported zod.
+
 **The package list** is checked by `npm run deps:check` like our own (registry's own file and checksum, 7 days old, no known high, critical or malware report, install scripts explained). Some packages carry others inside their own file. Those have no file or checksum of their own (the carrier's covers them), and what the lockfile says about them is npm's guess from the registry, not what is in the file; `npm ci` accepts only that guess. So the check opens each carrying file and checks everything it finds there as well. A new version of the list is made with `npm install --package-lock-only --ignore-scripts --before=<date>`.
 
 **Company and agent.** One company "Hyperfactory" and in it one agent "Factory" of type `http`; their ids are kept in `<dataDir>/paperclip.json` and made again only when Paperclip no longer has them. At every start the agent gets our current address, `<our address>/paperclip/call`, and a new random secret in the header `x-factory-secret`. The secret is never logged, printed, or put in our files or an argument list.
@@ -213,6 +215,8 @@ Paperclip runs unmodified as a second program on this computer. **It may only as
 | POST /api/paperclip/remove `{}` | 200 `PaperclipStatus`, before the files are deleted; 409 when not installed, installing, not off, or running for another project |
 
 GET /api/events also sends `data: {"paperclip": true}` when the status changes, also when an install starts or ends.
+
+**Known limit:** Paperclip's own Copilot and OpenCode agents do not work, because their packages' install scripts are not run; its own pages ("Open Paperclip") still offer them, and Hyperfactory's words do not mention them.
 
 **Known limit:** in its no-login mode any program of this user can use Paperclip, so it could also ask for a run. Agents and checks cannot: our sandbox refuses them this computer's addresses. Newer Paperclip versions can require a credential (`PAPERCLIP_LOCAL_OPERATOR_CREDENTIAL`); use it when we move to one.
 

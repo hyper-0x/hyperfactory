@@ -388,6 +388,9 @@ test('the package list the app installs from: pinned, and every file the registr
   const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
   const { packages } = JSON.parse(readFileSync(join(folder, 'package-lock.json'), 'utf8')) as { packages: Record<string, any> };
   assert.deepEqual(manifest.dependencies, { paperclipai: '2026.1221.0' });
+  // zod 4.1.11 has a known high report; one package asks for exactly it (SPEC.md).
+  assert.deepEqual(manifest.overrides, { '@vercel/cli-config': { zod: '4.6.7' } });
+  assert.deepEqual(Object.keys(packages).filter((path) => path.endsWith('node_modules/zod') && packages[path].version !== '4.6.7'), []);
   assert.equal(packages['node_modules/paperclipai'].version, '2026.1221.0');
   for (const [path, entry] of Object.entries(packages)) {
     if (!path || entry.inBundle) continue; // carried inside another's file: scripts/deps-check.ts compares it

@@ -1,0 +1,47 @@
+# Temporary: removed once it has run.
+name: pc-real
+
+on:
+  push:
+    branches: [paperclip-install]
+
+permissions:
+  contents: read
+
+jobs:
+  # With the Node and npm the Mac app ships, not the runner's.
+  mac:
+    name: real (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          sw_vers -productVersion && uname -m && df -g /
+          eval "$(grep -E '^NODE_(VERSION|SHA256)=' scripts/package/mac.sh)"
+          NAME=node-v$NODE_VERSION-darwin-arm64
+          curl -fsS --proto '=https' -o "$RUNNER_TEMP/$NAME.tar.gz" "https://nodejs.org/dist/v$NODE_VERSION/$NAME.tar.gz"
+          echo "$NODE_SHA256  $RUNNER_TEMP/$NAME.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/$NAME.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/$NAME/bin/node" scripts/pc-real.mjs
+  linux:
+    name: real (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bubblewrap at cron apparmor-profiles
+          sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          sudo install -d -o "$USER" /srv/pc
+      - run: PC_DIR=/srv/pc node scripts/pc-real.mjs
