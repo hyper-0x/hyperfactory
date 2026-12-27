@@ -25,6 +25,16 @@ Made by \`npm run map\` (scripts/ci/map.ts). Do not edit it by hand: change the 
 \`src/store/store.ts\` and \`src/core/machine.ts\` → \`src/engine/git.ts\` (copy) → \`src/connections/worker.ts\` (build) →
 \`src/engine/check.ts\` → \`src/connections/worker.ts\` (review) → approval in \`desktop/src/screens/run.rs\` →
 \`src/server/server.ts\` → \`src/engine/engine.ts\` → \`src/engine/git.ts\` (publish)
+
+## Modules
+
+- Window and design system: \`desktop/ui\`, \`desktop/src\`
+- Service and approval rules: \`src/core\`, \`src/store\`, \`src/server\`, \`src/engine/engine.ts\`, \`gate.ts\` and \`git.ts\` beside it
+- AI tools and sandboxes: \`src/connections\`, the rest of \`src/engine\`
+- Connections to other programs: \`src/paperclip\`
+- Builds and packages: \`scripts\`, \`.github\`, \`desktop/wsl\`
+
+Window and service agree in two files that must match: \`src/contract.ts\` and \`desktop/client/src/types.rs\`.
 `;
 
 const SKIPPED = ['node_modules', 'target', 'vendor', 'dist'];

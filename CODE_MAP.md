@@ -22,6 +22,16 @@ Made by `npm run map` (scripts/ci/map.ts). Do not edit it by hand: change the fi
 `src/engine/check.ts` → `src/connections/worker.ts` (review) → approval in `desktop/src/screens/run.rs` →
 `src/server/server.ts` → `src/engine/engine.ts` → `src/engine/git.ts` (publish)
 
+## Modules
+
+- Window and design system: `desktop/ui`, `desktop/src`
+- Service and approval rules: `src/core`, `src/store`, `src/server`, `src/engine/engine.ts`, `gate.ts` and `git.ts` beside it
+- AI tools and sandboxes: `src/connections`, the rest of `src/engine`
+- Connections to other programs: `src/paperclip`
+- Builds and packages: `scripts`, `.github`, `desktop/wsl`
+
+Window and service agree in two files that must match: `src/contract.ts` and `desktop/client/src/types.rs`.
+
 ## desktop/client/src
 - `http.rs`: Just enough HTTP for our own service on this computer. Has: Client, Change, Events.
 - `lib.rs`: Starts the local TypeScript service and talks to it. Has: Error. Uses: http.rs, service.rs, types.rs.
