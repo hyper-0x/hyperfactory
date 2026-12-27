@@ -1,4 +1,5 @@
 #!/bin/sh
 # The path Hyperfactory's AppArmor profile is attached to. It only starts the system's own bubblewrap, which so
 # keeps getting the system's security updates.
-exec /usr/bin/bwrap "$@"
+# The profile scrubs the environment on the way, and the C library then drops TMPDIR: hand it over by name.
+exec /usr/bin/bwrap ${TMPDIR+--setenv TMPDIR "$TMPDIR"} "$@"

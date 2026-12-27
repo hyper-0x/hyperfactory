@@ -6,9 +6,8 @@ profile=/etc/apparmor.d/hyperfactory
 setting=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
 # Only when the package is being set up, and only where the restriction is there and on.
 if [ "$1" = configure ] && [ -e "$setting" ] && [ "$(cat "$setting")" != 0 ]; then
-  # Our own file under our own name, in place of whatever an earlier version of this package put there.
-  cp /usr/lib/hyperfactory/apparmor "$profile"
-  # Load it now; at every boot AppArmor loads it by itself. A failure does not fail the installation: the
-  # application then says why it refuses to run.
-  apparmor_parser -r "$profile" || echo "hyperfactory: warning: AppArmor did not load $profile; the application will not run checks until it is loaded" >&2
+  # Our own file under our own name, loaded now; at every boot AppArmor loads it by itself. A failure does not
+  # fail the installation: the application then says why it refuses to run.
+  cp /usr/lib/hyperfactory/apparmor "$profile" && apparmor_parser -r "$profile" ||
+    echo "hyperfactory: warning: AppArmor did not load $profile; the application will not run checks until it is loaded" >&2
 fi

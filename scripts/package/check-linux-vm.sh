@@ -29,7 +29,7 @@ vm() { ssh "${opts[@]}" -p 2222 root@127.0.0.1 "$@"; }
 for _ in $(seq 90); do vm true 2>/dev/null && break; sleep 4; done
 vm true || { tail -40 "$W/console.log" >&2; echo "check-linux-vm: the machine did not come up" >&2; exit 1; }
 vm 'cloud-init status --wait > /dev/null || true; mkdir -p /root/check'
-scp "${opts[@]}" -P 2222 "$DEB" "$HERE/check-linux.sh" "$HERE/demo-run.mjs" "$HERE/installed-app.mjs" "$HERE/stand-in-pi" root@127.0.0.1:/root/check/
+scp "${opts[@]}" -P 2222 "$DEB" "$HERE/check-linux.sh" "$HERE/demo-run.mjs" "$HERE/installed-app.mjs" "$HERE/stand-in-pi" "$HERE/probe.c" "$HERE/routes.sh" root@127.0.0.1:/root/check/
 run="FACTORY_TEST_THROWAWAY=1 FACTORY_LEAVE_INSTALLED=1 bash /root/check/check-linux.sh /root/check/$(basename "$DEB")"
 code=0
 vm "$run $COMMIT" || code=$?

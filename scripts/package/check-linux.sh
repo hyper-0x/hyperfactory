@@ -45,7 +45,7 @@ same_for_others() { other > "$S/other-now"; diff "$S/$1" "$S/other-now" || fail 
 ADMIN=/etc/apparmor.d/bwrap
 admin_state() { sha256sum "$ADMIN"; grep '^bwrap ' /sys/kernel/security/apparmor/profiles; }
 same_admin() { admin_state | diff "$S/admin" - || fail "the administrator's profile changed $1"; }
-ours_loaded() { profiles | grep -x hyperfactory-bwrap > /dev/null && profiles | grep -x hyperfactory-sandboxed > /dev/null; }
+ours_loaded() { profiles | grep -x hyperfactory-launch > /dev/null && profiles | grep -x hyperfactory-bwrap > /dev/null && profiles | grep -x hyperfactory-sandboxed > /dev/null; }
 added_right() {
   if [ "$restricted" = 1 ]; then
     cmp "$LIB/apparmor" /etc/apparmor.d/hyperfactory && ours_loaded || fail "our profile is not in place"
@@ -132,7 +132,7 @@ look=$(cd "$LIB/service" && as FACTORY_APP_DATA="$H/app data" "$LIB/node/bin/nod
 ok "the service looks at a project folder"
 
 # The window, on a screen that is not there, drawn by the processor. Tools for that are no part of the package.
-apt install --no-install-recommends xvfb openbox xdotool imagemagick x11-utils tcpdump dbus
+apt install --no-install-recommends xvfb openbox xdotool imagemagick x11-utils tcpdump dbus gcc libc6-dev
 left() { pgrep -u checker -a || true; }
 [ -z "$(left)" ] || fail "processes of the demo run are still running: $(left)"
 export DISPLAY=:99
@@ -261,6 +261,24 @@ api key-remove
 close_app
 stop_bus
 ok "the key is removed"
+
+if [ "$restricted" = 1 ]; then
+  # A caller of our script gets no rights: not by a library loaded into it, not by a program of its own put over
+  # the system's bubblewrap. The control is the same program on its own.
+  install -d -m 755 "$S/probes"
+  cc -w -o "$S/probes/probe" "$HERE/probe.c"
+  cc -w -DPRELOAD -shared -fPIC -o "$S/probes/probe.so" "$HERE/probe.c"
+  install -m 644 "$HERE/routes.sh" "$S/probes/routes.sh"
+  unconfined=/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined
+  was=$(cat $unconfined)
+  for value in 0 1; do
+    echo $value > $unconfined
+    as sh "$S/probes/routes.sh" "$S/probes" > "$S/routes"
+    printf 'control: REFUSED\npreload: REFUSED\nbound over: REFUSED\n' | diff - "$S/routes" || fail "rights through our script (unprivileged_unconfined=$value)"
+  done
+  echo "$was" > $unconfined
+  ok "no rights through our script by a loaded library or a program bound over bubblewrap"
+fi
 
 apt install --reinstall "$DEB"
 demo again
