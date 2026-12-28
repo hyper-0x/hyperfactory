@@ -91,6 +91,12 @@ impl Button {
         button
     }
 
+    /// What a screen reader hears, where that is more than the words.
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
         self

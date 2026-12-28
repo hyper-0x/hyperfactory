@@ -146,6 +146,20 @@ pub fn local_url(url: &str) -> bool {
         && port.is_none_or(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok())
 }
 
+/// What the list's way to Connections says about an installed Paperclip.
+/// Switched off, not installed or not known: nothing.
+pub fn paperclip_said(state: PaperclipState) -> Option<(Status, &'static str)> {
+    match state {
+        PaperclipState::Starting => Some((Status::Working, "Paperclip starting")),
+        PaperclipState::On => Some((Status::Done, "Paperclip on")),
+        PaperclipState::Failed => Some((Status::NeedsPerson, "Paperclip failed")),
+        PaperclipState::Missing
+        | PaperclipState::Off
+        | PaperclipState::Stopping
+        | PaperclipState::Other => None,
+    }
+}
+
 /// The task's short name, for a run that was asked for in Paperclip.
 pub fn from_paperclip(run: &Run) -> Option<&str> {
     run.source
@@ -1001,6 +1015,18 @@ mod tests {
             "http://127.0.0.1 /",
         ] {
             assert!(!local_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn paperclip_is_spoken_of_only_while_it_starts_runs_or_failed() {
+        use PaperclipState::*;
+        for state in [Missing, Off, Stopping, Other] {
+            assert_eq!(paperclip_said(state), None);
+        }
+        for (state, word) in [(Starting, "starting"), (On, "on"), (Failed, "failed")] {
+            let said = paperclip_said(state).map(|(_, said)| said);
+            assert_eq!(said, Some(format!("Paperclip {word}").as_str()));
         }
     }
 

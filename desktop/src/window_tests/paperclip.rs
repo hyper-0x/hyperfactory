@@ -4,6 +4,8 @@
 use super::run_and_request::*;
 use super::*;
 
+const BOARD: &str = "http://127.0.0.1:3100";
+
 fn source(label: &str) -> serde_json::Value {
     json!({ "kind": "paperclip", "taskId": "t", "label": label })
 }
@@ -37,6 +39,24 @@ fn opened(app: &Entity<App>, cx: &mut VisualTestContext, made: &Made, label: &st
         app.show_detail(Ok((detail, SHORT.into())));
         cx.notify();
     });
+    settle(cx);
+}
+
+fn paperclip(app: &Entity<App>, cx: &mut VisualTestContext, state: &str) {
+    let status = serde_json::from_value(json!(
+        { "state": state, "url": BOARD, "version": null, "detail": null, "install": null }
+    ))
+    .expect("a status");
+    app.update(cx, |app, cx| {
+        app.paperclip_is(Ok(status));
+        cx.notify();
+    });
+    settle(cx);
+}
+
+fn press(cx: &mut VisualTestContext, name: &'static str) {
+    let at = cx.debug_bounds(name).expect(name).center();
+    cx.simulate_click(at, Default::default());
     settle(cx);
 }
 
@@ -84,4 +104,30 @@ fn whatever_a_task_is_called_it_takes_one_short_line_beside_the_state(cx: &mut T
                 <= cx.debug_bounds("run-title").unwrap().left()
         );
     }
+}
+
+#[gpui::test]
+fn the_list_says_what_an_installed_paperclip_does_and_leads_to_it(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    assert!(!drawn(cx, "nav-paperclip"), "not known yet");
+    for (state, said) in [
+        ("starting", true),
+        ("on", true),
+        ("failed", true),
+        ("off", false),
+        ("missing", false),
+        ("stopping", false),
+    ] {
+        paperclip(&app, cx, state);
+        assert_eq!(drawn(cx, "nav-paperclip"), said, "{state}");
+    }
+    paperclip(&app, cx, "failed");
+    press(cx, "nav-paperclip");
+    app.read_with(cx, |app, _| assert!(app.screen == Screen::Connections));
+    app.update(cx, |app, cx| {
+        app.paperclip_is(Err("late".into()));
+        cx.notify();
+    });
+    settle(cx);
+    assert!(!drawn(cx, "nav-paperclip"), "not known");
 }

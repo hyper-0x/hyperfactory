@@ -2,7 +2,7 @@
 
 use factory_ui::{
     Button, ButtonKind, Chip, ControlSize, ErrorNote, GroupHeading, IconName, ListRow, PanelHead,
-    RunRow, ScrollArea, Spinner, StageTrack, Status, TextArea, brand, h_flex, theme,
+    RunRow, ScrollArea, Spinner, StageTrack, StatePill, Status, TextArea, brand, h_flex, theme,
     tokens::{self, Type as _},
     v_flex, visible_line,
 };
@@ -136,6 +136,33 @@ impl App {
                 .chosen(chosen)
                 .on_click(go(to))
         };
+        // What an installed Paperclip is doing, as the service last said it.
+        let paperclip = match &self.paperclip {
+            Some(Ok(status)) if self.up() => model::paperclip_said(status.state),
+            _ => None,
+        };
+        let connections = nav(
+            "nav-connections",
+            "Connections",
+            IconName::Plug,
+            self.screen == Screen::Connections,
+            Screen::Connections,
+        )
+        .when_some(paperclip, |b, (_, said)| {
+            b.name(format!("Connections. {said}"))
+        });
+        // Part of the same entry: a press on it leads to the same place.
+        let paperclip = paperclip.map(|(status, said)| {
+            div()
+                .id("nav-paperclip")
+                .debug_selector(|| "nav-paperclip".into())
+                .flex()
+                .px(tokens::space::M)
+                .cursor_pointer()
+                .on_click(go(Screen::Connections))
+                .child(StatePill::new(status, said))
+        });
+
         v_flex()
             .size_full()
             .min_h_0()
@@ -149,13 +176,7 @@ impl App {
                     .flex_none()
                     .gap(tokens::space::XS)
                     .p(tokens::ring::OUT)
-                    .child(nav(
-                        "nav-connections",
-                        "Connections",
-                        IconName::Plug,
-                        self.screen == Screen::Connections,
-                        Screen::Connections,
-                    ))
+                    .child(v_flex().child(connections).children(paperclip))
                     .child(nav(
                         "nav-settings",
                         "Settings",
