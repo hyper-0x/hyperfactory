@@ -58,7 +58,8 @@ async function connect(t: TestContext, data: string, options: { startMs?: number
   const server = createServer({ engine, store, config, connections, paperclip, webDir: data, token });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  cleanup(t, async () => { await paperclip.stop(); server.close(); server.closeAllConnections(); try { store.close(); } catch { /* closed by the test */ } });
+  // A factory closes its own store, after its engine has stopped.
+  cleanup(t, async () => { await paperclip.stop(); server.close(); server.closeAllConnections(); try { if (!options.factory) store.close(); } catch { /* closed by the test */ } });
   paperclip.boot(address);
 
   const app = async (path: string, body?: unknown) => {
@@ -248,6 +249,40 @@ describe('paperclip', { concurrency: 4 }, () => {
     assert.equal((await m.patches(a.issueId)).findLast((p: any) => p.comment).comment, 'Factory: done.');
     assert.deepEqual(byPerson().map((e) => e.event.type), ['approve']);
     assert.equal(git(f.repo, 'rev-parse', `factory/${id}`).trim(), run.headSha);
+  });
+
+  test('a thousand long tasks waiting: the app still answers, a run can be approved, and a new call has its turn', async (t) => {
+    const f = makeFactory(t);
+    await f.engine.start();
+    const data = dataFolder(t);
+    const m = await connect(t, data, { factory: f });
+    await m.on();
+    const agentId = (await m.fake()).agents.at(-1).id;
+    await m.app('/api/paperclip/off', {});
+    await m.reaches('off');
+    const task = (n: number) => ({ id: `t${String(n).padStart(4, '0')}`, identifier: `HYP-${n}`, title: `${n}`, description: 'd'.repeat(20_000), status: 'todo', assigneeAgentId: agentId });
+    const inside = JSON.parse(readFileSync(join(data, 'paperclip/db.json'), 'utf8'));
+    put(data, { 'paperclip/db.json': JSON.stringify({ ...inside, issues: Array.from({ length: 1000 }, (_, n) => task(n)) }) });
+    await m.on();
+    const first = await eventually('a run', WAIT, () => m.runs().at(-1));
+    const { headSha } = await f.until(first.id, 'AWAITING_APPROVAL');
+    // Well into the list, where each look at the runs is at its dearest so far.
+    await eventually('many runs', 120_000, () => m.runs().length >= 200);
+    const within = async <T>(what: string, work: () => Promise<T>) => {
+      const from = performance.now();
+      const done = await work();
+      const took = performance.now() - from;
+      t.diagnostic(`${what}: ${took.toFixed(0)} ms, with ${m.runs().length} runs`);
+      assert.ok(took < 20_000, `${what} took ${took.toFixed(0)} ms`);
+      return done;
+    };
+    await within('the state', async () => assert.equal((await m.app('/api/state')).status, 200));
+    await within('an approval', async () => assert.equal((await m.app(`/api/runs/${first.id}/actions`, { type: 'approve', sha: headSha })).status, 200));
+    await within('a new call', async () => {
+      await m.assign({ title: 'asked meanwhile', description: '' });
+      await eventually('its run', WAIT, () => m.runs().some((r) => r.title === 'asked meanwhile'));
+    });
+    assert.ok(m.runs().length < 1000, 'all this while the waiting ones were still being taken up');
   });
 
   test('no run for a task that cannot be one, is not ours, or is gone', async (t) => {

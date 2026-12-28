@@ -1,5 +1,7 @@
 // Paperclip's own HTTP API, on this computer, in its no-login mode.
 const REQUEST_MS = 10_000;
+/** The most of one answer that is read, unpacked. A page of 1000 tasks, each with 20,000 characters of three bytes, fits. */
+const REPLY_LIMIT = 64 * 1024 * 1024;
 /** What an id may look like: it becomes part of an address. */
 export const ID = /^[A-Za-z0-9-]{1,100}$/;
 
@@ -15,7 +17,23 @@ export interface Reply {
 
 export type Api = (method: string, path: string, body?: unknown) => Promise<Reply>;
 
-/** Rejects only when there is no answer at all. */
+/** The body as JSON, or null. Counted as it arrives, unpacked; leaving the loop closes the connection. */
+async function read(response: Response): Promise<any> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body ?? []) {
+    size += chunk.byteLength;
+    if (size > REPLY_LIMIT) throw new Error('Paperclip answered with more than 64 MB, which is not read');
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
+  } catch {
+    return null;
+  }
+}
+
+/** Rejects only when there is no whole answer, in time and in size. */
 export function api(url: string, signal: AbortSignal): Api {
   return async (method, path, body) => {
     const response = await fetch(`${url}/api${path}`, {
@@ -24,7 +42,7 @@ export function api(url: string, signal: AbortSignal): Api {
       ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_MS)]),
     });
-    return { status: response.status, body: await response.json().catch(() => null) };
+    return { status: response.status, body: await read(response) }; // the time limit holds here too
   };
 }
 
