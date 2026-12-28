@@ -265,8 +265,14 @@ describe('paperclip', { concurrency: 4 }, () => {
     m.move(dropped!, { type: 'cancel', actor: human, unchecked: 'Cancelled. It could not be checked at /somewhere/project.' });
     await m.told(cards[0]!, 'done');
     await m.told(cards[2]!, 'cancelled');
+    const unchecked = 'Factory: cancelled. It could not be checked whether the change had reached the project: see Hyperfactory.';
+    assert.equal((await m.patches(cards[2]!)).at(-1).comment, unchecked);
 
     await m.paperclip.stop();
+    // As if we had stopped before noting what was said about the cancelled run: it is not said again.
+    const { [dropped!.id]: noted, ...told } = m.saved().told;
+    assert.equal(noted, unchecked);
+    put(data, { 'paperclip.json': JSON.stringify({ ...m.saved(), told }) });
     assert.ok(m.store.apply(later!.id, late, transition, makeConfig('/unused'), new Date().toISOString()).ok);
     m.store.close();
     m = await connect(t, data, { db });
@@ -277,12 +283,14 @@ describe('paperclip', { concurrency: 4 }, () => {
     m = await connect(t, data, { db });
     await m.reaches('on');
     await new Promise((done) => setTimeout(done, 500));
+    assert.equal(m.saved().told[dropped!.id], unchecked);
     for (const [i, end] of ['done', 'done', 'cancelled'].entries()) {
       const card = await m.issue(cards[i]!);
       assert.deepEqual([card.status, card.assigneeAgentId, card.assigneeUserId], [end, null, 'local-board']);
       const said = (await m.patches(cards[i]!)).map((p: any) => p.comment).filter(Boolean);
-      assert.deepEqual(said.slice(-2), ['Factory: this run needs your attention in Hyperfactory.', `Factory: ${end}.`]);
-      assert.equal(said.filter((text: string) => text === `Factory: ${end}.`).length, 1);
+      const last = i === 2 ? unchecked : `Factory: ${end}.`;
+      assert.deepEqual(said.slice(-2), ['Factory: this run needs your attention in Hyperfactory.', last]);
+      assert.equal(said.filter((text: string) => text === last).length, 1);
     }
   });
 

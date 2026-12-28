@@ -31,11 +31,12 @@ const STATUS: Record<RunState, string> = {
 };
 
 /** Fixed sentences only: a run's reason can hold paths and tool output, so it is never sent. */
-function comment(state: RunState): string {
+function comment({ state, reason }: Run): string {
   if (state === 'AWAITING_APPROVAL') return 'Factory: ready for your approval. Approve it in Hyperfactory.';
   if (state === 'NEEDS_ATTENTION') return 'Factory: this run needs your attention in Hyperfactory.';
   if (state === 'DONE') return 'Factory: done.';
-  if (state === 'CANCELLED') return 'Factory: cancelled.';
+  // A cancelled run has a reason only when the project could not be asked whether the change had reached it.
+  if (state === 'CANCELLED') return reason ? 'Factory: cancelled. It could not be checked whether the change had reached the project: see Hyperfactory.' : 'Factory: cancelled.';
   return 'Factory: working on it.';
 }
 
@@ -107,7 +108,7 @@ export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_
   }
 
   async function tell(link: Link, run: Run): Promise<void> {
-    const text = comment(run.state);
+    const text = comment(run);
     if (!run.source || arriving.has(run.source.taskId) || saved.told[run.id] === text) return;
     const status = STATUS[run.state];
     const path = `/issues/${run.source.taskId}`;
@@ -142,7 +143,7 @@ export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_
     }
     if (atStart && CLOSED.includes(issue.status)) return;
     if (atStart && PARKED.includes(issue.status)) {
-      const text = latest && comment(latest.state);
+      const text = latest && comment(latest);
       const untold = latest !== undefined && saved.told[latest.id] !== text;
       if (!latest || (over && !untold)) return;
       await settled();
@@ -150,7 +151,7 @@ export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_
       saved.told[latest.id] = text!;
       return save();
     }
-    if (over && saved.told[latest.id] !== comment(latest.state)) {
+    if (over && saved.told[latest.id] !== comment(latest)) {
       await settled();
       await tell(link, latest);
       // Left with the agent, a late call of Paperclip's own would start a new run.
@@ -236,7 +237,7 @@ export function createTasks({ engine, store, saved, save, handoverMs = HANDOVER_
         syncWaiting = false;
         for (const run of store.listRuns().reverse()) {
           if (link.signal.aborted) return;
-          const failure = `${run.id} ${comment(run.state)}`;
+          const failure = `${run.id} ${comment(run)}`;
           // One failed write does not hold back the others.
           await tell(link, run).then(() => logged.delete(failure), (error: unknown) => {
             if (!logged.has(failure)) report(link)(error);
