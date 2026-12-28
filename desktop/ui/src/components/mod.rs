@@ -12,7 +12,7 @@ pub use button::{Button, ButtonKind, ControlSize};
 pub use code::{CodeBlock, DiffView};
 pub use data::{
     Block, Chip, GroupHeading, KeyValue, ListRow, RightToLeftTag, RunRow, StageTrack, StatePill,
-    Status, TimelineLine,
+    Status, TimelineLine, UNNAMED_TASK,
 };
 pub(crate) use feedback::DIALOG;
 pub use feedback::{DecisionBar, Dialog, EmptyState, ErrorNote, Spinner};

@@ -134,16 +134,12 @@ impl App {
                             .title()
                             .child(visible_line(&run.title)),
                     )
-                    .children(
-                        model::from_paperclip(run)
-                            .filter(|task| !task.is_empty())
-                            .map(|task| {
-                                h_flex()
-                                    .min_w_0()
-                                    .debug_selector(|| "run-task".into())
-                                    .child(Chip::new(task.to_owned()).one_line())
-                            }),
-                    )
+                    .children(model::task_chip(run).map(|task| {
+                        h_flex()
+                            .min_w_0()
+                            .debug_selector(|| "run-task".into())
+                            .child(Chip::new(task.to_owned()).one_line())
+                    }))
                     .child(
                         div()
                             .flex_none()

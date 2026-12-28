@@ -160,9 +160,29 @@ pub fn paperclip_said(state: PaperclipState) -> Option<(Status, &'static str)> {
     }
 }
 
+/// The letters of a task's short name, if it has the one form Paperclip gives
+/// them: capital letters, a dash and a number.
+fn task_prefix(label: &str) -> Option<&str> {
+    let (letters, number) = label.split_once('-')?;
+    ((1..=32).contains(&letters.len())
+        && letters.bytes().all(|b| b.is_ascii_uppercase())
+        && (1..=10).contains(&number.len())
+        && number.bytes().all(|b| b.is_ascii_digit()))
+    .then_some(letters)
+}
+
+/// What a chip says of a run from Paperclip: its task's short name, and for any
+/// other name, which another program chose, no more than that it is one.
+pub fn task_chip(run: &Run) -> Option<&str> {
+    from_paperclip(run).map(|label| match task_prefix(label) {
+        Some(_) => label,
+        None => factory_ui::UNNAMED_TASK,
+    })
+}
+
 /// Where a task is on Paperclip's board: `board` is Paperclip's own address,
-/// and only a name of capital letters, a dash and a number is put behind it, as
-/// Paperclip 2026.1221.0 names its tasks and their pages. Any other name leads
+/// and only a short name of that form is put behind it, as Paperclip 2026.1221.0
+/// names its tasks and their pages. Any other name leads
 /// to the board. An address that is not of this computer: none.
 pub fn task_url(board: &str, label: &str) -> Option<String> {
     if !local_url(board) {
@@ -174,14 +194,8 @@ pub fn task_url(board: &str, label: &str) -> Option<String> {
         .split(['/', '?', '#'])
         .next()?;
     let board = format!("http://{authority}");
-    let named = label.split_once('-').filter(|(letters, number)| {
-        (1..=32).contains(&letters.len())
-            && letters.bytes().all(|b| b.is_ascii_uppercase())
-            && (1..=10).contains(&number.len())
-            && number.bytes().all(|b| b.is_ascii_digit())
-    });
-    Some(match named {
-        Some((prefix, _)) => format!("{board}/{prefix}/issues/{label}"),
+    Some(match task_prefix(label) {
+        Some(prefix) => format!("{board}/{prefix}/issues/{label}"),
         None => board,
     })
 }
@@ -1053,6 +1067,28 @@ mod tests {
         for (state, word) in [(Starting, "starting"), (On, "on"), (Failed, "failed")] {
             let said = paperclip_said(state).map(|(_, said)| said);
             assert_eq!(said, Some(format!("Paperclip {word}").as_str()));
+        }
+    }
+
+    #[test]
+    fn a_chip_names_a_task_only_by_a_short_name() {
+        let mut run: Run = serde_json::from_value(serde_json::json!({
+            "id": "r", "title": "t", "description": "", "state": "QUEUED", "attempt": 1,
+            "triesUsed": 0, "createdAt": "", "updatedAt": "",
+        }))
+        .unwrap();
+        assert_eq!(task_chip(&run), None);
+        for (label, shown) in [
+            ("HYP-4", "HYP-4"),
+            ("", "Paperclip task"),
+            ("Published", "Paperclip task"),
+            (&"W".repeat(100), "Paperclip task"),
+        ] {
+            run.source = serde_json::from_value(serde_json::json!(
+                { "kind": "paperclip", "taskId": "t", "label": label }
+            ))
+            .ok();
+            assert_eq!(task_chip(&run), Some(shown), "{label:?}");
         }
     }
 

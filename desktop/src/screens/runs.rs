@@ -113,7 +113,7 @@ impl App {
                             word,
                             model::when(&run.updated_at),
                         )
-                        .task(model::from_paperclip(run))
+                        .task(model::task_chip(run))
                         .selected(selected)
                         .on_click(move |_, cx| {
                             me.update(cx, |app, cx| {

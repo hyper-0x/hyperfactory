@@ -53,6 +53,9 @@ impl RenderOnce for Chip {
     }
 }
 
+/// What stands for a task whose name is not a short name.
+pub const UNNAMED_TASK: &str = "Paperclip task";
+
 /// What a state means to the person looking.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
@@ -396,7 +399,8 @@ impl RunRow {
         self
     }
 
-    /// The short name of the Paperclip task the run was asked for in.
+    /// The short name of the Paperclip task the run was asked for in, or
+    /// [`UNNAMED_TASK`].
     pub fn task(mut self, task: Option<&str>) -> Self {
         self.task = task.filter(|t| !t.is_empty()).map(visible_line);
         self
@@ -406,7 +410,10 @@ impl RunRow {
     /// one, so that no name of it is taken for a state.
     fn said(&self) -> SharedString {
         let task = self.task.as_ref();
-        let task = task.map_or_else(String::new, |t| format!(", Paperclip task {t}"));
+        let task = task.map_or_else(String::new, |t| match t.as_ref() {
+            UNNAMED_TASK => format!(", {t}"),
+            _ => format!(", {UNNAMED_TASK} {t}"),
+        });
         format!("{}, {}{task}, {}", self.row.title, self.word, self.time).into()
     }
 }
@@ -734,6 +741,9 @@ mod tests {
             run.said().as_ref(),
             "t, Building, Paperclip task Published\\u{000A}, 21:40"
         );
+        let unnamed =
+            RunRow::new("r", "t", Status::Idle, "Queued", "21:40").task(Some(super::UNNAMED_TASK));
+        assert_eq!(unnamed.said().as_ref(), "t, Queued, Paperclip task, 21:40");
         let none = RunRow::new("r", "t", Status::Idle, "Queued", "21:40").task(Some(""));
         assert!(none.task.is_none());
     }

@@ -81,16 +81,24 @@ fn whatever_a_task_is_called_it_takes_one_short_line_beside_the_state(cx: &mut T
     assert_eq!(short.width, wide, "cut in the smallest window");
     cx.simulate_resize(size(tokens::layout::MIN_WIDTH, tokens::layout::MIN_HEIGHT));
     settle(cx);
+    // Any other name is not shown in a chip: what stands for it has one size.
+    opened(&app, cx, &made, "");
+    let unnamed = cx.debug_bounds("row-task").expect("the task").size;
+    let unnamed_in_head = cx.debug_bounds("run-task").expect("the task").size;
     let long = "HYP-".repeat(200);
     let breaks = "HYP\n\n4\nPublished";
-    for label in [long.as_str(), breaks, "HYP-\u{202E}4", "Published"] {
+    for label in [long.as_str(), breaks, "HYP-\u{202E}4", "Published", "hyp-4"] {
         opened(&app, cx, &made, label);
         for (state, size) in [("row-state", alone), ("run-state", in_head)] {
             assert_eq!(cx.debug_bounds(state).expect(state).size, size, "{label:?}");
         }
-        for (name, short) in [("row-task", short), ("run-task", short_in_head)] {
+        for (name, unnamed) in [("row-task", unnamed), ("run-task", unnamed_in_head)] {
             let task = cx.debug_bounds(name).expect(name);
-            assert_eq!(task.size.height, short.height, "{name} {label:?}");
+            assert_eq!(task.size, unnamed, "{name} {label:?}");
+            assert_eq!(
+                task.size.height,
+                short.height.max(short_in_head.height).min(unnamed.height)
+            );
             assert!(
                 task.size.width <= tokens::layout::CHIP_MAX,
                 "{name} {label:?}"
@@ -180,4 +188,103 @@ fn a_task_s_run_is_seen_waiting_approved_by_the_person_and_published(cx: &mut Te
     };
     opened(&app, cx, &done, "HYP-4");
     assert!(drawn(cx, "row-task") && drawn(cx, "run-task") && !drawn(cx, "approve"));
+}
+
+/// All tabs, sizes and names: the state and the bar's buttons keep their place.
+#[gpui::test]
+fn no_name_moves_the_state_the_warnings_or_the_buttons(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    let made = Made {
+        title: "\u{FDFD}W".repeat(100),
+        ..Default::default()
+    };
+    let tall = "\u{FDFD}".repeat(100);
+    let zalgo = "e\u{0301}\u{0302}\u{0303}".repeat(25);
+    for (w, h) in [(800., 560.), (1000., 600.), (1600., 1000.)] {
+        cx.simulate_resize(size(Pixels::from(w), Pixels::from(h)));
+        listed(&app, cx, &made, None);
+        for state in [
+            "AWAITING_APPROVAL",
+            "NEEDS_ATTENTION",
+            "PUBLISHING",
+            "BUILDING",
+        ] {
+            let made = Made {
+                state,
+                title: made.title.clone(),
+                reason: Some("why ".repeat(500)),
+                ..Default::default()
+            };
+            for label in [
+                "HYP-4",
+                "W",
+                &"W".repeat(100),
+                &tall,
+                &zalgo,
+                "Waiting for approval",
+                &"\u{202E}".repeat(100),
+                &"\u{1F600}".repeat(50),
+            ] {
+                opened(&app, cx, &made, label);
+                for tab in Tab::ALL {
+                    choose(&app, cx, tab);
+                    let state_at = cx.debug_bounds("run-state").expect("state");
+                    assert!(
+                        state_at.right() <= Pixels::from(w) && state_at.bottom() <= Pixels::from(h)
+                    );
+                    let content = cx.debug_bounds("run-content").expect("content");
+                    assert!(
+                        content.size.height >= tokens::layout::CONTENT_MIN,
+                        "{w}x{h} {state} {label} {tab:?}: {content:?}"
+                    );
+                    if state == "AWAITING_APPROVAL" {
+                        let bar = cx.debug_bounds("run-bar").expect("bar");
+                        assert!(bar.bottom() <= Pixels::from(h), "{w}x{h} {label} {tab:?}");
+                        for _ in 0..40 {
+                            if inside(cx, "approve", "decision-scroll") {
+                                break;
+                            }
+                            wheel(cx, "decision-scroll", tokens::space::XL);
+                        }
+                        assert!(
+                            inside(cx, "approve", "decision-scroll")
+                                && inside(cx, "reject", "decision-scroll"),
+                            "{w}x{h} {label} {tab:?}"
+                        );
+                    }
+                    for name in ["row-task", "row-state"] {
+                        let at = cx.debug_bounds(name).expect(name);
+                        assert!(
+                            at.right() <= cx.debug_bounds("run-title").unwrap().left(),
+                            "{name} {label}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A name, however long, takes nothing from the warnings in the smallest window.
+#[gpui::test]
+fn a_name_takes_no_height_from_the_warnings(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    cx.simulate_resize(size(tokens::layout::MIN_WIDTH, tokens::layout::MIN_HEIGHT));
+    let made = Made::default();
+    let seen = ["", &"W".repeat(100)].map(|label| {
+        opened(&app, cx, &made, label);
+        choose(&app, cx, Tab::Changes);
+        let facts = GATE_FACTS
+            .iter()
+            .filter(|f| drawn(cx, f) && inside(cx, f, "decision-scroll"))
+            .count();
+        let height =
+            |cx: &mut VisualTestContext, name| cx.debug_bounds(name).expect(name).size.height;
+        (
+            facts,
+            height(cx, "decision-scroll"),
+            height(cx, "run-content"),
+        )
+    });
+    assert_eq!(seen[0], seen[1]);
 }
