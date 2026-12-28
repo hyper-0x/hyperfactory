@@ -160,6 +160,32 @@ pub fn paperclip_said(state: PaperclipState) -> Option<(Status, &'static str)> {
     }
 }
 
+/// Where a task is on Paperclip's board: `board` is Paperclip's own address,
+/// and only a name of capital letters, a dash and a number is put behind it, as
+/// Paperclip 2026.1221.0 names its tasks and their pages. Any other name leads
+/// to the board. An address that is not of this computer: none.
+pub fn task_url(board: &str, label: &str) -> Option<String> {
+    if !local_url(board) {
+        return None;
+    }
+    // The scheme, the host and the port, and nothing that came behind them.
+    let authority = board
+        .strip_prefix("http://")?
+        .split(['/', '?', '#'])
+        .next()?;
+    let board = format!("http://{authority}");
+    let named = label.split_once('-').filter(|(letters, number)| {
+        (1..=32).contains(&letters.len())
+            && letters.bytes().all(|b| b.is_ascii_uppercase())
+            && (1..=10).contains(&number.len())
+            && number.bytes().all(|b| b.is_ascii_digit())
+    });
+    Some(match named {
+        Some((prefix, _)) => format!("{board}/{prefix}/issues/{label}"),
+        None => board,
+    })
+}
+
 /// The task's short name, for a run that was asked for in Paperclip.
 pub fn from_paperclip(run: &Run) -> Option<&str> {
     run.source
@@ -1027,6 +1053,49 @@ mod tests {
         for (state, word) in [(Starting, "starting"), (On, "on"), (Failed, "failed")] {
             let said = paperclip_said(state).map(|(_, said)| said);
             assert_eq!(said, Some(format!("Paperclip {word}").as_str()));
+        }
+    }
+
+    #[test]
+    fn only_a_task_of_letters_and_a_number_is_put_in_the_boards_address() {
+        let board = "http://127.0.0.1:3100";
+        let at = |label| task_url(board, label).unwrap();
+        assert_eq!(at("HYP-4"), "http://127.0.0.1:3100/HYP/issues/HYP-4");
+        assert_eq!(at("HYPA-12"), "http://127.0.0.1:3100/HYPA/issues/HYPA-12");
+        for other in [
+            "",
+            "HYP",
+            "HYP-",
+            "-4",
+            "hyp-4",
+            "HYP-4a",
+            "HYP-4-5",
+            "HYP 4",
+            "HYP-4/../..",
+            "../x-1",
+            "HYP-4?a=b",
+            "HYP-4#x",
+            "@example.com",
+            "HYP-\u{202E}4",
+            "HYP-4\n",
+            "ÄÖ-4",
+            "HYP-\u{0664}",
+            "A-12345678901",
+            "Published",
+        ] {
+            assert_eq!(at(other), board, "{other:?}");
+        }
+        // Whatever stands behind the board's own address is left out.
+        assert_eq!(
+            task_url("http://localhost:3100/x?y#z", "HYP-4").as_deref(),
+            Some("http://localhost:3100/HYP/issues/HYP-4")
+        );
+        for elsewhere in [
+            "http://example.com",
+            "https://127.0.0.1",
+            "http://127.0.0.1@a.com",
+        ] {
+            assert_eq!(task_url(elsewhere, "HYP-4"), None);
         }
     }
 

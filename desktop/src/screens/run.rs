@@ -1,6 +1,6 @@
 //! One run: where it stands, what was made, and what a person can do.
 
-use factory_client::{RunDetail, RunEvent, RunState, Severity};
+use factory_client::{PaperclipState, RunDetail, RunEvent, RunState, Severity};
 use factory_ui::{
     Block, Button, ButtonKind, Chip, CodeBlock, DecisionBar, DiffView, ErrorNote, IconName,
     KeyValue, PanelHead, RightToLeftTag, ScrollArea, StageTrack, StatePill, Status, Tabs,
@@ -394,6 +394,23 @@ impl App {
                 .child(KeyValue::new("Updated", model::when(&run.updated_at)));
         if let Some(label) = model::from_paperclip(run) {
             about = about.child(KeyValue::new("From Paperclip", visible_line(label)));
+            // Only while it is on: the address is its own, as it said it.
+            let board = match &self.paperclip {
+                Some(Ok(status)) if self.up() && status.state == PaperclipState::On => {
+                    status.url.as_deref()
+                }
+                _ => None,
+            };
+            if let Some(url) = board.and_then(|board| model::task_url(board, label)) {
+                about = about.child(
+                    h_flex().child(
+                        div().debug_selector(|| "open-task".into()).child(
+                            Button::new("open-task", "Open in Paperclip")
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        ),
+                    ),
+                );
+            }
         }
         if let Some(reason) = &run.reason {
             about = about.child(KeyValue::new("Reason", model::reason(reason)));

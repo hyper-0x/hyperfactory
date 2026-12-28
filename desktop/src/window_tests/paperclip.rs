@@ -3,6 +3,7 @@
 
 use super::run_and_request::*;
 use super::*;
+use crate::app::Tab;
 
 const BOARD: &str = "http://127.0.0.1:3100";
 
@@ -130,4 +131,28 @@ fn the_list_says_what_an_installed_paperclip_does_and_leads_to_it(cx: &mut TestA
     });
     settle(cx);
     assert!(!drawn(cx, "nav-paperclip"), "not known");
+}
+
+#[gpui::test]
+fn the_task_is_opened_on_paperclips_board_only_while_it_is_on(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    cx.simulate_resize(size(Pixels::from(1400.), Pixels::from(1000.)));
+    let made = Made::default();
+    opened(&app, cx, &made, "HYP-4");
+    choose(&app, cx, Tab::Overview);
+    assert!(!drawn(cx, "open-task"), "not known yet");
+    for state in ["off", "starting", "failed", "missing"] {
+        paperclip(&app, cx, state);
+        assert!(!drawn(cx, "open-task"), "{state}");
+    }
+    paperclip(&app, cx, "on");
+    press(cx, "open-task");
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("http://127.0.0.1:3100/HYP/issues/HYP-4")
+    );
+    // A name that is no short name leads to the board and nowhere else.
+    opened(&app, cx, &made, "../../x?token=1");
+    press(cx, "open-task");
+    assert_eq!(cx.opened_url().as_deref(), Some(BOARD));
 }
