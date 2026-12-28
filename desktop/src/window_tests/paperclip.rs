@@ -156,3 +156,28 @@ fn the_task_is_opened_on_paperclips_board_only_while_it_is_on(cx: &mut TestAppCo
     press(cx, "open-task");
     assert_eq!(cx.opened_url().as_deref(), Some(BOARD));
 }
+
+/// The window's half of the whole way: the task's run is in the list with its
+/// name, waits, is approved by the person alone, and keeps its name published.
+#[gpui::test]
+fn a_task_s_run_is_seen_waiting_approved_by_the_person_and_published(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    cx.simulate_resize(size(Pixels::from(1400.), Pixels::from(1000.)));
+    let made = Made::default();
+    listed(&app, cx, &made, Some("HYP-4"));
+    assert!(drawn(cx, "row-task"));
+    opened(&app, cx, &made, "HYP-4");
+    paperclip(&app, cx, "on");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.requests, 0, "nothing by itself")
+    });
+    press(cx, "approve");
+    app.update(cx, |app, cx| app.confirm(cx));
+    app.read_with(cx, |app, _| assert_eq!(app.requests, 1));
+    let done = Made {
+        state: "DONE",
+        ..Default::default()
+    };
+    opened(&app, cx, &done, "HYP-4");
+    assert!(drawn(cx, "row-task") && drawn(cx, "run-task") && !drawn(cx, "approve"));
+}
