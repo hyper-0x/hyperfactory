@@ -4,6 +4,7 @@
 //! config instead (`FACTORY_DATA` its data folder). Outside an app bundle,
 //! `FACTORY_SERVICE_DIR` says where the service is (a development build knows).
 
+mod alerts;
 mod app;
 #[cfg(feature = "shots")]
 mod drive;
