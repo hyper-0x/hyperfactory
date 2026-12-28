@@ -14,13 +14,23 @@ use crate::{Icon, IconName, Spinner, theme, tokens, tokens::Type as _, visible, 
 #[derive(IntoElement)]
 pub struct Chip {
     text: SharedString,
+    one_line: bool,
 }
 
 impl Chip {
     pub fn new(text: impl Into<SharedString>) -> Self {
         Self {
             text: visible(&text.into()),
+            one_line: false,
         }
+    }
+
+    /// For what another program named: line breaks written out, and cut with a
+    /// mark where it is long.
+    pub fn one_line(mut self) -> Self {
+        self.text = visible_line(&self.text);
+        self.one_line = true;
+        self
     }
 }
 
@@ -36,6 +46,9 @@ impl RenderOnce for Chip {
             .text_color(c.muted)
             .mono()
             .caption()
+            .when(self.one_line, |chip| {
+                chip.min_w_0().max_w(tokens::layout::CHIP_MAX).truncate()
+            })
             .child(self.text)
     }
 }
@@ -350,6 +363,7 @@ impl RenderOnce for ListRow {
 #[derive(IntoElement)]
 pub struct RunRow {
     row: ListRow,
+    task: Option<SharedString>,
     status: Status,
     word: SharedString,
     time: SharedString,
@@ -365,6 +379,7 @@ impl RunRow {
     ) -> Self {
         Self {
             row: ListRow::new(id, title),
+            task: None,
             status,
             word: word.into(),
             time: time.into(),
@@ -381,9 +396,18 @@ impl RunRow {
         self
     }
 
-    /// What a screen reader hears: all that is on the row.
+    /// The short name of the Paperclip task the run was asked for in.
+    pub fn task(mut self, task: Option<&str>) -> Self {
+        self.task = task.filter(|t| !t.is_empty()).map(visible_line);
+        self
+    }
+
+    /// What a screen reader hears: all that is on the row. The task is named as
+    /// one, so that no name of it is taken for a state.
     fn said(&self) -> SharedString {
-        format!("{}, {}, {}", self.row.title, self.word, self.time).into()
+        let task = self.task.as_ref();
+        let task = task.map_or_else(String::new, |t| format!(", Paperclip task {t}"));
+        format!("{}, {}{task}, {}", self.row.title, self.word, self.time).into()
     }
 }
 
@@ -392,16 +416,32 @@ impl RenderOnce for RunRow {
         let c = theme::colors(cx);
         let mut row = self.row_said();
         row.min_height = Some(tokens::row::RUN);
+        let task = self.task;
+        let tasked = task.is_some();
         row.under = Some(
             h_flex()
                 .w_full()
                 .flex_wrap()
-                .justify_between()
+                // The state keeps its room. A task's name that does not fit
+                // beside it goes to the next line, with the time.
+                .when(!tasked, |line| line.justify_between())
                 .gap(tokens::space::S)
-                .child(StatePill::new(self.status, self.word))
                 .child(
                     div()
                         .flex_none()
+                        .debug_selector(|| "row-state".into())
+                        .child(StatePill::new(self.status, self.word)),
+                )
+                .children(task.map(|task| {
+                    h_flex()
+                        .min_w_0()
+                        .debug_selector(|| "row-task".into())
+                        .child(Chip::new(task).one_line())
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .when(tasked, |time| time.ml_auto())
                         .mono()
                         .caption()
                         .text_color(c.dim)
@@ -669,7 +709,7 @@ impl RenderOnce for RightToLeftTag {
 
 #[cfg(test)]
 mod tests {
-    use super::{KeyValue, ListRow, RunRow, Status, TimelineLine};
+    use super::{Chip, KeyValue, ListRow, RunRow, Status, TimelineLine};
 
     /// A title or a description can come from another program.
     #[test]
@@ -682,5 +722,19 @@ mod tests {
         assert_eq!(run.said().as_ref(), "a\\u{202E}b, Building, 21:40");
         let event = TimelineLine::new("21:40", "a\u{202E}b");
         assert_eq!(event.text.as_ref(), "a\\u{202E}b");
+    }
+    /// A task's short name is another program's word.
+    #[test]
+    fn a_task_s_name_is_one_line_and_said_to_be_a_task() {
+        let chip = Chip::new("H\n\tY\u{202E}P").one_line();
+        assert_eq!(chip.text.as_ref(), "H\\u{000A}\\u{0009}Y\\u{202E}P");
+        let run = RunRow::new("r", "t", Status::Working, "Building", "21:40");
+        let run = run.task(Some("Published\n"));
+        assert_eq!(
+            run.said().as_ref(),
+            "t, Building, Paperclip task Published\\u{000A}, 21:40"
+        );
+        let none = RunRow::new("r", "t", Status::Idle, "Queued", "21:40").task(Some(""));
+        assert!(none.task.is_none());
     }
 }

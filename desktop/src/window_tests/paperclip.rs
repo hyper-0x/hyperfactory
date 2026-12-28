@@ -1,0 +1,87 @@
+//! A run that was asked for in Paperclip: its task's name, Paperclip's state
+//! from anywhere, and the way back to the task.
+
+use super::run_and_request::*;
+use super::*;
+
+fn source(label: &str) -> serde_json::Value {
+    json!({ "kind": "paperclip", "taskId": "t", "label": label })
+}
+
+/// The list with this one run in it, asked for by the task `label`.
+fn listed(app: &Entity<App>, cx: &mut VisualTestContext, made: &Made, label: Option<&str>) {
+    let mut run = json!({
+        "id": made.id, "title": made.title, "description": "", "state": made.state,
+        "attempt": made.attempt, "triesUsed": 0, "createdAt": "", "updatedAt": "",
+    });
+    if let Some(label) = label {
+        run["source"] = source(label);
+    }
+    app.update(cx, |app, cx| {
+        app.state = Some(Ok(state(json!([run]))));
+        cx.notify();
+    });
+    settle(cx);
+}
+
+/// The run open, with its task.
+fn opened(app: &Entity<App>, cx: &mut VisualTestContext, made: &Made, label: &str) {
+    listed(app, cx, made, Some(label));
+    let mut detail = detail(made);
+    detail.run.source = serde_json::from_value(source(label)).ok();
+    app.update(cx, |app, cx| {
+        let screen = Screen::Run(detail.run.id.clone());
+        if app.screen != screen {
+            app.go(screen, cx);
+        }
+        app.show_detail(Ok((detail, SHORT.into())));
+        cx.notify();
+    });
+    settle(cx);
+}
+
+#[gpui::test]
+fn whatever_a_task_is_called_it_takes_one_short_line_beside_the_state(cx: &mut TestAppContext) {
+    let (app, cx) = up(cx);
+    cx.simulate_resize(size(tokens::layout::MIN_WIDTH, tokens::layout::MIN_HEIGHT));
+    let made = Made::default();
+    listed(&app, cx, &made, None);
+    assert!(!drawn(cx, "row-task"));
+    let alone = cx.debug_bounds("row-state").expect("the state").size;
+    opened(&app, cx, &made, "HYP-4");
+    let short = cx.debug_bounds("row-task").expect("the task").size;
+    let short_in_head = cx.debug_bounds("run-task").expect("the task").size;
+    let in_head = cx.debug_bounds("run-state").expect("the state").size;
+    // A short name is never cut to make room: it goes under the state.
+    opened(&app, cx, &made, "HYP-4");
+    cx.simulate_resize(size(Pixels::from(1400.), Pixels::from(1000.)));
+    settle(cx);
+    let wide = cx.debug_bounds("row-task").expect("the task").size.width;
+    assert_eq!(short.width, wide, "cut in the smallest window");
+    cx.simulate_resize(size(tokens::layout::MIN_WIDTH, tokens::layout::MIN_HEIGHT));
+    settle(cx);
+    let long = "HYP-".repeat(200);
+    let breaks = "HYP\n\n4\nPublished";
+    for label in [long.as_str(), breaks, "HYP-\u{202E}4", "Published"] {
+        opened(&app, cx, &made, label);
+        for (state, size) in [("row-state", alone), ("run-state", in_head)] {
+            assert_eq!(cx.debug_bounds(state).expect(state).size, size, "{label:?}");
+        }
+        for (name, short) in [("row-task", short), ("run-task", short_in_head)] {
+            let task = cx.debug_bounds(name).expect(name);
+            assert_eq!(task.size.height, short.height, "{name} {label:?}");
+            assert!(
+                task.size.width <= tokens::layout::CHIP_MAX,
+                "{name} {label:?}"
+            );
+            assert!(
+                task.right() <= tokens::layout::MIN_WIDTH,
+                "{name} {label:?}"
+            );
+        }
+        assert!(
+            cx.debug_bounds("row-task").unwrap().right()
+                <= cx.debug_bounds("run-title").unwrap().left()
+        );
+    }
+}
